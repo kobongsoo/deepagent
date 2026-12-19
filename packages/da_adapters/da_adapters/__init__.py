@@ -1,0 +1,11 @@
+#----------------------------------------------------------------------
+# da_adapters — 포트 구현 모음 (바깥 서버 · DLL 을 아는 유일한 곳)
+#----------------------------------------------------------------------
+from .disk_check import *
+from .docparse import *
+from .embedder import *
+from .mongo_mpower import *
+from .mongo_store import *
+from .mpower_link import *
+from .recorder import *
+from .reranker import *

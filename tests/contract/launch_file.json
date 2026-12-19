@@ -1,0 +1,9 @@
+{
+  "about": "자료 폴더의 launch.json — 커넥터를 켜는 명령",
+  "file": {
+    "command": [
+      "/Applications/예시/커넥터",
+      "serve"
+    ]
+  }
+}

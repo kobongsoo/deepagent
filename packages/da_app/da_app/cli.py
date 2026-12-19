@@ -1,0 +1,610 @@
+#----------------------------------------------------------------------
+# deepagent CLI
+# - 설치 : uv pip install --python .venv/bin/python -r requirements.txt
+# - 실행 : .venv/bin/deepagent index /docs/규정          (문서 색인)
+#          .venv/bin/deepagent ask "숙박비 한도는?"        (한 번 묻기)
+#          .venv/bin/deepagent chat                       (대화 — "/docs/규정 폴더 인덱싱해줘" 도 됨)
+#          .venv/bin/deepagent ask --connect "내 문서함에 뭐 있어?"   (문서중앙화에 연결해 묻기)
+#          .venv/bin/deepagent status | tools | doctor
+# - 출력 : 답은 stdout, 진행 상황은 stderr
+# - 종료 코드 : 0 정상 · 1 실행 오류 · 2 설정 · 서버 연결 오류 · 3 상한 도달 · 130 사용자가 중단
+#----------------------------------------------------------------------
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import sys
+from datetime import timezone
+
+from da_adapters import JsonlRecorder
+from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, remove_hidden_characters
+
+from .app import App
+from .config import check_db_name, find_old_settings, load_config
+from .doctor import TRACING_VARIABLES, run_doctor
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_CONNECTION = 2
+EXIT_LIMIT = 3
+EXIT_INTERRUPTED = 130
+MPOWER_NAMES = ["mpower", "문서중앙화"]                               # /connect 뒤에 올 수 있는 이름
+EXIT_WORDS = ["/exit", "/quit", "exit", "quit", "종료"]              # chat 을 끝내는 말
+
+
+#----------------------------------------------------------------------
+# 명령줄 인자 정의
+#----------------------------------------------------------------------
+def _make_parser()->argparse.ArgumentParser:
+    # 모든 명령에 같이 쓰는 옵션
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=None, help="설정 파일 (기본: deepagent/config/config.toml)")
+    common.add_argument("--db", default=None, help="이번만 쓸 MongoDB DB 이름")
+    common.add_argument("--groups", default=None, help="ACL 그룹, 쉼표로 여러 개 (index 는 문서에 붙일 그룹, 나머지는 보기 범위)")
+    common.add_argument("--json", action="store_true", help="결과를 JSON 으로")
+    common.add_argument("--quiet", action="store_true", help="진행 상황을 보이지 않음")
+
+    parser = argparse.ArgumentParser(prog="deepagent", description="사내 문서를 색인하고 근거를 들어 답하는 에이전트")
+    commands = parser.add_subparsers(dest="command", required=True)
+    index_parser = commands.add_parser("index", parents=[common], help="문서 · 폴더 색인")
+    index_parser.add_argument("path", help="파일 또는 폴더")
+    index_parser.add_argument("--force", action="store_true", help="바뀌지 않은 문서도 다시")
+    index_parser.add_argument("--prune", action="store_true", help="폴더에서 사라진 문서를 색인에서 지움")
+    ask_parser = commands.add_parser("ask", parents=[common], help="한 번 묻고 답하기")
+    ask_parser.add_argument("question", help="질문")
+    ask_parser.add_argument("--connect", action="store_true", help="문서중앙화에 연결한 뒤 묻기 (브라우저에서 로그인 · 허용)")
+    commands.add_parser("chat", parents=[common], help="대화하기")
+    commands.add_parser("status", parents=[common], help="색인된 문서 보기")
+    commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
+    commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
+    return parser
+
+
+# '인사팀, 임원' → ['인사팀', '임원']
+def _split_groups(text:str)->list[str]:
+    groups:list = []
+    for part in text.split(","):
+        if part.strip():
+            groups.append(part.strip())
+    if len(groups) == 0:
+        raise ConfigError("--groups 가 비어 있음")
+    return groups
+
+
+# 설정에 명령줄 인자 덮어쓰기
+def _apply_arguments(config:dict, args):
+    if args.db is not None:
+        check_db_name(args.db)
+        config["mongo"]["db"] = args.db
+    if args.groups is not None:
+        section_name = "index" if args.command == "index" else "acl"
+        config.setdefault(section_name, {})["groups"] = _split_groups(args.groups)
+
+
+#----------------------------------------------------------------------
+# 외부 추적(LangSmith) 끄기 => 질문과 사내 문서 글이 밖으로 나가지 않게 (langchain 을 import 하기 전에)
+# -out: was_on:list = 켜져 있던 환경변수 이름들
+#----------------------------------------------------------------------
+def _disable_tracing(config:dict)->list[str]:
+    was_on:list = []
+    for name in TRACING_VARIABLES:
+        if os.environ.get(name, "").lower() in ["true", "1"]:
+            was_on.append(name)
+    if not config.get("trace", {}).get("allow_external", False):
+        for name in TRACING_VARIABLES:
+            os.environ[name] = "false"
+    return was_on
+
+
+#----------------------------------------------------------------------
+# 승인 화면에 보일 인자 => 줄바꿈이 든 긴 글은 JSON 한 줄이 아니라 글 그대로 보여 준다
+# [bong][2026-12-19] create_document 의 내용을 저장 전에 읽어 볼 수 있게 (DA-004)
+# -in : args = {'file_name': '안내.md', 'content': '# 안내\n…'}
+# -out: lines:list = 화면에 낼 줄들
+#----------------------------------------------------------------------
+def _approval_lines(args:dict)->list[str]:
+    short_args:dict = {}
+    long_texts:dict = {}
+    for name, value in args.items():
+        if isinstance(value, str) and "\n" in value:
+            long_texts[name] = value
+        else:
+            short_args[name] = value
+
+    lines = [f'  인자: {json.dumps(short_args, ensure_ascii=False)}']
+    for name, text in long_texts.items():
+        lines.append(f'  ── {name} ({len(text)}자) ──')
+        for line in remove_hidden_characters(text).split("\n"):
+            lines.append(f'  │ {line}')
+        lines.append("  ────────")
+    return lines
+
+
+#----------------------------------------------------------------------
+# 승인 묻기 (터미널에서만)
+# -out: ok:bool = 'y' 라고 답하면 True
+#----------------------------------------------------------------------
+def _ask_approval(tool_name:str, args:dict, reason:str)->bool:
+    print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
+    for line in _approval_lines(args):
+        print(line, file=sys.stderr)
+    return _read_yes("  실행할까요? [y/N] ")
+
+
+#----------------------------------------------------------------------
+# 예 · 아니요 묻기
+# -out: ok:bool = 'y' · '예' 라고 답하면 True (그냥 Enter 는 아니요)
+#----------------------------------------------------------------------
+def _read_yes(prompt:str)->bool:
+    print(prompt, end="", file=sys.stderr, flush=True)
+    # asyncio 가 바꿔 둔 Ctrl+C 처리를 잠깐 되돌림 => 입력을 기다리는 동안에도 바로 멈출 수 있게
+    previous_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        answer = sys.stdin.readline()
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+    return answer.strip().lower() in ["y", "yes", "예", "네"]
+
+
+#----------------------------------------------------------------------
+# 답 출력
+#----------------------------------------------------------------------
+def _print_answer(result:AgentResult, as_json:bool):
+    if as_json:
+        print(json.dumps(result.model_dump(), ensure_ascii=False, indent=2))
+        return
+    if result.status == "error":
+        print(f'[error]{result.error}', file=sys.stderr)
+        return
+    print(result.answer)
+
+    # 인용한 문서 목록 (같은 문서의 여러 절은 모아서)
+    if len(result.evidence) > 0:
+        places_by_doc:dict = {}
+        title_by_doc:dict = {}
+        for evidence in result.evidence:
+            title_by_doc[evidence.doc_id] = evidence.title
+            place = evidence.section_path
+            if evidence.page is not None:
+                place = f'{evidence.page}쪽 {place}'.strip()
+            places = places_by_doc.setdefault(evidence.doc_id, [])
+            if place and place not in places:
+                places.append(place)
+        print("\n근거 문서 (아래 줄은 이 문서에서 찾아본 부분)")
+        for doc_id, places in places_by_doc.items():
+            print(f'  [{doc_id}] {title_by_doc[doc_id]}')
+            for place in places[:5]:
+                print(f'      - {place}')
+    sys.stdout.flush()
+
+    # 알릴 것들
+    if len(result.bad_citations) > 0:
+        print(f'[주의] 도구 결과에 없는 근거를 인용했습니다: {", ".join(result.bad_citations)}', file=sys.stderr)
+    if result.status == "limit":
+        print(f'[주의] {result.error}에 걸려 답이 부족할 수 있습니다', file=sys.stderr)
+    if len(result.degraded) > 0:
+        print(f'[주의] 일부 기능을 쓰지 못했습니다: {", ".join(result.degraded)}', file=sys.stderr)
+
+
+# 결과 상태 → 종료 코드
+def _exit_code(result:AgentResult)->int:
+    if result.status == "limit":
+        return EXIT_LIMIT
+    if result.status == "error":
+        if result.is_connection_error:
+            return EXIT_CONNECTION
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+#######################################################################################################
+# 명령 실행
+#######################################################################################################
+class Commands:
+
+    # -in : config = 설정, args = 명령줄 인자, notify = 진행 알림, tracing_before = 켜져 있던 추적 환경변수
+    def __init__(self, config:dict, args, notify, tracing_before:list[str]):
+        self.config = config
+        self.args = args
+        self.notify = notify
+        self.tracing_before = tracing_before
+        self.runner = asyncio.Runner()                  # 이벤트 루프 하나를 끝까지 씀 (DB 연결이 루프에 묶임)
+        self.app = None
+
+    def run(self)->int:
+        with self.runner:
+            self.app = self.runner.run(self._make_app())
+            try:
+                command = getattr(self, self.args.command)
+                return command()
+            finally:
+                self.runner.run(self.app.aclose())
+
+    async def _make_app(self)->App:
+        return App(config=self.config, notify=self.notify)
+
+    # 라이브러리가 stdout 에 찍는 글이 답과 섞이지 않게, 실행하는 동안은 stderr 로 돌림
+    def _run(self, coroutine):
+        with contextlib.redirect_stdout(sys.stderr):
+            return self.runner.run(coroutine)
+
+    #------------------------------------------------------------------
+    # index
+    #------------------------------------------------------------------
+    def index(self)->int:
+        from da_tool_index import format_report
+
+        path = find_existing_path(self.args.path)
+        if path is None:
+            print(f'[error]경로 없음:{self.args.path}', file=sys.stderr)
+            return EXIT_ERROR
+        groups = self.config["index"].get("groups", ["all"])
+        report = self._run(self.app.indexer.index(path=path, groups=groups, force=self.args.force,
+                                                  prune=self.args.prune, on_progress=self.notify))
+        if self.args.json:
+            print(json.dumps(report.model_dump(), ensure_ascii=False, indent=2))
+        else:
+            print(format_report(report))
+        is_complete = report.stopped == "" and len(report.failed) == 0
+        return EXIT_OK if is_complete else EXIT_ERROR
+
+    #------------------------------------------------------------------
+    # ask · chat
+    #------------------------------------------------------------------
+    def _make_agent(self):
+        approver = None
+        if sys.stdin.isatty():                          # 물어볼 수 있는 터미널일 때만 (아니면 승인이 필요한 일은 거절)
+            approver = _ask_approval
+
+        async def build():
+            return self.app.make_agent(approver=approver)
+        return self._run(build())
+
+    def _make_recorder(self)->JsonlRecorder:
+        trace = self.config.get("trace", {})
+        return JsonlRecorder(folder=trace.get("dir", "logs"), save_text=trace.get("save_text", False))
+
+    def ask(self)->int:
+        if self.args.question.strip() == "":
+            print("[error]질문이 비어 있음", file=sys.stderr)
+            return EXIT_ERROR
+        if self.args.connect and not self._connect_mpower():
+            return EXIT_CONNECTION
+        agent = self._make_agent()
+        result = self._run(agent.ask(question=self.args.question))
+        self._make_recorder().write(question=self.args.question, result=result)
+        _print_answer(result=result, as_json=self.args.json)
+        return _exit_code(result)
+
+    def chat(self)->int:
+        import readline                                 # noqa: F401 — 입력 줄에서 화살표 · 지난 입력을 쓰게 해 줌
+
+        agent = self._make_agent()
+        recorder = self._make_recorder()
+        session_id:str = ""
+        read_connection:str = ""                        # 이 대화에서 문서중앙화 글을 읽은 연결 (없으면 '')
+        print("대화를 시작합니다. 끝내려면 '종료' 또는 Ctrl+D", file=sys.stderr)
+        while True:
+            try:
+                question = input("\n> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("", file=sys.stderr)
+                return EXIT_OK
+            if question == "":
+                continue
+            if question.lower() in EXIT_WORDS:
+                return EXIT_OK
+            if question.startswith("/"):                # [bong][2026-12-19] 명령은 모델에 보내지 않는다 (DA-005)
+                if self._run_slash_command(question):
+                    continue
+
+            # 문서중앙화 글을 읽은 연결이 끝났거나 바뀌었으면, 그 글이 남은 대화를 버리고 새로 시작 (DA-006 2.5)
+            # => 명령으로 끊었든, 커넥터 화면에서 끊었든, 시간이 다 됐든 모두 걸리게 질문하기 바로 앞에서 본다
+            connection = self._mpower_connection()
+            if read_connection not in ["", connection]:
+                agent.forget(session_id)
+                session_id = ""
+                read_connection = ""
+                print("문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다.", file=sys.stderr)
+            try:
+                result = self._run(agent.ask(question=question, session_id=session_id))
+            except KeyboardInterrupt:                   # 답하는 중의 Ctrl+C 는 이 질문만 멈춤
+                print("\n[중단] 이 질문을 멈췄습니다", file=sys.stderr)
+                if connection != "":                    # 멈추기 전에 글을 읽었을 수 있음
+                    read_connection = connection
+                continue
+            session_id = result.session_id
+            if any(tool_call.name.startswith("mpower_") for tool_call in result.tool_calls) and connection != "":
+                read_connection = connection
+            recorder.write(question=question, result=result)
+            _print_answer(result=result, as_json=self.args.json)
+
+    # 지금 문서중앙화 연결을 가리키는 값 (연결이 없으면 '')
+    def _mpower_connection(self)->str:
+        mpower = self.app.mpower
+        if not mpower.state().is_connected:
+            return ""
+        return f'연결 {mpower.connection_no}'
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-19] /connect mpower · /disconnect mpower (DA-005)
+    # -in : text = '/connect mpower'
+    # -out: is_command:bool = 여기서 처리했으면 True ('/docs/규정 폴더 인덱싱해줘' 같은 질문은 False)
+    #------------------------------------------------------------------
+    def _run_slash_command(self, text:str)->bool:
+        words = text.lower().split()
+        if words[0] == "/mpower":                       # [bong][2026-12-19] 문서중앙화 색인 (DA-006)
+            self._run_mpower_command(text)
+            return True
+        if words[0] not in ["/connect", "/disconnect"]:
+            return False
+        if len(words) != 2 or words[1] not in MPOWER_NAMES:
+            print(f'이렇게 쓰세요: {words[0]} mpower', file=sys.stderr)
+            return True
+        if words[0] == "/connect":
+            self._connect_mpower()
+            return True
+        was_connected = self.app.mpower.state().is_connected
+        self._run(self.app.mpower.disconnect())
+        print("연결을 끊었습니다." if was_connected else "연결되어 있지 않습니다.", file=sys.stderr)
+        return True
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-19] 문서중앙화 색인 명령 (DA-006 US1 · US5)
+    # -in : text = '/mpower index "프로젝트/신제품 기획"' | '/mpower status' | '/mpower forget ["폴더"]'
+    #------------------------------------------------------------------
+    def _run_mpower_command(self, text:str):
+        words = text.split(maxsplit=2)                  # 폴더 이름에는 빈칸이 있을 수 있음
+        command = words[1].lower() if len(words) > 1 else ""
+        folder = words[2].strip().strip("\"'“”‘’").strip() if len(words) == 3 else ""
+        is_right = command in ["status", "forget"] or (command == "index" and folder != "")
+        if not is_right:
+            print('이렇게 쓰세요: /mpower index "프로젝트/폴더 이름" · /mpower status · /mpower forget "프로젝트/폴더 이름" '
+                  '(폴더를 빼면 전체)', file=sys.stderr)
+            return
+        try:
+            if command == "index":
+                self._index_mpower(folder)
+            elif command == "status":
+                self._show_mpower_status()
+            else:
+                self._forget_mpower(folder)
+        except MpowerError as e:
+            print(f'[error]{e.message}', file=sys.stderr)
+        except PortError as e:
+            print(f'[error]하지 못했습니다: {e}', file=sys.stderr)
+        except KeyboardInterrupt:
+            print("\n멈췄습니다. 끝난 것은 그대로 있고, 다시 시키면 남은 것부터 합니다.", file=sys.stderr)
+
+    #------------------------------------------------------------------
+    # /mpower status => 색인한 폴더 · 파일 수 · 마지막으로 맞춘 때 · 실패한 파일
+    #------------------------------------------------------------------
+    def _show_mpower_status(self):
+        status = self._run(self.app.mpower_index_status())
+        if len(status["folders"]) == 0:
+            print("색인한 폴더가 없습니다.", file=sys.stderr)
+            return
+        print("색인한 폴더:", file=sys.stderr)
+        for row in status["folders"]:
+            synced_at = row.get("synced_at")
+            time_text = "아직 끝까지 하지 못함"
+            if synced_at is not None:
+                time_text = f'{synced_at.replace(tzinfo=timezone.utc).astimezone():%Y-%m-%d %H:%M} 에 맞춤'     # DB 에는 UTC 로 들어 있음
+            print(f'  {row["folder_path"]} — {time_text}', file=sys.stderr)
+        # 읽을 수 없게 된 파일이 실제로 있는지는 말하지 않고, 늘 같은 글로 알림 (FR-007)
+        print(f'파일 {status["files"]}개 (권한이 바뀌어 지금은 읽을 수 없는 파일도 들어 있을 수 있습니다. 그런 파일은 답에 쓰지 않습니다)', file=sys.stderr)
+        for row in status["failed"]:
+            print(f'  실패: {row["folder_path"]}/{row["name"]} — {row["error"]}', file=sys.stderr)
+
+    #------------------------------------------------------------------
+    # /mpower forget ["폴더"] => 되돌릴 수 없으므로 무엇을 지우는지 보이고 묻는다
+    #------------------------------------------------------------------
+    def _forget_mpower(self, folder:str):
+        if not sys.stdin.isatty():
+            print("[error]색인 지우기는 터미널에서만 할 수 있습니다 (직접 확인해야 함)", file=sys.stderr)
+            return
+
+        # 1) 연결하지 않고 전체 => 누구의 색인인지 알 수 없으므로 모두. 로그인할 수 없게 된 뒤에도 지울 수 있게 둔 길
+        if folder == "" and not self.app.mpower.state().is_connected:
+            print("문서중앙화에 연결되어 있지 않습니다. 이 컴퓨터에 있는 문서중앙화 색인을 모두 지웁니다 (다른 계정으로 만든 것도).", file=sys.stderr)
+            if not _read_yes("모두 지웁니까? 되돌릴 수 없습니다. [y/N] "):
+                print("지우지 않았습니다.", file=sys.stderr)
+                return
+            count = self._run(self.app.drop_all_mpower_indexes())
+            print(f'색인 {count}개를 지웠습니다.' if count > 0 else "지울 색인이 없습니다.", file=sys.stderr)
+            return
+
+        # 2) 연결했으면 내 색인에서 고른 폴더
+        rows = self._run(self.app.find_indexed_folders(folder))
+        if len(rows) == 0:
+            print("색인한 폴더가 없습니다." if folder == "" else f'"{folder}" 는 색인한 폴더가 아닙니다. /mpower status 로 확인하세요',
+                  file=sys.stderr)
+            return
+        if folder != "" and len(rows) > 1:
+            print("이름이 같은 폴더가 여러 개입니다. 경로까지 적으세요: " + " · ".join(row["folder_path"] for row in rows), file=sys.stderr)
+            return
+        print("색인에서 지울 폴더 (문서중앙화의 파일은 그대로입니다):", file=sys.stderr)
+        for row in rows:
+            print(f'  {row["folder_path"]}', file=sys.stderr)
+        if not _read_yes("저장한 글을 지웁니까? 되돌릴 수 없습니다. [y/N] "):
+            print("지우지 않았습니다.", file=sys.stderr)
+            return
+        for row in rows:
+            report = self._run(self.app.forget_mpower_folder(row))
+            if report.stopped != "":
+                print(f'[error]{row["folder_path"]}: {report.stopped}', file=sys.stderr)
+                return
+            print(f'지웠습니다: {row["folder_path"]}', file=sys.stderr)
+
+    #------------------------------------------------------------------
+    # 연결한 뒤 색인한 폴더에서 바뀐 것만 맞추기 (US4) => 못 맞춰도 연결은 그대로 쓴다
+    #------------------------------------------------------------------
+    def _sync_mpower(self):
+        try:
+            indexer, plan = self._run(self.app.plan_mpower_sync())
+            if plan is None:
+                return
+            if plan.has_work():
+                print("색인한 폴더에서 바뀐 것을 맞추는 중… (멈추려면 Ctrl+C)", file=sys.stderr)
+            report = self._run(indexer.run(plan=plan, on_progress=self.notify))
+        except (MpowerError, PortError) as e:
+            print(f'[주의] 색인을 맞추지 못했습니다: {e.message}', file=sys.stderr)
+            return
+        except KeyboardInterrupt:
+            print("\n맞추기를 멈췄습니다. 다음에 연결할 때 남은 것부터 합니다.", file=sys.stderr)
+            return
+        if report.stopped != "":
+            print(f'[주의] 색인을 다 맞추지 못했습니다: {report.stopped}', file=sys.stderr)
+        elif plan.has_work():
+            print(f'색인을 맞췄습니다: 새로 {report.added} · 바뀜 {report.updated} · 위치만 {report.moved} · 지움 {report.removed} · '
+                  f'실패 {len(report.failed)}', file=sys.stderr)
+        else:
+            print("색인한 폴더에 바뀐 것이 없습니다.", file=sys.stderr)
+
+    def _index_mpower(self, folder:str):
+        from da_tool_index import format_report
+
+        if not sys.stdin.isatty():
+            print("[error]문서중앙화 색인은 터미널에서만 할 수 있습니다 (허락을 직접 받아야 함)", file=sys.stderr)
+            return
+        indexer, plan = self._run(self.app.plan_mpower_index(folder))
+
+        # 1) 무엇을 하게 되는지 알림
+        print(f'폴더: {plan.folder_path}', file=sys.stderr)
+        if plan.is_cut:
+            print("[주의] 폴더가 너무 많아 일부만 확인했습니다", file=sys.stderr)
+        for reason, count in plan.excluded.items():
+            print(f'  색인하지 않음: {reason} {count}개', file=sys.stderr)
+        if plan.done_count > 0:
+            print(f'  벌써 색인했고 바뀌지 않음: {plan.done_count}개', file=sys.stderr)
+        if len(plan.todo) == 0:
+            print("새로 색인할 파일이 없습니다.", file=sys.stderr)
+            if not plan.is_new_folder:                  # 처음 고른 폴더는 허락을 묻지 않았으므로 적어 두지 않음
+                self._run(indexer.run(plan=plan, on_progress=self.notify))
+            return
+        size_text = "{:.1f}".format(plan.total_bytes() / 1024 / 1024)
+        print(f'색인할 파일 {len(plan.todo)}개 ({size_text}MB). 파일에서 뽑은 글이 이 컴퓨터에 저장됩니다.', file=sys.stderr)
+        print("다음부터는 연결할 때마다 이 폴더에서 새로 생기거나 바뀐 파일도 맞춥니다.", file=sys.stderr)
+
+        # 2) 허락 (FR-019) => 할 때마다 묻는다
+        if not _read_yes("회사의 허락을 받은 폴더입니까? [y/N] "):
+            print("색인하지 않았습니다.", file=sys.stderr)
+            return
+        report = self._run(indexer.run(plan=plan, on_progress=self.notify))
+        print(format_report(report), file=sys.stderr)
+
+    #------------------------------------------------------------------
+    # 아이디 · 비밀번호를 받아 문서중앙화에 연결
+    # => 비밀번호는 보이지 않는 입력으로만 받는다. 명령줄 인자 · 환경변수 · 파이프로는 받지 않는다
+    # -out: ok:bool
+    #------------------------------------------------------------------
+    def _connect_mpower(self)->bool:
+        try:
+            places = self._run(self.app.approve_mpower())
+        except MpowerError as e:
+            print(f'[error]{e.message}', file=sys.stderr)
+            return False
+        except KeyboardInterrupt:
+            print("\n연결을 그만뒀습니다.", file=sys.stderr)
+            return False
+        return self._show_connected(places)
+
+    def _show_connected(self, places:str)->bool:
+        print(f'연결했습니다. 볼 수 있는 곳: {places}', file=sys.stderr)
+        if self.app.mpower.link.can_index():
+            print("색인한 폴더는 본문에서도 찾습니다.", file=sys.stderr)
+            self._sync_mpower()
+        if not self._is_mpower_block_on():
+            print("[주의] 문서중앙화 도구가 꺼져 있습니다. 설정 [tools].enabled 에 \"mpower\" 를 더하고 다시 시작하세요", file=sys.stderr)
+        return True
+
+    def _is_mpower_block_on(self)->bool:
+        return "mpower" in self.config["tools"]["enabled"]
+
+    #------------------------------------------------------------------
+    # status · tools · doctor
+    #------------------------------------------------------------------
+    def status(self)->int:
+        documents = self._run(self.app.store.list_documents())
+        rows:list = []
+        total_chunks = 0
+        for doc_id, document in sorted(documents.items(), key=lambda item: item[1].get("path", "")):
+            rows.append({"doc_id": doc_id, "title": document.get("title", ""), "status": document.get("status", ""),
+                         "chunks": document.get("chunks", 0), "groups": document.get("acl_groups") or [],
+                         "path": document.get("path", ""), "error": document.get("error")})
+            total_chunks += document.get("chunks", 0)
+        if self.args.json:
+            print(json.dumps({"db": self.app.store.db_name, "chunks": total_chunks, "documents": rows},
+                             ensure_ascii=False, indent=2))
+            return EXIT_OK
+        print(f'DB {self.app.store.db_name} — 문서 {len(rows)}건, 청크 {total_chunks}개')
+        for row in rows:
+            mark = "실패" if row["status"] == "failed" else f'청크 {row["chunks"]}'
+            print(f'  [{row["doc_id"]}] {row["title"]} · {mark} · {",".join(row["groups"])} · {row["path"]}')
+            if row["error"]:
+                print(f'      이유: {row["error"]}')
+        return EXIT_OK
+
+    def tools(self)->int:
+        rows:list = []
+        for loaded in self.app.load_blocks():
+            description_by_name = {tool.name: tool.description for tool in loaded.tools}     # 도구 이름 → 설명
+            for spec in loaded.info.tools:
+                first_line = description_by_name[spec.name].strip().split("\n")[0]
+                rows.append({"block": loaded.info.name, "tool": spec.name, "side_effect": spec.side_effect,
+                             "description": first_line})
+        if self.args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return EXIT_OK
+        for row in rows:
+            print(f'{row["tool"]}  (블록 {row["block"]}, {row["side_effect"]})\n    {row["description"]}')
+        return EXIT_OK
+
+    def doctor(self)->int:
+        rows = self._run(run_doctor(app=self.app, tracing_before=self.tracing_before))
+        if self.args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+        else:
+            for row in rows:
+                print(f'{"정상" if row["ok"] else "실패"}  {row["name"]}: {row["detail"]}')
+        is_all_ok = all(row["ok"] for row in rows)
+        return EXIT_OK if is_all_ok else EXIT_CONNECTION
+
+
+#----------------------------------------------------------------------
+# 시작점
+# -option : argv = 명령줄 인자 (default=None → sys.argv)
+# -out: exit_code:int
+#----------------------------------------------------------------------
+def main(argv:list[str] | None=None)->int:
+    args = _make_parser().parse_args(argv)
+
+    def notify(text:str):
+        if not args.quiet:
+            print(text, file=sys.stderr, flush=True)
+
+    try:
+        config = load_config(args.config)
+        for notice in find_old_settings(config):        # [bong][2026-12-19] DA-007
+            notify(f'[알림] {notice}')
+        _apply_arguments(config=config, args=args)
+        tracing_before = _disable_tracing(config)
+        return Commands(config=config, args=args, notify=notify, tracing_before=tracing_before).run()
+    except ConfigError as e:
+        print(f'[error]설정 오류: {e}', file=sys.stderr)
+        return EXIT_CONNECTION
+    except PortError as e:
+        print(f'[error]서버 연결 오류: {e}', file=sys.stderr)
+        return EXIT_CONNECTION
+    except KeyboardInterrupt:
+        print("\n[중단] 사용자가 멈췄습니다", file=sys.stderr)
+        return EXIT_INTERRUPTED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

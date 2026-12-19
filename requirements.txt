@@ -1,0 +1,32 @@
+#----------------------------------------------------------------------
+# deepagent 고정 판 (나온 지 2주 넘은 판만, 2026-12-19 기준)
+# - 설치 : uv pip install --python .venv/bin/python -r requirements.txt
+#----------------------------------------------------------------------
+deepagents==0.7.44
+langchain==1.5.2
+langchain-core==1.9.1
+langgraph==1.2.25
+langchain-openai==1.8.7
+langgraph-checkpoint-sqlite==3.1.3
+pydantic==2.14.4
+pymongo==4.20.2
+httpx==0.29.0
+python-docx==1.2.0
+lxml==6.2.1
+pytest==9.2.0
+pytest-asyncio==1.5.0
+
+# 문서 파서의 파이썬 패키지 (라이브러리 파일은 config.toml 의 [parser].lib_path). 이 폴더 옆에 파서 저장소가 있어야 함
+-e ../Struct-DocParse-OCR-rust/bindings/python
+
+-e packages/da_core
+-e packages/da_adapters
+-e packages/da_index
+-e packages/da_retrieve
+-e packages/da_tool_rag
+-e packages/da_tool_index
+-e packages/da_tool_shell
+-e packages/da_tool_document
+-e packages/da_tool_mpower
+-e packages/da_agent
+-e packages/da_app

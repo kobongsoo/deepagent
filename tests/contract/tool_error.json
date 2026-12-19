@@ -1,0 +1,43 @@
+{
+  "about": "도구가 하지 못함 (글이 '오류:' 로 시작)",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-3",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "mpower_read",
+        "arguments": {
+          "file": "m_0000000000000000",
+          "offset": 0
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "_meta": {
+          "mpower-connector/evidence": []
+        },
+        "content": [
+          {
+            "text": "오류: 목록이나 검색에 나온 적이 없는 파일 번호입니다. mpower_search 나 mpower_list 로 먼저 찾으세요. 추측해서 답하지 마세요.",
+            "type": "text"
+          }
+        ],
+        "isError": true
+      }
+    }
+  }
+}

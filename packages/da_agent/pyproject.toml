@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_agent — 에이전트 조립 — deepagents 를 쓰는 유일한 곳
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_agent
+#----------------------------------------------------------------------
+[project]
+name = "da_agent"
+version = "0.1.0"
+description = "deepagent 에이전트 조립 — deepagents 를 쓰는 유일한 곳"
+requires-python = ">=3.12"
+dependencies = ["da_core", "deepagents==0.7.44", "langchain-openai==1.8.7"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_agent"]

@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_tool_rag — 도구 블록 — search_docs · get_document
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_rag
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_rag"
+version = "0.1.0"
+description = "deepagent 도구 블록 — search_docs · get_document"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_rag"]

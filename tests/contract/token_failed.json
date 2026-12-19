@@ -1,0 +1,19 @@
+{
+  "about": "새로 받을 수 없음 (끊겼거나 허용의 기한이 지남)",
+  "request": {
+    "method": "POST",
+    "path": "/token",
+    "form": {
+      "grant_type": "refresh_token",
+      "refresh_token": "EXAMPLE-WRONG",
+      "client_id": "EXAMPLE-CLIENT-1"
+    }
+  },
+  "response": {
+    "status": 400,
+    "json": {
+      "error": "invalid_grant",
+      "error_description": "refresh token does not exist"
+    }
+  }
+}

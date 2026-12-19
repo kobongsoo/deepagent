@@ -1,0 +1,51 @@
+{
+  "about": "이름으로 찾기",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-3",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "mpower_search",
+        "arguments": {
+          "query": "원가분석",
+          "folder": "",
+          "in_content": false
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "_meta": {
+          "mpower-connector/evidence": [
+            {
+              "doc_id": "m_87457e52dac0434c",
+              "title": "원가분석_v3.txt",
+              "section_path": "문서중앙화: /프로젝트/신제품 기획/재무",
+              "page": null
+            }
+          ]
+        },
+        "content": [
+          {
+            "text": "문서중앙화 내 폴더 · 프로젝트 에서 \"원가분석\" — 파일 1개, 이름이 맞는 폴더 0개\n[m_87457e52dac0434c] 원가분석_v3.txt · 1KB · 2026-12-01 · 김철수 (이름) — /프로젝트/신제품 기획/재무",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    }
+  }
+}

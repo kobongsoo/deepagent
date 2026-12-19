@@ -1,0 +1,20 @@
+{
+  "about": "사용자가 거절함",
+  "callback": {
+    "error": "access_denied",
+    "state": "EXAMPLE-STATE"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/authorize",
+    "query": {
+      "response_type": "code",
+      "client_id": "EXAMPLE-CLIENT-2",
+      "redirect_uri": "http://127.0.0.1:50001/callback",
+      "state": "EXAMPLE-STATE",
+      "code_challenge": "18paNtUlLrUDEcKJRMIcHocOI7GowMBjRzEEDJfTnUE",
+      "code_challenge_method": "S256",
+      "resource": "http://127.0.0.1:47615/mcp"
+    }
+  }
+}

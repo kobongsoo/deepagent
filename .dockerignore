@@ -1,0 +1,8 @@
+.venv
+logs
+report
+models
+specs
+**/__pycache__
+**/*.egg-info
+config/config.local.toml

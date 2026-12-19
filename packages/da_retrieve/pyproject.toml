@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_retrieve — 검색 블록 — 벡터 + 전문 · 순위 합치기 · 리랭크
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_retrieve
+#----------------------------------------------------------------------
+[project]
+name = "da_retrieve"
+version = "0.1.0"
+description = "deepagent 검색 블록 — 벡터 + 전문 · 순위 합치기 · 리랭크"
+requires-python = ">=3.12"
+dependencies = ["da_core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_retrieve"]

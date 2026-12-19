@@ -1,0 +1,16 @@
+{
+  "about": "관리 화면을 여는 일회용 주소",
+  "request": {
+    "method": "POST",
+    "path": "/control/open",
+    "headers": {
+      "X-Control-Key": "EXAMPLE-CONTROL-KEY"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "url": "http://127.0.0.1:47615/open?ticket=EXAMPLE-TICKET"
+    }
+  }
+}

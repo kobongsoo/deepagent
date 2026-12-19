@@ -1,0 +1,35 @@
+{
+  "about": "지금 읽어도 되는 파일만 돌려줌 (빠진 이유는 알려 주지 않음)",
+  "request": {
+    "method": "POST",
+    "path": "/index/check",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-2",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "files": [
+        [
+          "0:P1A",
+          "F1"
+        ],
+        [
+          "0:P1C",
+          "F3"
+        ]
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "files": [
+        [
+          "0:P1A",
+          "F1"
+        ]
+      ]
+    }
+  }
+}

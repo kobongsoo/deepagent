@@ -1,0 +1,27 @@
+{
+  "about": "503 — 서버 · 연결 문제라 확인하지 못함",
+  "request": {
+    "method": "POST",
+    "path": "/index/check",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-2",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "files": [
+        [
+          "0:P1A",
+          "F1"
+        ]
+      ]
+    }
+  },
+  "response": {
+    "status": 503,
+    "json": {
+      "code": "network",
+      "message": "서버와 통신하지 못했습니다 (RemoteProtocolError)"
+    }
+  }
+}

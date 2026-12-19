@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_index — 색인 블록 — 파싱 · 청킹 · 벡터 · 저장
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_index
+#----------------------------------------------------------------------
+[project]
+name = "da_index"
+version = "0.1.0"
+description = "deepagent 색인 블록 — 파싱 · 청킹 · 벡터 · 저장"
+requires-python = ">=3.12"
+dependencies = ["da_core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_index"]

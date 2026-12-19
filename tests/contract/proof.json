@@ -1,0 +1,6 @@
+{
+  "about": "/health 의 proof 만드는 법 (값이 정확히 같아야 함)",
+  "key": "EXAMPLE-CONTROL-KEY",
+  "nonce": "0123456789abcdef0123456789abcdef",
+  "proof": "df345eba786f434e4eff07000ad8ec43a876c9781a8e828ae49e749e1d091f5d"
+}

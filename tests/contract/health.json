@@ -1,0 +1,16 @@
+{
+  "about": "켜져 있는지 · 진짜인지 · 약속 번호",
+  "request": {
+    "method": "GET",
+    "path": "/health?nonce=0123456789abcdef0123456789abcdef"
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "app": "mpower-connector",
+      "version": "0.2.0",
+      "contract": 1,
+      "proof": "df345eba786f434e4eff07000ad8ec43a876c9781a8e828ae49e749e1d091f5d"
+    }
+  }
+}

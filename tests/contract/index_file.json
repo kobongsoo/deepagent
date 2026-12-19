@@ -1,0 +1,24 @@
+{
+  "about": "파일 하나의 내용 (본문이 파일 그대로)",
+  "request": {
+    "method": "POST",
+    "path": "/index/file",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-2",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "files": [
+        [
+          "0:P1A",
+          "F1"
+        ]
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "bytes_utf8": "원가는 100원이다.\n\n부품 2종의 공급처를 바꾼다."
+  }
+}

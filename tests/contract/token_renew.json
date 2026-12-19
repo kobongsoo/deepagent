@@ -1,0 +1,21 @@
+{
+  "about": "기한이 지난 연결 키를 새로 받기",
+  "request": {
+    "method": "POST",
+    "path": "/token",
+    "form": {
+      "grant_type": "refresh_token",
+      "refresh_token": "EXAMPLE-RENEW-1",
+      "client_id": "EXAMPLE-CLIENT-1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "access_token": "EXAMPLE-KEY-3",
+      "token_type": "Bearer",
+      "expires_in": 3599,
+      "refresh_token": "EXAMPLE-RENEW-3"
+    }
+  }
+}

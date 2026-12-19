@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_tool_document — 도구 블록 — 문서 파일 바로 읽기 · 새 문서 만들기
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_document
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_document"
+version = "0.1.0"
+description = "deepagent 도구 블록 — 문서 파일 바로 읽기 · 새 문서 만들기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core", "python-docx"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_document"]

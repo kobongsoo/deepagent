@@ -1,0 +1,139 @@
+#----------------------------------------------------------------------
+# deepagent 설정 — packages/da_app/da_app/config.py 가 읽음
+# - [bong][2026-12-20] 서버 주소 · 모델 이름 · 읽을 폴더는 예시다. 실제 값은 config.local.toml 에 적는다
+# - 상대경로는 deepagent 폴더 기준
+# - "env:이름" 은 환경변수 값으로 바꾼다 (비밀값은 여기 쓰지 않는다)
+# - 이 컴퓨터에서만 바꿀 값은 config.local.toml 에 같은 모양으로 쓴다 (git 제외, 이 파일 위에 덮어씀)
+#----------------------------------------------------------------------
+
+#----------------------------------------------------------------------
+# 모델 서버
+#----------------------------------------------------------------------
+[llm]                      # 생성 모델 (에이전트, tool calling)
+base_url = "http://127.0.0.1:8085/v1"
+model = "qwen4-35b-a3b"    # 서버가 알려 주는 모델 이름 (/v1/models)
+api_key = ""               # 필요하면 "env:이름" 으로만 (비면 자리값 "x")
+temperature = 0
+thinking = false
+max_tokens = 2000
+timeout_sec = 300
+concurrency = 2            # 동시에 보낼 요청 수
+
+[embed]                    # 임베딩
+url = "http://127.0.0.1:18002/v1/embeddings"
+model = "bge-m3-ko"
+dim = 1024
+batch = 32
+timeout_sec = 120
+
+[rerank]                   # 리랭커
+url = "http://127.0.0.1:18003/v1/rerank"
+model = "bge-reranker-v2-m3-ko"
+timeout_sec = 30
+
+#----------------------------------------------------------------------
+# 저장소 · 파서 · 색인 · 검색
+#----------------------------------------------------------------------
+[mongo]
+uri = "mongodb://127.0.0.1:27017/?directConnection=true"
+db = "deepagent"           # 전용 DB. agentic_rag 로 시작하는 이름은 거부
+
+[parser]                   # 상대경로는 deepagent 폴더 기준
+lib_path = "../Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib"
+min_version = "0.7.0"
+
+[parser.chunk]
+tokenizer = "models/bge-m3-ko/tokenizer.json"
+unit = "tokens"
+mode = "structured"        # 제목 · 절 · 표 구조를 따라 자름
+tokens = 256
+overlap = 32               # 긴 줄을 자를 때 앞 청크와 겹치는 토큰 수
+min_tokens = 16            # 이보다 짧으면 '짧은 청크' — 처리 방법은 short
+short = "merge"            # 짧은 청크는 이웃과 합침
+table_whole = 384          # 이보다 작은 표는 통째로 한 청크
+hard_max = 1024            # 넘으면 다시 자르는 절대 상한 (임베딩 모델 입력 한계 안쪽)
+prefix = true              # 청크 앞에 [문서 > 절] 줄을 붙임 (검색에 도움)
+prefix_max_chars = 80
+heading_level_by_number = true
+demote_sentence_headings = true
+sentence_endings = "ko"
+format = "md"
+
+[index]
+extensions = [".pdf", ".doc", ".docx", ".hwp", ".hwpx", ".ppt", ".pptx", ".xls", ".xlsx", ".txt", ".md", ".html"]
+groups = ["all"]           # 색인할 문서에 붙일 기본 ACL 그룹 (index --groups 로 바꿈)
+
+[retrieve]
+branch_limit = 30          # 벡터 · 전문 각각 가져올 수
+rrf_k = 60                 # 순위 합치기 상수
+candidates = 30            # 리랭커에 넣을 수
+num_candidates = 300       # 벡터 검색이 훑는 후보 수
+
+[mpower]                   # 문서중앙화(MPower v10) — chat 에서 /connect mpower 로 연결. 커넥터 프로그램(mpower-connector)을 따로 설치해야 하고, 서버 주소는 거기에 등록함 (DA-005 · 007)
+internal_hosts = []        # 생성 모델 주소가 IP 가 아닌 이름일 때, 사내로 볼 이름 ["llm.company.local"]
+allow_external_llm = false # 회사 밖의 생성 모델에 문서 글을 보내도 되는지
+index_db = "deepagent_mpower"   # 문서중앙화 색인을 둘 DB 이름의 앞부분 (뒤에 서버 · 사용자를 가리키는 값이 붙어 사람마다 나뉨, DA-006)
+index_mongo_uri = ""       # 그 DB 의 주소. 비우면 [mongo].uri. 이 컴퓨터 안의, 로그인해야 열리는 DB 만 됨. 비밀번호가 들어가므로 "env:이름" 으로
+index_disk = "~"           # DB 파일이 있는 곳 (도커면 도커의 디스크가 있는 폴더). 이 디스크가 암호화돼 있어야 색인함
+index_max_file_mb = 50     # 이보다 큰 파일은 색인하지 않음 (커넥터의 상한도 50)
+
+#----------------------------------------------------------------------
+# 에이전트 · 도구
+#----------------------------------------------------------------------
+[agent]
+max_model_calls = 12       # 질문 하나당 모델 호출 상한
+max_tool_calls = 10        # 질문 하나당 도구 호출 상한
+time_budget_sec = 180
+summarize_at_tokens = 24000   # 대화가 이보다 길면 앞부분 요약
+keep_messages = 8          # 요약할 때 그대로 남길 최근 메시지 수
+subagents = ["researcher"]
+
+[acl]
+groups = ["all"]           # 질문할 때의 보기 범위 (--groups 로 바꿈)
+
+[tools]
+enabled = ["rag", "index", "shell", "read", "create"]   # 켤 블록 이름
+
+[tools.rag]
+block = "da_tool_rag:RagToolBlock"
+default_top_k = 5
+max_top_k = 10
+max_text_chars = 1500
+document_chars = 8000
+
+[tools.index]
+block = "da_tool_index:IndexToolBlock"
+confirm_over_files = 100   # 대상 파일이 이보다 많으면 먼저 물음
+timeout_sec = 3600         # 색인 한 번의 시간 상한 (넘으면 멈추고 다음에 이어서)
+
+[tools.shell]              # 읽기 전용 bash — 폴더 · 파일 둘러보기 (운영체제 격리 안에서만 실행)
+block = "da_tool_shell:ShellToolBlock"
+read_roots = ["~/Documents/문서"]   # 읽어도 되는 폴더 (절대경로나 ~). 이 밖은 못 봄
+timeout_sec = 20           # 명령 하나의 시간 상한
+max_output_chars = 6000    # 모델에 돌려줄 출력 상한
+
+[tools.read]               # read_document — 색인하지 않은 문서도 파일에서 바로 읽기
+block = "da_tool_document:ReadToolBlock"
+read_roots = ["~/Documents/문서"]   # 읽어도 되는 폴더 (절대경로나 ~). bash 와 따로 정함
+extensions = [".pdf", ".doc", ".docx", ".hwp", ".hwpx", ".ppt", ".pptx", ".xls", ".xlsx", ".txt", ".md", ".html"]
+max_file_mb = 50           # 이보다 큰 파일은 읽지 않음
+timeout_sec = 60           # 글 뽑기 시간 상한 (넘으면 파싱을 끝냄)
+max_ocr_pages = 10         # 스캔 문서에서 글자 인식할 쪽 수 상한
+document_chars = 8000      # 한 번에 모델에 줄 글자 수
+
+[tools.create]             # create_document — 새 문서를 파일로 저장 (매번 승인, 덮어쓰기 없음)
+block = "da_tool_document:CreateToolBlock"
+output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
+extensions = [".md", ".txt", ".docx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값)
+
+[tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기 (읽기 전용)
+block = "da_tool_mpower.block:MpowerToolBlock"
+index_top_k = 5            # 색인한 문서의 본문에서 찾을 때 모델에 줄 부분의 수 (DA-006)
+index_text_chars = 1500    # 그 부분 하나의 글자 수 상한
+max_reads_per_question = 5 # 질문 하나에 읽을 파일 수
+document_chars = 8000      # 한 번에 모델에 줄 글자 수
+
+[trace]
+dir = "logs"
+save_text = false          # true 면 질문 · 답 · 도구 결과 글도 남김
+allow_external = false     # LangSmith 등 외부 전송

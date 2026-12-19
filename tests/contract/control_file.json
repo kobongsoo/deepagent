@@ -1,0 +1,8 @@
+{
+  "about": "자료 폴더의 control.json — 지금 도는 커넥터",
+  "file": {
+    "url": "http://127.0.0.1:47615",
+    "key": "EXAMPLE-CONTROL-KEY",
+    "pid": 12345
+  }
+}

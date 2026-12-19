@@ -1,0 +1,20 @@
+{
+  "about": "403 — 색인을 허락받지 않은 연결",
+  "request": {
+    "method": "POST",
+    "path": "/index/folders",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-3",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {}
+  },
+  "response": {
+    "status": 403,
+    "json": {
+      "code": "denied",
+      "message": "색인을 허락받지 않은 연결입니다"
+    }
+  }
+}

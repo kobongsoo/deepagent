@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_tool_shell — 도구 블록 — 읽기 전용 bash
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_shell
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_shell"
+version = "0.1.0"
+description = "deepagent 도구 블록 — 읽기 전용 bash"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_shell"]

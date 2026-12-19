@@ -1,0 +1,53 @@
+{
+  "about": "고른 폴더에서 색인할 수 있는 파일",
+  "request": {
+    "method": "POST",
+    "path": "/index/list",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-2",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "folder": "신제품 기획"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "scope": "0d14c90465b51e22",
+      "folder_path": "/프로젝트/신제품 기획",
+      "folder_key": "0:P1",
+      "files": [
+        {
+          "doc_id": "m_87457e52dac0434c",
+          "folder_key": "0:P1A",
+          "file_id": "F1",
+          "name": "원가분석_v3.txt",
+          "folder_path": "/프로젝트/신제품 기획/재무",
+          "size": 63,
+          "fingerprint": "b9484a359da36bf641efd6b92270a118"
+        },
+        {
+          "doc_id": "m_bd457be0fc2e4a22",
+          "folder_key": "0:P1A",
+          "file_id": "F7",
+          "name": "원가그림.exe",
+          "folder_path": "/프로젝트/신제품 기획/재무",
+          "size": 2,
+          "fingerprint": "b3897d7b1a1870b1fe349d54d5deb68e"
+        },
+        {
+          "doc_id": "m_83e41a3b607a8790",
+          "folder_key": "0:P1B",
+          "file_id": "F2",
+          "name": "회의록_11월.txt",
+          "folder_path": "/프로젝트/신제품 기획/회의",
+          "size": 27,
+          "fingerprint": "f6c6ff1bbfdfbb1cd86e6f75c1c4869a"
+        }
+      ],
+      "is_cut": false
+    }
+  }
+}

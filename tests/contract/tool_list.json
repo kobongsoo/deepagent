@@ -1,0 +1,56 @@
+{
+  "about": "둘러보기",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-3",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "mpower_list",
+        "arguments": {
+          "folder": "프로젝트/신제품 기획/재무",
+          "offset": 0
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "_meta": {
+          "mpower-connector/evidence": [
+            {
+              "doc_id": "m_87457e52dac0434c",
+              "title": "원가분석_v3.txt",
+              "section_path": "문서중앙화: /프로젝트/신제품 기획/재무",
+              "page": null
+            },
+            {
+              "doc_id": "m_bd457be0fc2e4a22",
+              "title": "원가그림.exe",
+              "section_path": "문서중앙화: /프로젝트/신제품 기획/재무",
+              "page": null
+            }
+          ]
+        },
+        "content": [
+          {
+            "text": "문서중앙화 /프로젝트/신제품 기획/재무 — 폴더 0개, 파일 2개\n[m_87457e52dac0434c] 원가분석_v3.txt · 1KB · 2026-12-01 · 김철수\n[m_bd457be0fc2e4a22] 원가그림.exe · 1KB · 2026-12-01 · 김철수",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    }
+  }
+}

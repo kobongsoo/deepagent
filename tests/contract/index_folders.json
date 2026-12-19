@@ -1,0 +1,29 @@
+{
+  "about": "지금 볼 수 있는 폴더 전부",
+  "request": {
+    "method": "POST",
+    "path": "/index/folders",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-2",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {}
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "scope": "0d14c90465b51e22",
+      "folders": [
+        "0:T1",
+        "0:M1",
+        "0:P1",
+        "0:P1A",
+        "0:P1B",
+        "0:P1D",
+        "0:P2"
+      ],
+      "is_cut": false
+    }
+  }
+}

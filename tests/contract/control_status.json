@@ -1,0 +1,18 @@
+{
+  "about": "상태",
+  "request": {
+    "method": "POST",
+    "path": "/control/status",
+    "headers": {
+      "X-Control-Key": "EXAMPLE-CONTROL-KEY"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "server": "https://mpower.example.com",
+      "logged_in": false,
+      "programs": []
+    }
+  }
+}

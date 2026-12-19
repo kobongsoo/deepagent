@@ -1,1 +1,79 @@
 # deepagent
+
+사내 문서를 색인하고 근거를 들어 답하는 도구 호출 에이전트 CLI. [`deepagents`](https://github.com/langchain-ai/deepagents) 위에 기능을 블록(패키지)으로 얹는다.
+
+```bash
+.venv/bin/deepagent chat
+```
+
+## 할 수 있는 일
+
+- 문서 색인 · 검색: 답마다 근거 문서 번호를 붙인다
+- 폴더 · 파일 둘러보기: 읽기만 되는 격리 안에서 명령을 돌린다 (맥 · 리눅스 · 윈도우)
+- 문서 바로 읽기, 새 문서(Markdown · 워드) 저장: 저장 전에 내용을 보여 주고 허락을 받는다
+
+## 준비할 것
+
+이 저장소만으로는 실행되지 않는다. 아래가 따로 필요하다.
+
+| 필요한 것 | 설정 |
+|---|---|
+| Python 3.12 | |
+| 도구 호출이 되는 OpenAI 호환 생성 모델 서버 | `[llm]` |
+| 임베딩 서버 (`bge-m3-ko`, 1024차원) · 리랭커 서버 (`bge-reranker-v2-m3-ko`) | `[embed]` · `[rerank]` |
+| 검색 인덱스가 되는 MongoDB (Atlas Local) | `[mongo]` |
+| 문서 파서 [Struct-DocParse-OCR-rust](https://github.com/kobongsoo/Struct-DocParse-OCR-rust) 0.7.0 이상: 라이브러리 파일과 `bindings/python` 의 파이썬 패키지 | `[parser].lib_path` |
+| 임베딩 모델의 `tokenizer.json` | `[parser.chunk].tokenizer` |
+
+파서 저장소는 이 폴더 **옆에** 둔다(`requirements.txt` 가 `../Struct-DocParse-OCR-rust/bindings/python` 을 찾는다). 이 파이썬 패키지(`struct-docparse`)가 파서의 공개 저장소에 아직 없으면 설치가 되지 않는다.
+
+## 설치
+
+```bash
+uv venv --python 3.12 .venv
+```
+```bash
+uv pip install --python .venv/bin/python -r requirements.txt
+```
+
+`config/config.toml` 의 주소 · 모델 이름 · 폴더는 **예시**다. 내 컴퓨터의 값은 `config/config.local.toml` 을 만들어 같은 모양으로 적는다. 이 파일은 git에 올라가지 않는다.
+
+```toml
+[llm]
+base_url = "http://127.0.0.1:8085/v1"
+model = "모델 이름"
+
+[embed]
+url = "http://임베딩서버:18002/v1/embeddings"
+
+[rerank]
+url = "http://리랭커서버:18003/v1/rerank"
+
+[tools.shell]
+read_roots = ["~/Documents/문서"]
+
+[tools.read]
+read_roots = ["~/Documents/문서"]
+```
+
+점검:
+
+```bash
+.venv/bin/deepagent doctor
+```
+
+## 더 보기
+
+- 사용법: [report/CLI_사용설명서_20261219.md](report/CLI_사용설명서_20261219.md)
+- 스펙 목록과 찾는 법: [specs/index.md](specs/index.md)
+- 설정: [config/config.toml](config/config.toml)
+
+문서중앙화(MPower) 연결은 기본으로 꺼져 있다. 따로 설치하는 커넥터가 있어야 하며, 그 프로그램과 관련 스펙은 이 저장소에 없다. 측정 자료와 평가 보고서도 들어 있지 않다.
+
+## 시험
+
+```bash
+.venv/bin/python -m pytest
+```
+
+모델 서버와 MongoDB가 있으면 `-m server` 로 서버 시험도 돌린다.

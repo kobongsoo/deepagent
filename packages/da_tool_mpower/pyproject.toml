@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_tool_mpower — 도구 블록 — 문서중앙화(MPower) 둘러보기 · 찾기 · 읽기
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_mpower
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_mpower"
+version = "0.1.0"
+description = "deepagent 도구 블록 — 문서중앙화(MPower) 둘러보기 · 찾기 · 읽기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_mpower"]

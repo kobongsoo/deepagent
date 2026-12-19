@@ -1,0 +1,20 @@
+{
+  "about": "브라우저로 여는 허용 화면 (읽기). 사용자가 허용하면 redirect_uri 로 되돌아온다",
+  "request": {
+    "method": "GET",
+    "path": "/authorize",
+    "query": {
+      "response_type": "code",
+      "client_id": "EXAMPLE-CLIENT-1",
+      "redirect_uri": "http://127.0.0.1:50001/callback",
+      "state": "EXAMPLE-STATE",
+      "code_challenge": "18paNtUlLrUDEcKJRMIcHocOI7GowMBjRzEEDJfTnUE",
+      "code_challenge_method": "S256",
+      "resource": "http://127.0.0.1:47615/mcp"
+    }
+  },
+  "callback": {
+    "code": "EXAMPLE-CODE",
+    "state": "EXAMPLE-STATE"
+  }
+}

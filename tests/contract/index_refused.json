@@ -1,0 +1,27 @@
+{
+  "about": "409 — 그 폴더 · 파일만 안 됨",
+  "request": {
+    "method": "POST",
+    "path": "/index/file",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-2",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "files": [
+        [
+          "0:P1C",
+          "F3"
+        ]
+      ]
+    }
+  },
+  "response": {
+    "status": 409,
+    "json": {
+      "code": "refused",
+      "message": "지금은 읽을 수 없는 파일입니다"
+    }
+  }
+}

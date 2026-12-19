@@ -1,0 +1,17 @@
+# macOS · 파이썬
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# 이 컴퓨터 전용 설정 · 실행 기록 · 모델 파일
+config/config.local.toml
+logs/
+models/
+dist/
+build/
+
+# [bong][2026-12-19] 회사 문서는 저장소에 담지 않는다 (DA-007 T001)
+/문서/
