@@ -1,0 +1,24 @@
+{
+  "about": "409 — 저장할 수 없음 (같은 이름 · 폴더 · 형식 …). 확인 화면도 열지 않음",
+  "request": {
+    "method": "POST",
+    "path": "/save/start",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-4",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "folder": "내문서",
+      "name": "출장비_정리.md",
+      "content": "7Lac7J6l67mE64qUIDXrp4zsm5DsnbTri6QuCg=="
+    }
+  },
+  "response": {
+    "status": 409,
+    "json": {
+      "code": "refused",
+      "message": "같은 이름의 파일이 이미 있어 저장하지 않았습니다: /내 폴더/출장비_정리.md — 덮어쓸 수 없으니 다른 이름을 쓰세요"
+    }
+  }
+}

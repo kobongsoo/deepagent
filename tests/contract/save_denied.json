@@ -1,0 +1,24 @@
+{
+  "about": "403 — 새 파일 저장을 허락받지 않은 연결",
+  "request": {
+    "method": "POST",
+    "path": "/save/start",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-3",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "folder": "내문서",
+      "name": "출장비_정리.md",
+      "content": "7Lac7J6l67mE64qUIDXrp4zsm5DsnbTri6QuCg=="
+    }
+  },
+  "response": {
+    "status": 403,
+    "json": {
+      "code": "denied",
+      "message": "새 파일 저장을 허락받지 않은 연결입니다"
+    }
+  }
+}

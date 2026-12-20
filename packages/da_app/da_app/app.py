@@ -38,6 +38,15 @@ def view_groups(groups:list[str])->list[str]:
     return result
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-20] Markdown 글 → 워드 파일 내용 (문서 만들기 도구의 것을 문서중앙화 저장 도구에도 이어 줌)
+# => 블록끼리는 서로 import 하지 않으므로 조립기가 넘긴다
+#----------------------------------------------------------------------
+def _write_docx(text:str)->bytes:
+    from da_tool_document.docx_file import markdown_to_docx     # 저장할 때만 필요해 여기서 import
+    return markdown_to_docx(text=text)
+
+
 class App:
 
     #------------------------------------------------------------------
@@ -64,7 +73,8 @@ class App:
         # [bong][2026-12-19] 문서중앙화 서버 (DA-005) => /connect mpower 를 하기 전에는 접속하지 않는다
         # 늘 커넥터 프로그램을 거친다. 서버에 바로 묻는 길은 없앴다 (DA-007)
         max_reads = config["tools"].get("mpower", {}).get("max_reads_per_question", 5)
-        self.mpower = ConnectorReader(max_reads_per_question=max_reads, notify=notify)
+        asks_save = "mpower_save" in config["tools"]["enabled"]         # [bong][2026-12-20] 저장 도구를 켰을 때만 저장 칸을 보임 (커넥터의 MC-001)
+        self.mpower = ConnectorReader(max_reads_per_question=max_reads, notify=notify, asks_save=asks_save)
 
         self.mpower_store:MongoDocStore | None = None   # 문서중앙화 색인의 DB (누구의 것인지 안 뒤에 만듦, DA-006)
 
@@ -84,7 +94,7 @@ class App:
     # 켜진 도구 블록 불러오기
     def load_blocks(self)->list:
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
-                 "mpower": self.mpower_reader}
+                 "mpower": self.mpower_reader, "mpower_saver": self.mpower, "docx_writer": _write_docx}
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
         return load_blocks(tools_config=self.config["tools"], ports=ports, groups=groups, index_groups=index_groups,

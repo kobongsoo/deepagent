@@ -1,0 +1,25 @@
+{
+  "about": "다른 이름으로 다시",
+  "request": {
+    "method": "POST",
+    "path": "/save/start",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-4",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "folder": "내문서",
+      "name": "출장비_정리2.md",
+      "content": "7Lac7J6l67mE64qUIDXrp4zsm5DsnbTri6QuCg=="
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "request": "EXAMPLE-SAVE-2",
+      "path": "/내 폴더/출장비_정리2.md",
+      "url": "http://127.0.0.1:47615/save?request=EXAMPLE-SAVE-2"
+    }
+  }
+}

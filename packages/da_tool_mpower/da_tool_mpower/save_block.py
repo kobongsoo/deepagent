@@ -1,0 +1,60 @@
+#----------------------------------------------------------------------
+# 문서중앙화 저장 도구 블록 — mpower_save (내 폴더에 새 문서 저장, 커넥터의 MC-001)
+# - 기본은 꺼짐. 설정 [tools].enabled 에 "mpower_save" 를 더해야 생긴다
+# - 허락은 커넥터의 브라우저 확인 화면에서 파일마다 받는다 => 여기서(터미널) 또 묻지 않는다
+# - 덮어쓰기 · 고치기 · 지우기는 없다. 폴더 · 이름 · 내용 검사는 커넥터가 한다
+#----------------------------------------------------------------------
+import os
+import re
+
+from langchain_core.tools import tool      # pip install langchain-core
+
+from da_core import BlockContext, BlockInfo, MpowerSaver, ToolBlock, ToolSpec
+
+__all__ = ["MpowerSaveBlock"]
+
+# 답에 붙는 근거 번호 ' [m_605694cf13de6bd5]' => 저장한 문서를 받는 사람에게는 뜻이 없어 뺀다
+SOURCE_NUMBER = re.compile(r"[ \t]*\[m_[0-9a-f]{16}\]")
+
+
+class MpowerSaveBlock(ToolBlock):
+
+    def info(self)->BlockInfo:
+        # outside_time_budget : 사용자가 내용을 읽고 정하는 시간은 질문의 시간 상한에 넣지 않음
+        save_spec = ToolSpec(name="mpower_save", side_effect="external", for_subagents=False, outside_time_budget=True)
+        return BlockInfo(name="mpower_save", description="문서중앙화의 내 폴더에 새 문서 저장", ports=["mpower_saver", "docx_writer"],
+                         tools=[save_spec])
+
+    def prompt_rules(self)->str:
+        return ""                                           # 비워 둠 (이유는 block.py 와 같음)
+
+    # 터미널에서는 묻지 않음 => 커넥터가 확인 화면에서 올릴 글을 모두 보여 주고 묻는다. 거기서 누르지 않으면 올라가지 않는다
+    def approval_reason(self, tool_name:str, args:dict, user_texts:list[str])->str:
+        return ""
+
+    def build_tools(self, context:BlockContext)->list:
+        saver:MpowerSaver = context.ports["mpower_saver"]
+        to_docx = context.ports["docx_writer"]              # Markdown 글 → 워드 파일 내용 (da_app 이 이어 줌)
+
+        # docstring 은 모델이 읽는 설명
+        @tool
+        async def mpower_save(file_name:str, content:str, folder:str="내 폴더")->str:
+            """사용자가 문서중앙화(엠파워)의 내문서 · 내 폴더에 저장하라고 할 때만, 그곳에 새 문서를 저장한다.
+
+            Args:
+                file_name: 파일 이름만. 예: 출장비 정리.docx (.docx · .md · .txt)
+                content: Markdown 내용 전체
+                folder: 내 폴더나 그 아래. 예: '내 폴더/보고서'
+            """
+            name = file_name.strip()
+            if os.path.splitext(name)[1] == "":
+                name += ".docx"
+            text = content.replace("\r\n", "\n")
+            text = SOURCE_NUMBER.sub("", text).strip() + "\n"
+            try:
+                data = to_docx(text) if name.lower().endswith(".docx") else text.encode("utf-8")
+            except ValueError:                              # 파일에 넣을 수 없는 글자 (제어 글자 · 짝이 깨진 이모지)
+                return "오류: 내용에 파일로 저장할 수 없는 글자가 있어 저장하지 않았습니다."
+            return await saver.save_new(folder=folder, name=name, data=data)
+
+        return [mpower_save]

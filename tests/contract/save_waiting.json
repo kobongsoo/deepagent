@@ -1,0 +1,24 @@
+{
+  "about": "결과 묻기 — 사용자가 아직 정하지 않음",
+  "request": {
+    "method": "POST",
+    "path": "/save/result",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-4",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "request": "EXAMPLE-SAVE-1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "state": "waiting",
+      "message": "",
+      "path": "/내 폴더/출장비_정리.md",
+      "doc_id": ""
+    }
+  }
+}

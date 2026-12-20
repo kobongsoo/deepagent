@@ -5,6 +5,7 @@
 # - 색인할 파일도 여기로 받는다 — MpowerSource 포트 (DA-006). 색인을 따로 허락받은 연결만 된다
 #----------------------------------------------------------------------
 import asyncio
+import contextlib
 import threading
 from typing import Callable
 
@@ -14,6 +15,10 @@ from da_core import Evidence, MpowerError, MpowerFolders, MpowerListing, MpowerS
 __all__ = ["ConnectorReader"]
 
 NOT_CONNECTED = "오류: 문서중앙화에 연결되어 있지 않습니다. 문서 내용을 지어내지 말고, 사용자에게 '/connect mpower' 를 입력해 연결하라고 안내하세요"
+# [bong][2026-12-20] 새 파일 저장 (커넥터의 MC-001)
+NO_SAVE_RIGHT = ("오류: 새 파일 저장을 허락받지 않은 연결이라 저장하지 않았습니다. 저장했다고 말하지 말고, 사용자에게 '/connect mpower' 를 다시 입력해 "
+                 "허용 화면에서 '새 파일 저장도 허락' 칸을 고르라고 안내하세요")
+SAVE_POLL_SEC = 1.0                     # 사용자가 정했는지 묻는 간격
 LINK_CODES = {"not_running": "not_connected", "wrong_contract": "not_connected", "no_server": "not_connected", "not_approved": "session",
               "denied": "denied", "refused": "refused", "failed": "network"}                      # 커넥터 연결의 오류 이름 → 포트의 오류 이름
 
@@ -54,12 +59,15 @@ class ConnectorReader:
     # 클래스 초기화 (아직 커넥터를 찾지 않음)
     # -in : max_reads_per_question = 5, notify = 안내 글을 낼 함수
     # -option : home = 커넥터의 자료 폴더 (default=None → 운영체제의 기본 위치)
+    # -option : asks_save = 허용 화면에 저장 칸도 보일지 (default=False, 저장 도구를 켰을 때만 True)     [bong][2026-12-20]
     #------------------------------------------------------------------
-    def __init__(self, max_reads_per_question:int, notify:Callable[[str], None], home:ConnectorHome | None=None):
+    def __init__(self, max_reads_per_question:int, notify:Callable[[str], None], home:ConnectorHome | None=None,
+                 asks_save:bool=False):
         self.home = home if home is not None else ConnectorHome()
         self.max_reads_per_question = max_reads_per_question
         self.connection_no:int = 0                      # [bong][2026-12-19] 연결이 바뀔 때마다 1씩 늘어남 (DA-006)
-        self.link = ConnectorLink(home=self.home, program="deepagent", notify=notify)
+        self.link = ConnectorLink(home=self.home, program="deepagent", notify=notify, asks_save=asks_save)
+        self.notify = notify
 
     def state(self)->MpowerState:
         return MpowerState(is_connected=self.link.has_key())
@@ -132,6 +140,40 @@ class ConnectorReader:
 
     async def index_file(self, folder_key:str, file_id:str)->bytes:
         return await self._ask_source(self.link.index_file, folder_key=folder_key, file_id=file_id)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-20] 내 폴더에 새 파일 저장 — MpowerSaver 포트 (커넥터의 MC-001)
+    # => 확인 화면을 열고 사용자가 정할 때까지 기다린다 (커넥터가 10분 뒤 스스로 그만둠)
+    # => 다시 올리지 않는다. 결과를 모르면 모른다고 알린다
+    # -in : folder = '내 폴더/보고서', name = '정리.docx', data = 파일 내용
+    # -out: text:str = 모델이 읽을 글
+    #------------------------------------------------------------------
+    async def save_new(self, folder:str, name:str, data:bytes)->str:
+        if not self.link.has_key():
+            return NOT_CONNECTED.replace("문서 내용을 지어내지 말고", "저장했다고 말하지 말고")
+        if not self.link.can_save():
+            return NO_SAVE_RIGHT
+        try:
+            started = await _run_in_thread(self.link.save_start, folder=folder, name=name, data=data)
+        except LinkError as e:
+            return f'오류: 저장하지 않았습니다. {e.message}'
+
+        # 사용자가 정할 때까지 물어봄
+        answer = {"state": "waiting", "message": ""}
+        try:
+            while answer["state"] in ["waiting", "saving"]:
+                await asyncio.sleep(SAVE_POLL_SEC)
+                answer = await _run_in_thread(self.link.save_result, request=started["request"])
+        except asyncio.CancelledError:                      # 사용자가 질문을 멈춤 => 확인 화면도 쓸모없게
+            with contextlib.suppress(LinkError):
+                await _run_in_thread(self.link.save_cancel, request=started["request"])
+            raise
+        except LinkError as e:
+            return f'오류: 저장됐는지 확인하지 못했습니다 ({e.message}). 다시 저장하지 말고, 사용자에게 문서중앙화 웹에서 확인하라고 안내하세요.'
+        if answer["state"] == "saved":
+            self.notify(f'[저장] 문서중앙화 {started["path"]}')       # 실제 경로는 프로그램이 직접 보여 줌
+            return f'저장했습니다: 문서중앙화 {started["path"]} — 사용자에게 저장한 위치를 알려 주세요.'
+        return f'오류: {answer["message"].rstrip(".")}. 저장했다고 말하지 말고, 다시 저장하려면 먼저 사용자에게 물어보세요.'
 
     # 맨 위 폴더 이름들 → '내 폴더 · 프로젝트'
     async def places(self)->str:

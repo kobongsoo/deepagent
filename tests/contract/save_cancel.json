@@ -1,0 +1,21 @@
+{
+  "about": "그만두기",
+  "request": {
+    "method": "POST",
+    "path": "/save/cancel",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-4",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "request": "EXAMPLE-SAVE-2"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "state": "denied"
+    }
+  }
+}

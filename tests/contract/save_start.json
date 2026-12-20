@@ -1,0 +1,25 @@
+{
+  "about": "저장해 달라고 하기 (아직 올리지 않음). url 을 브라우저로 연다",
+  "request": {
+    "method": "POST",
+    "path": "/save/start",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-4",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "folder": "내문서",
+      "name": "출장비_정리.md",
+      "content": "7Lac7J6l67mE64qUIDXrp4zsm5DsnbTri6QuCg=="
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "request": "EXAMPLE-SAVE-1",
+      "path": "/내 폴더/출장비_정리.md",
+      "url": "http://127.0.0.1:47615/save?request=EXAMPLE-SAVE-1"
+    }
+  }
+}

@@ -519,6 +519,8 @@ class Commands:
         if self.app.mpower.link.can_index():
             print("색인한 폴더는 본문에서도 찾습니다.", file=sys.stderr)
             self._sync_mpower()
+        if self.app.mpower.link.can_save():                     # [bong][2026-12-20]
+            print("내 폴더에 새 문서를 저장할 수 있습니다. 파일마다 브라우저에서 내용을 보여 주고 묻습니다.", file=sys.stderr)
         if not self._is_mpower_block_on():
             print("[주의] 문서중앙화 도구가 꺼져 있습니다. 설정 [tools].enabled 에 \"mpower\" 를 더하고 다시 시작하세요", file=sys.stderr)
         return True

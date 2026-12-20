@@ -1,0 +1,24 @@
+{
+  "about": "결과 묻기 — 저장함",
+  "request": {
+    "method": "POST",
+    "path": "/save/result",
+    "headers": {
+      "Authorization": "Bearer EXAMPLE-KEY-4",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-06-18"
+    },
+    "json": {
+      "request": "EXAMPLE-SAVE-1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "state": "saved",
+      "message": "저장했습니다: /내 폴더/출장비_정리.md",
+      "path": "/내 폴더/출장비_정리.md",
+      "doc_id": "m_1222e5199cc187cc"
+    }
+  }
+}

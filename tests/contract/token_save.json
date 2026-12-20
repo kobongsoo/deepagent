@@ -1,0 +1,25 @@
+{
+  "about": "코드 → 연결 키 (읽기와 색인 · 새 파일 저장)",
+  "request": {
+    "method": "POST",
+    "path": "/token",
+    "form": {
+      "grant_type": "authorization_code",
+      "code": "EXAMPLE-CODE-SAVE",
+      "redirect_uri": "http://127.0.0.1:50001/callback",
+      "client_id": "EXAMPLE-CLIENT-4",
+      "code_verifier": "example-verifier-0000000000000000000000000000000000000000",
+      "resource": "http://127.0.0.1:47615/mcp"
+    }
+  },
+  "response": {
+    "status": 200,
+    "json": {
+      "access_token": "EXAMPLE-KEY-4",
+      "token_type": "Bearer",
+      "expires_in": 3599,
+      "scope": "index save",
+      "refresh_token": "EXAMPLE-RENEW-4"
+    }
+  }
+}

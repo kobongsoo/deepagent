@@ -126,12 +126,15 @@ block = "da_tool_document:CreateToolBlock"
 output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
 extensions = [".md", ".txt", ".docx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값)
 
-[tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기 (읽기 전용)
+[tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기
 block = "da_tool_mpower.block:MpowerToolBlock"
 index_top_k = 5            # 색인한 문서의 본문에서 찾을 때 모델에 줄 부분의 수 (DA-006)
 index_text_chars = 1500    # 그 부분 하나의 글자 수 상한
 max_reads_per_question = 5 # 질문 하나에 읽을 파일 수
 document_chars = 8000      # 한 번에 모델에 줄 글자 수
+
+[tools.mpower_save]        # mpower_save — 문서중앙화의 내 폴더에 새 문서 저장 (기본 꺼짐. 켜려면 [tools].enabled 에 "mpower_save" 를 더함. 파일마다 브라우저에서 내용을 보고 허락)
+block = "da_tool_mpower.save_block:MpowerSaveBlock"
 
 [trace]
 dir = "logs"

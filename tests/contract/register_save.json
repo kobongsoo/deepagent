@@ -1,0 +1,43 @@
+{
+  "about": "프로그램 등록 (읽기와 색인 · 새 파일 저장)",
+  "request": {
+    "method": "POST",
+    "path": "/register",
+    "json": {
+      "client_name": "deepagent",
+      "redirect_uris": [
+        "http://127.0.0.1:50001/callback"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "token_endpoint_auth_method": "none",
+      "scope": "index save"
+    }
+  },
+  "response": {
+    "status": 201,
+    "json": {
+      "response_types": [
+        "code"
+      ],
+      "scope": "index save",
+      "client_name": "deepagent",
+      "redirect_uris": [
+        "http://127.0.0.1:50001/callback"
+      ],
+      "token_endpoint_auth_method": "none",
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "application_type": "native",
+      "client_id": "EXAMPLE-CLIENT-4",
+      "client_id_issued_at": 1766100000
+    }
+  }
+}

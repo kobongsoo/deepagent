@@ -25,9 +25,10 @@ class MpowerToolBlock(ToolBlock):
         browser:MpowerReader = context.ports["mpower"]      # [bong][2026-12-19] 늘 커넥터 프로그램에 시킴 (DA-007)
 
         # docstring 은 모델이 읽는 설명
+        # [bong][2026-12-20] 사용자가 제품 이름 "엠파워"로 불러도 고르게 이름을 함께 적음 (없으면 search_docs 로 가는 질문이 있었음)
         @tool
         async def mpower_list(folder:str="", offset:int=0)->str:
-            """사용자가 문서중앙화 · 내 문서함 · 프로젝트의 폴더를 보여 달라고 할 때만, 그 폴더 안의 폴더와 파일을 본다.
+            """사용자가 문서중앙화(엠파워) · 내 문서함 · 프로젝트의 폴더를 보여 달라고 할 때만, 그 폴더 안의 폴더와 파일을 본다.
 
             Args:
                 folder: 폴더 경로(예: '내 폴더', '프로젝트/신제품 기획')나 목록에 나온 '#3' 번호. 비우면 맨 위
@@ -37,7 +38,7 @@ class MpowerToolBlock(ToolBlock):
 
         @tool
         async def mpower_search(query:str, folder:str="", in_content:bool=False)->str:
-            """사용자가 문서중앙화 · 내 문서함 · 프로젝트에서 찾으라고 할 때만, 그 안의 파일을 이름으로 찾는다. 그런 말이 없는 질문은 search_docs 로 찾는다.
+            """사용자가 문서중앙화(엠파워) · 내 문서함 · 프로젝트에서 찾으라고 할 때만, 그 안의 파일을 이름으로 찾는다. 그런 말이 없는 질문은 search_docs 로 찾는다.
             문서중앙화는 보기만 할 수 있다. 옮기기 · 고치기 · 지우기 · 공유는 할 수 없다고 바로 답한다.
 
             Args:
@@ -49,7 +50,7 @@ class MpowerToolBlock(ToolBlock):
 
         @tool
         async def mpower_read(file:str, offset:int=0)->str:
-            """문서중앙화의 파일 하나를 읽는다. mpower_list 나 mpower_search 결과에 나온 번호가 있어야 한다.
+            """문서중앙화(엠파워)의 파일 하나를 읽는다. mpower_list 나 mpower_search 결과에 나온 번호가 있어야 한다.
 
             Args:
                 file: 결과에 나온 파일 번호 (예: 'm_5b20c9e1f7a34d06')

@@ -52,6 +52,8 @@ def _with_tool_notice(messages:list)->list:
 #----------------------------------------------------------------------
 SEARCH_TOOL = "search_docs"
 CREATE_TOOL = "create_document"
+MPOWER_SAVE_TOOL = "mpower_save"                    # [bong][2026-12-20] 문서중앙화에 저장 (켰을 때만 있음)
+MPOWER_WORDS = ["문서중앙화", "엠파워", "mpower", "내문서", "내 문서", "내 폴더", "내폴더"]
 MAX_SEARCHES_BEFORE_WRITING = 3                     # 이만큼 찾은 뒤부터 안내를 붙임
 WRITING_WORDS = ["저장", "만들", "파일로"]            # 사용자 말에 이 중 하나가 있을 때만
 WRITE_NOW_NOTICE = ("(시스템 안내: 이미 여러 번 검색했다. 사용자가 새 글을 써서 파일로 저장하라고 했다면, 더 검색하지 말고 "
@@ -66,7 +68,8 @@ WRITE_NOW_NOTICE = ("(시스템 안내: 이미 여러 번 검색했다. 사용�
 #----------------------------------------------------------------------
 def _with_write_notice(messages:list, tool_names:list[str])->list:
     is_result_last = len(messages) > 0 and isinstance(messages[-1], ToolMessage)
-    if not is_result_last or CREATE_TOOL not in tool_names:
+    has_tool = CREATE_TOOL in tool_names or MPOWER_SAVE_TOOL in tool_names
+    if not is_result_last or not has_tool:
         return messages
 
     # 1) 마지막 사용자 말 뒤로 검색을 몇 번 했고, 저장을 이미 불렀는지
@@ -77,7 +80,7 @@ def _with_write_notice(messages:list, tool_names:list[str])->list:
             question = str(message.content)
             break
         if isinstance(message, ToolMessage):
-            if message.name == CREATE_TOOL:         # 이미 저장했거나 거절당함 => 또 저장하라고 하지 않음
+            if message.name in [CREATE_TOOL, MPOWER_SAVE_TOOL]:         # 이미 저장했거나 거절당함 => 또 저장하라고 하지 않음
                 return messages
             if message.name == SEARCH_TOOL:
                 search_count += 1
@@ -86,7 +89,14 @@ def _with_write_notice(messages:list, tool_names:list[str])->list:
     wants_writing = any(word in question for word in WRITING_WORDS)
     if not wants_writing or search_count < MAX_SEARCHES_BEFORE_WRITING:
         return messages
-    last_result = messages[-1].model_copy(update={"content": f'{messages[-1].content}\n\n{WRITE_NOW_NOTICE}'})
+    # [bong][2026-12-20] 문서중앙화에 저장하라는 말이면 그 도구를 쓰라고 안내
+    wants_mpower = any(word in question.lower() for word in MPOWER_WORDS)
+    notice = WRITE_NOW_NOTICE
+    if wants_mpower and MPOWER_SAVE_TOOL in tool_names:
+        notice = notice.replace(CREATE_TOOL, MPOWER_SAVE_TOOL)
+    elif CREATE_TOOL not in tool_names:
+        return messages
+    last_result = messages[-1].model_copy(update={"content": f'{messages[-1].content}\n\n{notice}'})
     return list(messages[:-1]) + [last_result]
 
 

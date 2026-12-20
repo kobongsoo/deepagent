@@ -9,7 +9,7 @@ from .contracts import (DocumentText, FileIndexState, FileText, IndexReport, Mpo
                         MpowerSnapshot, ParsedDoc, SearchHit, SearchResult)
 
 __all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "DocIndexer", "MpowerReader",
-           "MpowerSource", "MpowerGate"]
+           "MpowerSource", "MpowerGate", "MpowerSaver"]
 
 
 # 문서 파서 — 파일 → Markdown + 청크
@@ -76,6 +76,12 @@ class MpowerReader(Protocol):
     async def list_folder(self, folder:str="", offset:int=0)->str: ...
     async def search(self, query:str, folder:str="", in_content:bool=False)->str: ...
     async def read(self, file:str, offset:int=0)->str: ...
+
+
+# [bong][2026-12-20] 문서중앙화의 내 폴더에 새 파일 저장 (커넥터의 MC-001) — 사용자가 확인 화면에서 정할 때까지 기다린다
+# => 실패해도 예외 대신 모델이 읽을 글('오류: …')을 준다
+class MpowerSaver(Protocol):
+    async def save_new(self, folder:str, name:str, data:bytes)->str: ...
 
 
 # [bong][2026-12-19] 문서중앙화에서 색인할 파일 받기 (DA-006) — 색인을 허락받은 연결만 된다

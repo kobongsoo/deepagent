@@ -40,6 +40,7 @@ CONTRACT = 1                                    # 이 코드가 아는 약속 �
 EVIDENCE_KEY = "mpower-connector/evidence"      # 도구 결과에 덧붙어 오는 출처 목록 (인용 확인용)
 HOME_VARIABLE = "MPOWER_CONNECTOR_HOME"         # 커넥터의 자료 폴더를 바꾸는 환경변수 (시험용)
 INDEX_SCOPE = "index"                           # 색인 허락을 달라는 표시 (OAuth 의 scope)
+SAVE_SCOPE = "save"                             # [bong][2026-12-20] 새 파일 저장 허락을 달라는 표시 (커넥터의 MC-001)
 CONFIRM_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"        # 확인 문자에 쓸 글자. 헷갈리는 글자(I·O·0·1)는 뺌
 START_WAIT_SEC = 30                 # 커넥터가 켜지기를 기다리는 시간
 EXIT_WAIT_SEC = 2                   # 띄운 것이 곧바로 끝났을 때 더 기다리는 시간 (다른 쪽이 함께 켜는 중일 수 있음)
@@ -142,15 +143,17 @@ class ConnectorLink:
     # -in : home = 커넥터의 자료 폴더, program = 허용 화면에 보일 이름
     # -option : notify = 안내 글을 낼 함수, open_browser = 브라우저를 여는 함수
     # -option : asks_index = True 면 색인도 허락해 달라고 함 (default=False → 읽기만)     [bong][2026-12-19]
+    # -option : asks_save = True 면 내 폴더에 새 파일 저장도 허락해 달라고 함 (default=False)     [bong][2026-12-20]
     #------------------------------------------------------------------
     def __init__(self, home:ConnectorHome, program:str, notify:Callable[[str], None]=lambda text: None,
-                 open_browser:Callable[[str], bool]=webbrowser.open, asks_index:bool=False):
+                 open_browser:Callable[[str], bool]=webbrowser.open, asks_index:bool=False, asks_save:bool=False):
         assert program, f'program is empty'
         self.home = home
         self.program = program
         self.notify = notify
         self.open_browser = open_browser
         self.asks_index = asks_index
+        self.asks_save = asks_save
         self.keys:dict = {}                         # {'client_id', 'key', 'renew', 'can_index'}
         self._key_lock = threading.Lock()           # 여러 요청이 함께 키를 새로 받지 않게
         self._is_cancelled = threading.Event()      # 허용을 기다리다 그만둘 때
@@ -163,11 +166,15 @@ class ConnectorLink:
     def can_index(self)->bool:
         return self.has_key() and self.keys.get("can_index", False)
 
+    def can_save(self)->bool:                       # [bong][2026-12-20]
+        return self.has_key() and self.keys.get("can_save", False)
+
     # 토큰 응답 → 저장할 키
     @staticmethod
     def _keys_of(client_id:str, token:dict)->dict:
+        scopes = (token.get("scope") or "").split()             # 실제로 허락받은 것들 'index save'
         return {"client_id": client_id, "key": token["access_token"], "renew": token["refresh_token"],
-                "can_index": token.get("scope") == INDEX_SCOPE}
+                "can_index": INDEX_SCOPE in scopes, "can_save": SAVE_SCOPE in scopes}
 
     #==================================================================
     # 커넥터 찾기 · 켜기
@@ -303,7 +310,12 @@ class ConnectorLink:
             # 1) 이 프로그램을 알리기
             registration = {"client_name": self.program, "redirect_uris": [waiter.url], "response_types": ["code"],
                             "grant_types": ["authorization_code", "refresh_token"], "token_endpoint_auth_method": "none"}
-            scope = {"scope": INDEX_SCOPE} if self.asks_index else {}       # 색인 허락을 달라는 표시
+            scopes:list = []                                # [bong][2026-12-20] 읽기 말고 더 허락해 달라는 것
+            if self.asks_index:
+                scopes.append(INDEX_SCOPE)
+            if self.asks_save:
+                scopes.append(SAVE_SCOPE)
+            scope = {"scope": " ".join(scopes)} if len(scopes) > 0 else {}
             registration.update(scope)
             status, body = self._post(f'{url}/register', data=json.dumps(registration).encode("utf-8"),
                                       headers={"Content-Type": "application/json"})
@@ -412,6 +424,37 @@ class ConnectorLink:
         answer = self._read_json(status=status, body=body)
         code = {403: "denied", 409: "refused"}.get(status, "failed")
         raise LinkError(code, answer.get("message", f'커넥터가 거절했습니다 ({status})'))
+
+    #==================================================================
+    # [bong][2026-12-20] 새 파일 저장 요청 (커넥터의 MC-001) => 여기서는 올라가지 않는다. 사용자가 확인 화면에서 눌러야 한다
+    #==================================================================
+    def _call_save(self, action:str, data:dict)->dict:
+        status, body = self._post_with_key(path=f'/save/{action}', data=data)
+        if status == 404:
+            raise LinkError("failed", "문서중앙화 커넥터가 오래되어 저장할 수 없습니다. 커넥터를 새로 설치하세요 (0.3.0 이상)")
+        answer = self._read_json(status=status, body=body)
+        if status == 200:
+            return answer
+        code = {403: "denied", 409: "refused"}.get(status, "failed")
+        raise LinkError(code, answer.get("message", f'커넥터가 거절했습니다 ({status})'))
+
+    # 저장해 달라고 하고 확인 화면 열기 → {'request', 'path', 'url'}
+    def save_start(self, folder:str, name:str, data:bytes)->dict:
+        content = base64.b64encode(data).decode("ascii")
+        started = self._call_save(action="start", data={"folder": folder, "name": name, "content": content})
+        if not started["url"].startswith("http://127.0.0.1:"):
+            raise LinkError("failed", "확인 화면의 주소가 이 컴퓨터가 아니라 열지 않았습니다")
+        self.notify(f'브라우저에서 저장할 내용을 확인하고 정해 주세요: {started["path"]}')
+        if not self.open_browser(started["url"]):
+            self.notify(f'브라우저가 열리지 않으면 이 주소를 여세요: {started["url"]}')
+        return started
+
+    # 지금 상태 → {'state', 'message', 'path', 'doc_id'}
+    def save_result(self, request:str)->dict:
+        return self._call_save(action="result", data={"request": request})
+
+    def save_cancel(self, request:str)->dict:
+        return self._call_save(action="cancel", data={"request": request})
 
     # 고른 폴더에서 색인할 수 있는 파일들 → MpowerListing 모양의 dict
     def index_list(self, folder:str)->dict:
