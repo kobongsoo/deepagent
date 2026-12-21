@@ -9,6 +9,7 @@
 #          .venv/bin/deepagent history [--run 3f2a]       (지난 실행 다시 보기, DA-008)
 #          .venv/bin/deepagent schedule add --every "월 09:00" "이번 주 바뀐 규정을 요약해줘"   (예약, DA-011)
 #          .venv/bin/deepagent schedule list | rm sch_01 | run sch_01
+#          .venv/bin/deepagent web                        (브라우저 화면, 이 컴퓨터에서만, DA-010)
 # - 출력 : 답은 stdout, 진행 상황은 stderr
 # - 종료 코드 : 0 정상 · 1 실행 오류 · 2 설정 · 서버 연결 오류 · 3 상한 도달 · 130 사용자가 중단
 #----------------------------------------------------------------------
@@ -24,7 +25,7 @@ from datetime import datetime, timezone
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
 from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, remove_hidden_characters
 
-from .app import App
+from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection
 from .config import check_db_name, find_old_settings, load_config
 from .doctor import TRACING_VARIABLES, run_doctor
 from .history import (MIN_RUN_PREFIX, STATUS_VALUES, as_json_lines, filter_runs, find_run, format_candidates, format_list,
@@ -67,6 +68,11 @@ def _make_parser()->argparse.ArgumentParser:
     commands.add_parser("status", parents=[common], help="색인된 문서 보기")
     commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
     commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
+
+    # [bong][2026-12-21] 브라우저 화면 (DA-010) => 127.0.0.1 에서만, 실행마다 새 토큰
+    web_parser = commands.add_parser("web", parents=[common], help="브라우저 화면으로 묻고 답하기 (이 컴퓨터에서만)")
+    web_parser.add_argument("--port", type=int, default=None, help="이번만 쓸 포트 (기본: [web].port, 쓰는 중이면 다음 빈 포트)")
+    web_parser.add_argument("--no-browser", action="store_true", help="브라우저를 열지 않고 주소만 보여 줌")
 
     # [bong][2026-12-21] 지난 실행 다시 보기 (DA-008) => 기록 파일만 읽음 (서버 · DB 에 붙지 않음)
     history_parser = commands.add_parser("history", parents=[common], help="지난 실행 기록 보기 (도구 · 승인 · 근거)")
@@ -367,8 +373,9 @@ class Commands:
 
             # 문서중앙화 글을 읽은 연결이 끝났거나 바뀌었으면, 그 글이 남은 대화를 버리고 새로 시작 (DA-006 2.5)
             # => 명령으로 끊었든, 커넥터 화면에서 끊었든, 시간이 다 됐든 모두 걸리게 질문하기 바로 앞에서 본다
+            # [bong][2026-12-21] 규칙은 웹 화면과 함께 쓰는 함수로 옮김 (DA-010 T012)
             connection = self._mpower_connection()
-            if read_connection not in ["", connection]:
+            if is_mpower_connection_changed(read_connection=read_connection, connection=connection):
                 agent.forget(session_id)
                 session_id = ""
                 read_connection = ""
@@ -377,21 +384,20 @@ class Commands:
                 result = self._run(agent.ask(question=question, session_id=session_id))
             except KeyboardInterrupt:                   # 답하는 중의 Ctrl+C 는 이 질문만 멈춤
                 print("\n[중단] 이 질문을 멈췄습니다", file=sys.stderr)
-                if connection != "":                    # 멈추기 전에 글을 읽었을 수 있음
-                    read_connection = connection
+                # 멈추기 전에 글을 읽었을 수 있음
+                read_connection = next_read_connection(read_connection=read_connection, connection=connection,
+                                                       tool_names=[], stopped=True)
                 continue
             session_id = result.session_id
-            if any(tool_call.name.startswith("mpower_") for tool_call in result.tool_calls) and connection != "":
-                read_connection = connection
+            tool_names = [tool_call.name for tool_call in result.tool_calls]       # 이번에 부른 도구 이름들
+            read_connection = next_read_connection(read_connection=read_connection, connection=connection,
+                                                   tool_names=tool_names)
             recorder.write(question=question, result=result)
             _print_answer(result=result, as_json=self.args.json)
 
     # 지금 문서중앙화 연결을 가리키는 값 (연결이 없으면 '')
     def _mpower_connection(self)->str:
-        mpower = self.app.mpower
-        if not mpower.state().is_connected:
-            return ""
-        return f'연결 {mpower.connection_no}'
+        return mpower_connection_key(self.app.mpower)           # [bong][2026-12-21] 공용 함수로 (DA-010 T012)
 
     #------------------------------------------------------------------
     # [bong][2026-12-19] /connect mpower · /disconnect mpower (DA-005)
@@ -629,6 +635,72 @@ class Commands:
             print(f'{row["tool"]}  (블록 {row["block"]}, {row["side_effect"]})\n    {row["description"]}')
         return EXIT_OK
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-21] web (DA-010) — 브라우저 화면 서버를 띄우고 Ctrl+C 까지 기다림
+    # - 에이전트는 모든 탭이 함께 쓰고(대화는 탭마다 따로), 승인은 화면 버튼으로 받음
+    # - 진행 알림은 main 이 탭으로 보내는 함수(make_routed_notify)로 바꿔 App 에 넘김
+    #------------------------------------------------------------------
+    def web(self)->int:
+        import secrets
+        import webbrowser
+
+        import uvicorn                                  # pip install uvicorn==0.55.0
+
+        from .app import view_groups
+        from .web import WebHub, build_web_app, find_free_port, make_evidence_reader, web_settings
+
+        # 1) 설정 · 포트 · 토큰
+        settings = web_settings(self.config)
+        host = settings["host"]
+        start_port = settings["port"] if self.args.port is None else self.args.port
+        port = find_free_port(host=host, start=start_port)
+        token = secrets.token_urlsafe(24)               # 실행마다 새로 (파일에 쓰지 않음)
+        url = f'http://{host}:{port}/?t={token}'
+        hub = WebHub(approval_timeout_sec=settings["approval_timeout_sec"], recorder=self._make_recorder(),
+                     connection_of=self._mpower_connection)
+
+        async def serve()->int:
+            # 2) 에이전트 · 앱 만들기 (DB 연결이 이 루프에 묶여 있어 같은 루프에서)
+            hub.agent = self.app.make_agent(approver=hub.approve)
+            groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
+            read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
+            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence)
+            server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
+                                           lifespan="off", timeout_graceful_shutdown=2)
+            # Ctrl+C 를 받으면 화면 연결부터 닫게 (열린 SSE 를 기다리다 오류 글이 남지 않게)
+            class WebServer(uvicorn.Server):
+                def handle_exit(self, sig, frame):
+                    hub.close()
+                    super().handle_exit(sig, frame)
+            server = WebServer(server_config)
+
+            # 3) 서버 시작을 기다린 뒤 주소 알리기
+            task = asyncio.create_task(server.serve())
+            while not server.started and not task.done():
+                await asyncio.sleep(0.05)
+            if task.done():                             # 포트를 못 열었음 등
+                try:
+                    task.result()
+                except SystemExit:
+                    pass
+                print(f'[error]웹 서버를 시작하지 못했습니다 ({host}:{port})', file=sys.stderr)
+                return EXIT_ERROR
+            print(f'{url}  (이 컴퓨터에서만 열립니다. 끝내려면 Ctrl+C)', file=sys.stderr, flush=True)
+            if settings["open_browser"] and not self.args.no_browser:
+                webbrowser.open(url)
+            await task
+            return EXIT_OK
+
+        # Ctrl+C => 서버를 끔 (대화는 메모리에만 있어 사라짐)
+        # => uvicorn 이 신호를 받아 스스로 끝나는 길과, 끝난 뒤 다시 올린 신호로 KeyboardInterrupt 가 나는 길이 있음
+        try:
+            exit_code = self._run(serve())
+        except KeyboardInterrupt:
+            exit_code = EXIT_OK
+        if exit_code == EXIT_OK:
+            print("\n웹 화면을 껐습니다.", file=sys.stderr)
+        return exit_code
+
     def doctor(self)->int:
         rows = self._run(run_doctor(app=self.app, tracing_before=self.tracing_before))
         if self.args.json:
@@ -730,6 +802,11 @@ def main(argv:list[str] | None=None)->int:
     def notify(text:str):
         if not args.quiet:
             print(text, file=sys.stderr, flush=True)
+
+    # [bong][2026-12-21] 웹 화면은 진행 알림을 질문한 탭으로 보냄 (탭 밖의 알림만 터미널로, DA-010)
+    if args.command == "web":
+        from .web import make_routed_notify
+        notify = make_routed_notify(fallback=notify)
 
     try:
         config = load_config(args.config)

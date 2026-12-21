@@ -1,0 +1,417 @@
+//----------------------------------------------------------------------
+// deepagent 웹 화면 (DA-010) — 빌드 없는 JS
+// - 서버 글(답 · 도구 인자 · 원문)은 모두 textContent 로 넣는다 => HTML 로 해석하지 않음 (FR-007)
+// - 이 서버 말고 다른 주소는 부르지 않는다 (FR-008)
+// - 흐름: 대화 만들기(POST /api/sessions) → 이벤트 받기(SSE) → 질문(POST …/ask) → 진행 · 승인 · 답 이벤트
+//----------------------------------------------------------------------
+"use strict";
+
+//----------------------------------------------------------------------
+// 전역 값
+//----------------------------------------------------------------------
+const TOKEN = new URLSearchParams(location.search).get("t") || "";    // 이번 실행의 토큰 (주소의 ?t=…)
+const CITE_PATTERN = /\[((?:d|f|m)_[0-9a-f]{6,32})\]/g;              // 답 속 근거 번호 [d_…] [f_…] [m_…]
+const STATUS_NAMES = { ok: "완료", degraded: "일부 기능 없이 완료", limit: "상한에 걸림", error: "오류" };
+
+let sessionId = "";             // 이 탭의 대화 id
+let currentTurn = null;         // 지금 답을 기다리는 질문 하나의 화면 조각
+let isBusy = false;             // 답하는 중인지
+
+const logBox = document.getElementById("log");
+const form = document.getElementById("ask-form");
+const questionBox = document.getElementById("question");
+const sendButton = document.getElementById("send");
+const stopButton = document.getElementById("stop");
+const linkState = document.getElementById("link-state");
+const evidenceBody = document.getElementById("evidence-body");
+const evidenceClose = document.getElementById("evidence-close");
+
+
+//----------------------------------------------------------------------
+// 작은 도우미들
+//----------------------------------------------------------------------
+// 요소 만들기 (글은 늘 textContent)
+function make(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined && text !== null) element.textContent = String(text);
+  return element;
+}
+
+// 이 서버의 API 부르기 (토큰은 머리로)
+async function api(method, path, body) {
+  const options = { method: method, headers: { "X-DA-Token": TOKEN } };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  let data = {};
+  if (response.status !== 204) {
+    try { data = await response.json(); } catch (e) { data = {}; }
+  }
+  return { status: response.status, data: data };
+}
+
+// 대화 칸 맨 아래로
+function scrollDown() {
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+// 답하는 중 표시 (보내기 · 멈춤 버튼)
+function setBusy(busy) {
+  isBusy = busy;
+  sendButton.disabled = busy;
+  stopButton.disabled = !busy;
+}
+
+function setLink(text, kind) {
+  linkState.textContent = text;
+  linkState.className = "link-state " + (kind || "");
+}
+
+
+//----------------------------------------------------------------------
+// 질문 하나의 화면 조각 만들기 (질문 말풍선 + 진행 알림 + 답 자리)
+//----------------------------------------------------------------------
+function newTurn(question) {
+  const welcome = logBox.querySelector(".welcome");
+  if (welcome) welcome.remove();
+
+  const turn = make("div", "turn");
+  turn.appendChild(make("div", "bubble-q", question));
+
+  const progress = make("details", "progress");
+  const summary = make("summary", "", "생각하는 중…");
+  const list = make("ul");
+  progress.appendChild(summary);
+  progress.appendChild(list);
+  turn.appendChild(progress);
+
+  const body = make("div", "turn-body");
+  turn.appendChild(body);
+  logBox.appendChild(turn);
+  scrollDown();
+  return { element: turn, summary: summary, list: list, body: body, toolCount: 0 };
+}
+
+// 질문 없이 온 이벤트(연결 바뀜 안내 등)를 담을 조각
+function ensureTurn() {
+  if (currentTurn === null) {
+    currentTurn = newTurn("(알림)");
+  }
+  return currentTurn;
+}
+
+
+//----------------------------------------------------------------------
+// 진행 알림 (도구 시작 · 끝 · 그 밖)
+//----------------------------------------------------------------------
+function addProgress(kind, text) {
+  const turn = ensureTurn();
+  const item = make("li", "", text.trim());
+  if (kind === "tool_end") {
+    item.className = text.includes(" 실패 · ") ? "fail" : "end";
+  }
+  if (kind === "tool_start") {
+    turn.toolCount += 1;
+    turn.summary.textContent = "도구 " + turn.toolCount + "번 부르는 중… (눌러서 보기)";
+  }
+  turn.list.appendChild(item);
+  scrollDown();
+}
+
+
+//----------------------------------------------------------------------
+// 답 글 → 글 조각과 근거 버튼 (HTML 문자열을 조립하지 않음)
+// - 마크다운은 자주 쓰는 것만 요소로 바꿈: '# 제목' 줄, '* · - 목록' 줄, '**굵게**'
+//   => 모두 createElement · textContent 로 만들어 글 속 <script> 같은 것이 해석되지 않음 (FR-007)
+//----------------------------------------------------------------------
+const HEADING_PATTERN = /^#{1,6}\s+/;           // '## 제목'
+const BULLET_PATTERN = /^(\s*)[*-]\s+/;          // '* 항목' · '- 항목' (앞 빈칸은 들여쓰기)
+const BOLD_PATTERN = /\*\*([^*\n]+)\*\*/g;       // '**굵게**'
+
+// 한 줄 안의 근거 번호 → 버튼, 그 밖은 글
+function appendCites(container, text) {
+  let last = 0;
+  CITE_PATTERN.lastIndex = 0;
+  let match = CITE_PATTERN.exec(text);
+  while (match !== null) {
+    if (match.index > last) {
+      container.appendChild(document.createTextNode(text.slice(last, match.index)));
+    }
+    const docId = match[1];
+    const button = make("button", "cite", "[" + docId + "]");
+    button.type = "button";
+    button.title = "근거 원문 보기";
+    button.addEventListener("click", function () { showEvidence(docId, button); });
+    container.appendChild(button);
+    last = match.index + match[0].length;
+    match = CITE_PATTERN.exec(text);
+  }
+  if (last < text.length) {
+    container.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+// 한 줄 안의 **굵게** → <strong>, 나머지는 근거 번호 처리
+function appendInline(container, text) {
+  let last = 0;
+  BOLD_PATTERN.lastIndex = 0;
+  let match = BOLD_PATTERN.exec(text);
+  while (match !== null) {
+    appendCites(container, text.slice(last, match.index));
+    const strong = make("strong");
+    appendCites(strong, match[1]);
+    container.appendChild(strong);
+    last = match.index + match[0].length;
+    match = BOLD_PATTERN.exec(text);
+  }
+  appendCites(container, text.slice(last));
+}
+
+function renderAnswerText(container, text) {
+  const lines = text.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    let line = lines[index];
+    let lineBox = container;
+    if (HEADING_PATTERN.test(line)) {                // 제목 줄 => 굵게
+      lineBox = make("span", "line-heading");
+      line = line.replace(HEADING_PATTERN, "");
+      container.appendChild(lineBox);
+    } else if (BULLET_PATTERN.test(line)) {          // 목록 줄 => '• ' 로 (들여쓰기는 그대로)
+      const indent = line.match(BULLET_PATTERN)[1];
+      lineBox = make("span", "line-bullet", indent + "• ");
+      line = line.replace(BULLET_PATTERN, "");
+      container.appendChild(lineBox);
+    }
+    appendInline(lineBox, line);
+    const isLast = index === lines.length - 1;
+    const isBlockLine = lineBox !== container && lineBox.className === "line-bullet";   // 목록 줄은 block 이라 줄바꿈 글이 필요 없음
+    if (!isLast && !isBlockLine) {
+      container.appendChild(document.createTextNode("\n"));
+    }
+  }
+}
+
+function showAnswer(data, isError) {
+  const turn = ensureTurn();
+  const answer = make("div", isError ? "answer error" : "answer");
+  if (isError) {
+    answer.textContent = data.is_connection_error ? "생성 모델 서버에 연결할 수 없습니다. 모델 서버가 켜져 있는지 확인해 주세요.\n" + data.error
+                                                 : "오류: " + (data.error || "답을 만들지 못했습니다");
+  } else {
+    renderAnswerText(answer, data.answer || "");
+  }
+  turn.body.appendChild(answer);
+
+  // 상태 · 걸린 시간
+  const statusName = STATUS_NAMES[data.status] || data.status;
+  turn.body.appendChild(make("div", "answer-meta", statusName + " · " + data.elapsed_sec + "초 · 도구 " + (data.tool_calls || []).length + "번"));
+
+  // 알릴 것들 (CLI 와 같은 내용)
+  if (data.bad_citations && data.bad_citations.length > 0) {
+    turn.body.appendChild(make("div", "notice", "[주의] 도구 결과에 없는 근거를 인용했습니다: " + data.bad_citations.join(", ")));
+  }
+  if (data.status === "limit") {
+    turn.body.appendChild(make("div", "notice", "[주의] " + data.error + "에 걸려 답이 부족할 수 있습니다"));
+  }
+  if (data.degraded && data.degraded.length > 0) {
+    turn.body.appendChild(make("div", "notice", "[주의] 일부 기능을 쓰지 못했습니다: " + data.degraded.join(", ")));
+  }
+  // 거절한 도구는 실제로 돌지 않아 진행 알림이 없음 => 개수는 답 결과의 도구 기록으로
+  const toolCount = (data.tool_calls || []).length;
+  turn.summary.textContent = toolCount > 0 ? "도구 " + toolCount + "번 (눌러서 보기)" : "도구 없이 답함";
+  scrollDown();
+}
+
+
+//----------------------------------------------------------------------
+// 승인 카드 (도구 · 이유 · 인자 — 긴 글은 줄바꿈 그대로 <pre>)
+//----------------------------------------------------------------------
+function showApproval(data) {
+  const turn = ensureTurn();
+  const card = make("div", "approval");
+  card.id = "approval-" + data.id;
+  card.appendChild(make("div", "approval-title", "승인 필요 — " + data.tool));
+  if (data.reason) card.appendChild(make("div", "approval-reason", data.reason));
+
+  // 짧은 인자는 한 줄, 줄바꿈이 든 긴 글은 따로
+  const shortArgs = {};
+  const longTexts = [];
+  for (const name of Object.keys(data.args || {})) {
+    const value = data.args[name];
+    if (typeof value === "string" && value.includes("\n")) {
+      longTexts.push([name, value]);
+    } else {
+      shortArgs[name] = value;
+    }
+  }
+  if (Object.keys(shortArgs).length > 0) {
+    card.appendChild(make("div", "approval-arg-name", "인자"));
+    card.appendChild(make("pre", "", JSON.stringify(shortArgs, null, 1)));
+  }
+  for (const [name, text] of longTexts) {
+    card.appendChild(make("div", "approval-arg-name", name + " (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
+    card.appendChild(make("pre", "", text));
+  }
+
+  const buttons = make("div", "approval-buttons");
+  const approveButton = make("button", "", "승인");
+  const rejectButton = make("button", "reject", "거절");
+  const result = make("span", "approval-result", Math.round(data.timeout_sec / 60) + "분 안에 누르지 않으면 거절합니다");
+  approveButton.type = "button";
+  rejectButton.type = "button";
+  approveButton.addEventListener("click", function () { sendDecision(data.id, "approve", card); });
+  rejectButton.addEventListener("click", function () { sendDecision(data.id, "reject", card); });
+  buttons.appendChild(approveButton);
+  buttons.appendChild(rejectButton);
+  buttons.appendChild(result);
+  card.appendChild(buttons);
+  turn.body.appendChild(card);
+  scrollDown();
+}
+
+async function sendDecision(approvalId, decision, card) {
+  for (const button of card.querySelectorAll("button")) button.disabled = true;
+  const response = await api("POST", "/api/approvals/" + encodeURIComponent(approvalId), { decision: decision });
+  if (response.status === 410) {
+    closeApproval({ id: approvalId, decision: "reject", text: "이미 끝난 승인 요청입니다" });
+  }
+}
+
+function closeApproval(data) {
+  const card = document.getElementById("approval-" + data.id);
+  if (!card) return;
+  card.classList.add("closed");
+  for (const button of card.querySelectorAll("button")) button.disabled = true;
+  const result = card.querySelector(".approval-result");
+  let text = data.text || "";
+  if (text === "") {
+    text = data.decision === "approve" ? "승인했습니다" : "거절했습니다";
+  }
+  result.textContent = text;
+}
+
+
+//----------------------------------------------------------------------
+// 근거 원문 보기 (오른쪽 칸)
+//----------------------------------------------------------------------
+async function showEvidence(docId, button) {
+  for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
+  button.classList.add("active");
+  evidenceBody.replaceChildren(make("p", "muted", "여는 중…"));
+  evidenceClose.hidden = false;
+
+  const response = await api("GET", "/api/sessions/" + encodeURIComponent(sessionId) + "/evidence/" + encodeURIComponent(docId));
+  evidenceBody.replaceChildren();
+  if (response.status !== 200) {
+    evidenceBody.appendChild(make("p", "ev-note", response.data.error || "근거를 열 수 없습니다"));
+    return;
+  }
+  const shown = response.data;
+  evidenceBody.appendChild(make("div", "ev-id", "[" + shown.doc_id + "]"));
+  evidenceBody.appendChild(make("div", "ev-title", shown.title || "(제목 없음)"));
+  let place = shown.section_path || "";
+  if (shown.page !== null && shown.page !== undefined) {
+    place = (shown.page + "쪽 " + place).trim();
+  }
+  if (place) evidenceBody.appendChild(make("div", "ev-place", place));
+  if (shown.note) evidenceBody.appendChild(make("div", "ev-note", shown.note));
+  if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
+}
+
+evidenceClose.addEventListener("click", function () {
+  evidenceBody.replaceChildren(make("p", "muted", "답의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다."));
+  evidenceClose.hidden = true;
+  for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
+});
+
+
+//----------------------------------------------------------------------
+// 이벤트 받기 (SSE)
+//----------------------------------------------------------------------
+function listen() {
+  const source = new EventSource("/api/sessions/" + encodeURIComponent(sessionId) + "/events?t=" + encodeURIComponent(TOKEN));
+  source.onopen = function () { setLink("연결됨", "ok"); };
+  source.onerror = function () { setLink("연결 끊김 — 다시 붙는 중 (서버를 다시 켰으면 새로 고침)", "bad"); };
+
+  function on(kind, handler) {
+    source.addEventListener(kind, function (event) { handler(JSON.parse(event.data)); });
+  }
+  on("start", function () { setBusy(true); });
+  on("tool_start", function (data) { addProgress("tool_start", data.text); });
+  on("tool_end", function (data) { addProgress("tool_end", data.text); });
+  on("progress", function (data) { addProgress("progress", data.text); });
+  on("approval", showApproval);
+  on("approval_closed", closeApproval);
+  on("answer", function (data) { showAnswer(data, false); finishTurn(); });
+  on("failed", function (data) { showAnswer(data, true); finishTurn(); });     // 'error' 는 연결 오류 이름이라 서버는 failed 로 보냄
+  on("stopped", function (data) {
+    ensureTurn().body.appendChild(make("div", "notice", "[중단] " + data.text));
+    finishTurn();
+  });
+}
+
+function finishTurn() {
+  currentTurn = null;
+  setBusy(false);
+  questionBox.focus();
+}
+
+
+//----------------------------------------------------------------------
+// 질문 보내기 · 멈추기
+//----------------------------------------------------------------------
+async function sendQuestion() {
+  const question = questionBox.value.trim();
+  if (question === "" || isBusy || sessionId === "") return;
+  setBusy(true);
+  currentTurn = newTurn(question);
+  questionBox.value = "";
+  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question });
+  if (response.status !== 202) {
+    currentTurn.body.appendChild(make("div", "answer error", response.data.error || "질문을 보내지 못했습니다"));
+    currentTurn.summary.textContent = "보내지 못함";
+    finishTurn();
+  }
+}
+
+form.addEventListener("submit", function (event) {
+  event.preventDefault();
+  sendQuestion();
+});
+
+questionBox.addEventListener("keydown", function (event) {
+  const isPlainEnter = event.key === "Enter" && !event.shiftKey && !event.isComposing;   // 한글 조합 중 Enter 는 무시
+  if (isPlainEnter) {
+    event.preventDefault();
+    sendQuestion();
+  }
+});
+
+stopButton.addEventListener("click", function () {
+  if (!isBusy) return;
+  api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/stop");
+});
+
+
+//----------------------------------------------------------------------
+// 시작 — 대화 만들기 → 이벤트 받기
+//----------------------------------------------------------------------
+async function start() {
+  if (TOKEN === "") {
+    setLink("주소에 토큰이 없습니다 — 터미널에 나온 주소를 그대로 열어 주세요", "bad");
+    return;
+  }
+  const response = await api("POST", "/api/sessions");
+  if (response.status !== 200) {
+    setLink("서버가 받아 주지 않았습니다 (" + response.status + ") — 터미널에 나온 주소를 다시 열어 주세요", "bad");
+    return;
+  }
+  sessionId = response.data.session;
+  listen();
+  questionBox.focus();
+}
+
+start();

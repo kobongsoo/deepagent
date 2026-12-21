@@ -100,3 +100,15 @@ open_browser = true          # 실행하며 브라우저 열기
 | 문서중앙화 글이 권한 확인 없이 패널에 보임 | m_ 는 제목만(FR-006) |
 | DA-001 세션 작업과 충돌 | 1단계는 메모리 대화만, 세션 저장은 2단계에서 DA-001 T016 결과에 맞춤 |
 | 판 고정 규칙과 새 패키지 | 나온 지 2주 넘은 판만, requirements.txt 머리 규칙 따름 |
+
+## 구현 메모 (2026-12-21)
+- **Phase 0-2 · T001 의존성**: FastAPI 는 더하지 않음. `starlette 1.10.0`(10-24) · `uvicorn 0.55.0`(11-28)이 이미 깔려 있고 나온 지 2주가 넘어 그대로 고정. SSE 는 `StreamingResponse` 로 직접(`sse-starlette` 안 씀).
+- **Phase 0-3 · T003 탭마다 make_agent?**: 탭마다 만들지 않고 **에이전트 하나를 함께** 씀. 대화는 session_id 로 이미 나뉘고, 모델 동시 호출 제한도 하나로 지켜짐. 탭별 진행 알림 · 승인은 질문마다 만든 asyncio 작업 안의 contextvar(`CURRENT_TAB`)로 그 탭에 보냄 → 탭마다 블록을 다시 만드는 시간이 없어 따로 재지 않음.
+- **T005**: `_decide` 가 approver 결과가 awaitable 이면 await. 그리고 **`True` 만 허락**(전에는 truthy 면 허락) — 실수로 글 · 숫자를 돌려줘도 쓰기 도구가 돌지 않게.
+- **이벤트 이름**: 답 실패는 `error` 대신 `failed` — `error` 는 브라우저 EventSource 의 연결 오류 이름이라 겹침.
+- **화면 파일 토큰**: `/static/*`(app.js · app.css)는 코드뿐이라 토큰 없이 주고 Host 만 검사(`<script src>` 에 머리를 못 붙임). 화면 `/` 와 API 는 토큰 필요.
+- **보안 머리**: CSP `default-src 'self'`, `Referrer-Policy: no-referrer`(주소의 토큰이 새지 않게), `X-Frame-Options: DENY`.
+- **근거 d_**: Evidence 에 절 번호가 없어 문서 글에서 마지막 절 이름을 찾아 그 근처 1,500자(PDF 는 쪽으로). 이 탭의 답에 나온 근거만 엶.
+- **끄기**: Ctrl+C 때 열린 SSE 를 먼저 닫음(`hub.close`, 0.5초마다 확인) → 0.6초에 꺼짐. 빈 포트 찾기는 uvicorn 처럼 `SO_REUSEADDR` → 바로 다시 켜도 같은 포트.
+- **실제로 써 보고 고친 것**: 긴 원문이 페이지 전체를 밀어냄(칸마다 스크롤로), 거절한 도구는 진행 알림이 없어 "도구 없이 답함"으로 나옴(개수는 결과의 도구 기록으로), 답의 `**굵게**` · `*` 목록이 그대로 보임(요소로 만들어 보임, HTML 해석 없음).
+

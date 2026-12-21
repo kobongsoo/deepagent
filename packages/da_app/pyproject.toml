@@ -7,7 +7,7 @@ name = "da_app"
 version = "0.1.0"
 description = "deepagent 설정 읽기 · 블록 등록 · CLI"
 requires-python = ">=3.12"
-dependencies = ["da_core", "da_adapters", "da_index", "da_retrieve", "da_tool_rag", "da_tool_index", "da_tool_mpower", "da_tool_document", "da_agent"]
+dependencies = ["da_core", "da_adapters", "da_index", "da_retrieve", "da_tool_rag", "da_tool_index", "da_tool_mpower", "da_tool_document", "da_agent", "starlette", "uvicorn"]
 
 [project.scripts]
 deepagent = "da_app.cli:main"
@@ -17,4 +17,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["da_app"]
+packages = ["da_app", "da_app.schedule", "da_app.web"]     # [bong][2026-12-21] 하위 패키지 (DA-011 · DA-010)
+
+[tool.setuptools.package-data]
+"da_app.web" = ["static/*"]                                  # [bong][2026-12-21] 웹 화면 파일 (DA-010)

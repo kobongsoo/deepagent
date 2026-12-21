@@ -1,0 +1,315 @@
+#----------------------------------------------------------------------
+# 웹 화면의 탭별 대화 · 진행 알림 · 승인 대기 (DA-010)
+# - 탭 하나 = 메모리 대화 하나 (서버를 끄면 사라짐, 1단계)
+# - 진행 알림 · 승인 요청은 탭마다 따로 이벤트 줄(asyncio.Queue)에 쌓고, 화면은 SSE 로 받아 간다
+# - 에이전트는 모든 탭이 하나를 함께 쓴다 => 대화는 session_id 로 나뉘고, 모델 동시 호출은 [llm].concurrency 를 따름
+# - 어느 탭의 일인지는 contextvar(CURRENT_TAB)로 안다 => 질문마다 만든 asyncio 작업 안에서만 값이 보임
+#----------------------------------------------------------------------
+
+#--------------------------------------------------------------------------------
+# 호출 예시
+# hub = WebHub(approval_timeout_sec=300, recorder=recorder, connection_of=lambda: '')
+# notify = make_routed_notify(fallback=print)     # App(notify=notify) 로 넘김
+# hub.agent = app.make_agent(approver=hub.approve)
+# tab = hub.new_tab()
+# hub.start_ask(tab=tab, question='숙박비 한도는?')
+# event = await tab.events.get()                  # {'kind': 'tool_start', 'data': {...}}
+#--------------------------------------------------------------------------------
+import asyncio
+import contextvars
+import json
+import secrets
+import time
+from typing import Callable
+
+from da_core import AgentResult
+
+from ..app import is_mpower_connection_changed, next_read_connection
+
+__all__ = ["CURRENT_TAB", "MAX_QUESTION_CHARS", "Approval", "WebHub", "WebTab", "answer_data", "make_routed_notify", "progress_kind"]
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+CURRENT_TAB:contextvars.ContextVar = contextvars.ContextVar("deepagent_web_tab", default=None)    # 지금 돌고 있는 질문의 탭
+MAX_QUESTION_CHARS = 4000           # 질문 글자 수 상한 (붙여 넣기 실수로 아주 긴 글이 오는 것 막기)
+TOOL_START_MARK = "[도구]"           # guard 가 도구를 부를 때 내는 알림의 앞글자
+TOOL_END_MARKS = [" 완료 · ", " 실패 · "]    # guard 가 도구가 끝났을 때 내는 알림 '→ search_docs 완료 · 0.8초'
+
+
+#----------------------------------------------------------------------
+# 진행 알림 함수 만들기 => 질문을 돌리는 중이면 그 탭으로, 아니면 원래 함수(터미널)로
+# -in : fallback = 탭 밖에서 온 알림을 보낼 곳 (예: stderr 에 찍는 함수)
+# -out: notify:Callable[[str], None] = App(notify=…) 에 넘길 함수
+#----------------------------------------------------------------------
+def make_routed_notify(fallback:Callable[[str], None])->Callable[[str], None]:
+    def notify(text:str):
+        tab = CURRENT_TAB.get()
+        if tab is None:                                 # 서버 시작 · 블록 만들기 같은 탭 밖 알림
+            fallback(text)
+            return
+        tab.push(kind=progress_kind(text), data={"text": text})
+    return notify
+
+
+#----------------------------------------------------------------------
+# 알림 글 → 이벤트 종류
+# -in : text = '[도구] search_docs(query=숙박비)' | '       → search_docs 완료 · 0.8초' | '폴더 목록을 확인하는 중…'
+# -out: kind:str = 'tool_start' | 'tool_end' | 'progress'
+#----------------------------------------------------------------------
+def progress_kind(text:str)->str:
+    stripped = text.strip()
+    if stripped.startswith(TOOL_START_MARK):
+        return "tool_start"
+    if stripped.startswith("→"):
+        for mark in TOOL_END_MARKS:
+            if mark in stripped:
+                return "tool_end"
+    return "progress"
+
+
+#----------------------------------------------------------------------
+# 답 결과 → 화면에 보낼 값 (AgentResult 일부 그대로)
+# -in : result = AgentResult
+# -out: data:dict = {'answer', 'evidence': [...], 'citation_ok', 'status', 'error', 'elapsed_sec', …}
+#----------------------------------------------------------------------
+def answer_data(result:AgentResult)->dict:
+    evidence_rows:list = []
+    for evidence in result.evidence:
+        evidence_rows.append(evidence.model_dump())
+    tool_rows:list = []
+    for tool_call in result.tool_calls:
+        tool_rows.append({"name": tool_call.name, "ok": tool_call.ok, "approval": tool_call.approval})
+    return {"answer": result.answer, "evidence": evidence_rows, "citation_ok": result.citation_ok,
+            "bad_citations": list(result.bad_citations), "status": result.status, "error": result.error or "",
+            "is_connection_error": result.is_connection_error, "degraded": list(result.degraded),
+            "elapsed_sec": result.elapsed_sec, "run_id": result.run_id, "tool_calls": tool_rows}
+
+
+#######################################################################################################
+# 승인 요청 하나
+#######################################################################################################
+class Approval:
+
+    #------------------------------------------------------------------
+    # -in : approval_id = 'a_…', tab = 요청한 탭, tool_name = 'create_document', reason = 승인이 필요한 이유,
+    #       args = 도구 인자, timeout_sec = 버튼을 기다릴 시간
+    #------------------------------------------------------------------
+    def __init__(self, approval_id:str, tab, tool_name:str, reason:str, args:dict, timeout_sec:float):
+        self.approval_id = approval_id
+        self.tab = tab
+        self.tool_name = tool_name
+        self.reason = reason
+        self.args = args
+        self.deadline = time.monotonic() + timeout_sec                  # 이 시각까지 안 누르면 거절
+        self.future:asyncio.Future = asyncio.get_running_loop().create_future()    # 결정이 들어오면 True · False
+
+    # 결정 넣기 (이미 정해졌으면 아무것도 안 함) -out: done:bool = 이번에 넣었으면 True
+    def decide(self, is_approved:bool)->bool:
+        if self.future.done():
+            return False
+        self.future.set_result(is_approved)
+        return True
+
+
+#######################################################################################################
+# 탭 하나의 대화
+#######################################################################################################
+class WebTab:
+
+    # -in : tab_id = 's_…' (화면이 주소에 넣어 부르는 값)
+    def __init__(self, tab_id:str):
+        self.tab_id = tab_id
+        self.agent_session_id:str = ""                  # 에이전트 대화 id (첫 답에서 정해짐)
+        self.read_connection:str = ""                   # 이 대화에서 문서중앙화 글을 읽은 연결 ('' 이면 안 읽음)
+        self.events:asyncio.Queue = asyncio.Queue()     # 화면으로 보낼 이벤트 줄
+        self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
+        self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
+        self.evidence:dict[str, dict] = {}              # 이 탭의 답에 나온 근거 (doc_id → 값) => 근거 보기는 이 안에서만
+        self.event_number = 0                           # 이벤트 번호 (화면에서 차례 확인용)
+
+    # 이벤트 하나 쌓기 -in : kind = 'tool_start' 등, data = 보낼 값
+    def push(self, kind:str, data:dict):
+        self.event_number += 1
+        self.events.put_nowait({"id": self.event_number, "kind": kind, "data": data})
+
+    # 지금 답하는 중인지
+    def is_busy(self)->bool:
+        return self.run_task is not None and not self.run_task.done()
+
+
+#######################################################################################################
+# 탭들을 묶어 관리
+#######################################################################################################
+class WebHub:
+
+    #------------------------------------------------------------------
+    # 클래스 초기화
+    # -in : approval_timeout_sec = 승인 버튼을 기다릴 시간 (예: 300)
+    # -in : recorder = JsonlRecorder (CLI 와 같은 실행 기록, FR-005)
+    # -in : connection_of = 지금 문서중앙화 연결 값을 돌려주는 함수 (없으면 '')
+    #------------------------------------------------------------------
+    def __init__(self, approval_timeout_sec:float, recorder, connection_of:Callable[[], str]):
+        assert approval_timeout_sec > 0, f'approval_timeout_sec is wrong'
+        self.approval_timeout_sec = approval_timeout_sec
+        self.recorder = recorder
+        self.connection_of = connection_of
+        self.agent = None                               # DocAgent — approver=self.approve 로 만든 뒤 넣는다
+        self.tabs:dict[str, WebTab] = {}
+        self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
+        self.closing = False                            # 서버를 끄는 중 => 화면 연결(SSE)을 바로 닫음
+
+    # 새 탭 대화 -out: WebTab
+    def new_tab(self)->WebTab:
+        tab_id = "s_" + secrets.token_hex(8)
+        tab = WebTab(tab_id=tab_id)
+        self.tabs[tab_id] = tab
+        return tab
+
+    #------------------------------------------------------------------
+    # 질문 시작 (답을 기다리지 않고 바로 돌아옴 => 결과는 이벤트로)
+    # -in : tab = WebTab, question = '숙박비 한도는?'
+    # -out: (run_id:str, error:str) = 시작했으면 ('r_…', ''), 못 했으면 ('', 이유)
+    #------------------------------------------------------------------
+    def start_ask(self, tab:WebTab, question:str)->tuple[str, str]:
+        question = question.strip()
+        if question == "":
+            return "", "질문이 비어 있습니다"
+        if len(question) > MAX_QUESTION_CHARS:
+            return "", f'질문이 너무 깁니다 ({MAX_QUESTION_CHARS}자까지)'
+        if question.startswith("/"):                    # 문서중앙화 연결 · 색인 명령은 터미널 chat 에서만 (1단계)
+            return "", "'/' 로 시작하는 명령은 터미널의 deepagent chat 에서 써 주세요"
+        if tab.is_busy():
+            return "", "앞 질문에 답하는 중입니다. 끝나거나 멈춘 뒤 물어 주세요"
+        run_id = "r_" + secrets.token_hex(6)
+        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id))
+        return run_id, ""
+
+    #------------------------------------------------------------------
+    # 질문 하나 돌리기 (탭마다 따로 만든 asyncio 작업 안)
+    #------------------------------------------------------------------
+    async def _run(self, tab:WebTab, question:str, run_id:str):
+        CURRENT_TAB.set(tab)                            # 이 작업 안의 알림 · 승인은 이 탭으로 (다른 탭에는 안 보임)
+        # 1) 문서중앙화 연결이 바뀌었으면 대화를 새로 (CLI chat 과 같은 규칙)
+        connection = self.connection_of()
+        if is_mpower_connection_changed(read_connection=tab.read_connection, connection=connection):
+            self.agent.forget(tab.agent_session_id)
+            tab.agent_session_id = ""
+            tab.read_connection = ""
+            tab.evidence.clear()
+            tab.push(kind="progress", data={"text": "문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다."})
+
+        # 2) 묻기
+        tab.push(kind="start", data={"run": run_id, "question": question})
+        try:
+            result = await self.agent.ask(question=question, session_id=tab.agent_session_id)
+        except asyncio.CancelledError:                  # [멈춤] => 이 질문만 멈춤 (CLI Ctrl+C 와 같음)
+            tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
+                                                       tool_names=[], stopped=True)
+            tab.push(kind="stopped", data={"run": run_id, "text": "이 질문을 멈췄습니다"})
+            return
+
+        # 3) 결과 반영 · 기록 · 화면으로
+        tab.agent_session_id = result.session_id
+        tool_names = [tool_call.name for tool_call in result.tool_calls]      # 이번에 부른 도구 이름들
+        tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
+                                                   tool_names=tool_names)
+        for evidence in result.evidence:
+            tab.evidence[evidence.doc_id] = evidence.model_dump()
+        try:
+            self.recorder.write(question=question, result=result)
+        except OSError as e:                            # 기록을 못 남겨도 답은 보여 줌 (알리기만)
+            tab.push(kind="progress", data={"text": f'[주의] 실행 기록을 남기지 못했습니다: {e}'})
+        data = answer_data(result)
+        data["run"] = run_id
+        if result.status == "error":
+            tab.push(kind="failed", data=data)          # 'error' 는 브라우저 EventSource 의 연결 오류 이름이라 피함
+        else:
+            tab.push(kind="answer", data=data)
+
+    # 지금 질문 멈추기 -out: stopped:bool = 멈출 것이 있었으면 True
+    def stop(self, tab:WebTab)->bool:
+        if not tab.is_busy():
+            return False
+        tab.run_task.cancel()
+        return True
+
+    #------------------------------------------------------------------
+    # 에이전트에 넘길 승인 함수 (코루틴) => 화면에 승인 카드를 띄우고 버튼을 기다림
+    # -in : tool_name = 'create_document', args = 도구 인자, reason = 승인이 필요한 이유
+    # -out: is_approved:bool = [승인]이면 True. 거절 · 시간 초과 · 탭 끊김 · 탭 밖 호출은 False (FR-004)
+    #------------------------------------------------------------------
+    async def approve(self, tool_name:str, args:dict, reason:str)->bool:
+        tab = CURRENT_TAB.get()
+        if tab is None:                                 # 어느 화면에서 물을지 모름 => 거절
+            return False
+        approval_id = "a_" + secrets.token_hex(8)
+        approval = Approval(approval_id=approval_id, tab=tab, tool_name=tool_name, reason=reason,
+                            args=_plain_args(args), timeout_sec=self.approval_timeout_sec)
+        self.approvals[approval_id] = approval
+        tab.pending[approval_id] = approval
+        tab.push(kind="approval", data={"id": approval_id, "tool": tool_name, "reason": reason, "args": approval.args,
+                                        "timeout_sec": self.approval_timeout_sec})
+        try:
+            return await asyncio.wait_for(asyncio.shield(approval.future), timeout=self.approval_timeout_sec)
+        except TimeoutError:
+            approval.decide(False)
+            tab.push(kind="approval_closed", data={"id": approval_id, "decision": "timeout",
+                                                   "text": "시간 안에 누르지 않아 거절했습니다"})
+            return False
+        except asyncio.CancelledError:                  # 기다리는 중에 [멈춤] => 카드를 닫고 멈춤을 그대로 올려 보냄
+            approval.decide(False)
+            tab.push(kind="approval_closed", data={"id": approval_id, "decision": "reject",
+                                                   "text": "질문을 멈춰 거절했습니다"})
+            raise
+        finally:
+            self.approvals.pop(approval_id, None)
+            tab.pending.pop(approval_id, None)
+
+    #------------------------------------------------------------------
+    # 버튼 결정 넣기
+    # -in : approval_id = 'a_…', decision = 'approve' | 'reject'
+    # -out: state:str = 'ok' | 'gone'(없거나 이미 끝남) | 'bad'(decision 이 이상함)
+    #------------------------------------------------------------------
+    def decide(self, approval_id:str, decision:str)->str:
+        if decision not in ["approve", "reject"]:
+            return "bad"
+        approval = self.approvals.get(approval_id)
+        if approval is None:
+            return "gone"
+        is_approved = decision == "approve"
+        if not approval.decide(is_approved):
+            return "gone"
+        approval.tab.push(kind="approval_closed", data={"id": approval_id, "decision": decision})
+        return "ok"
+
+    # 서버를 끔 (Ctrl+C) => 답하던 질문은 멈추고, 화면 연결은 닫게 표시
+    # => 열린 SSE 가 남아 있으면 uvicorn 이 끝내기를 기다리다 오류 글을 남김
+    def close(self):
+        self.closing = True
+        for tab in self.tabs.values():
+            self.stop(tab)
+
+    # 화면 연결이 끊김 => 기다리던 승인은 거절 (FR-004)
+    def on_disconnect(self, tab:WebTab):
+        self._reject_pending(tab=tab, text="화면 연결이 끊겨 거절했습니다")
+
+    # 탭에 남은 승인 요청을 모두 거절로 닫기
+    def _reject_pending(self, tab:WebTab, text:str="거절했습니다"):
+        for approval_id, approval in list(tab.pending.items()):
+            if approval.decide(False):
+                tab.push(kind="approval_closed", data={"id": approval_id, "decision": "reject", "text": text})
+
+
+#----------------------------------------------------------------------
+# 도구 인자를 화면에 보낼 수 있는 값으로 (JSON 으로 못 바꾸는 값은 글로)
+#----------------------------------------------------------------------
+def _plain_args(args:dict)->dict:
+    plain:dict = {}
+    for name, value in args.items():
+        try:
+            json.dumps(value)
+            plain[name] = value
+        except (TypeError, ValueError):
+            plain[name] = str(value)
+    return plain

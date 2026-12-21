@@ -14,6 +14,7 @@
 # result = await agent.ask(question='숙박비 한도는?', session_id='s1')
 #--------------------------------------------------------------------------------
 import asyncio
+import inspect                                          # [bong][2026-12-21] 비동기 승인 (DA-010)
 import json
 import time
 import uuid
@@ -108,6 +109,7 @@ class DocAgent:
     # -in : settings = 설정 [agent] 절
     # -in : notify = 진행 알림 함수
     # -option : approver = 승인 묻는 함수 (도구 이름, 인자, 이유) → bool (default=None → 모두 거절)
+    #           [bong][2026-12-21] bool 을 기다리는 코루틴을 돌려줘도 됨 (웹 화면 버튼, DA-010)
     # -option : concurrency = 모델 동시 호출 수 (default=2)
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
@@ -281,7 +283,12 @@ class DocAgent:
             return {"type": "reject", "message": "사용자 승인을 받을 수 없는 실행이라 하지 않았습니다. 다시 시도하지 마세요."}
         reason = self.reason_by_action.get(_action_key(name, args), "")
         # 여기서 잠깐 멈춰 사용자 입력을 기다린다 => 그래프가 멈춰 있는 때라 다른 일을 막지 않음
-        is_approved = self.approver(name, args, reason)
+        decision = self.approver(name, args, reason)
+        # [bong][2026-12-21] 웹 화면은 버튼을 누를 때까지 기다리는 코루틴을 돌려준다 (DA-010 T005)
+        # => 동기 함수(터미널)를 그대로 받으면서, 기다리는 동안 서버의 다른 요청이 멈추지 않게 await
+        if inspect.isawaitable(decision):
+            decision = await decision
+        is_approved = decision is True                  # True 만 허락 (None · 그 밖의 값은 거절)
         if is_approved:
             scope.note_approved(name=name, args=args)
             return {"type": "approve"}

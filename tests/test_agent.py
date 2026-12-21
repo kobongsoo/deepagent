@@ -261,3 +261,37 @@ def test_read_only_skips_write_only_blocks():
                                                         notify=print, read_only=True)]
     assert "write" not in names and len(names) == 1
     assert len(load_blocks(tools_config=config, ports=ports, groups=["all"], index_groups=["all"], notify=print)) == 2
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] 승인 함수가 코루틴을 돌려줘도 같은 결과 (DA-010 T004)
+# - 웹 화면은 버튼을 누를 때까지 기다리는 코루틴을 돌려줌 => 기다리는 동안 다른 일이 돌아야 함
+#----------------------------------------------------------------------
+@pytest.mark.parametrize("answer, expected", [(True, ("approved", True)), (False, ("rejected_user", False))])
+async def test_async_approver_gives_same_decision(setup, answer, expected):
+    agent = setup.agent(call("save_note", text="a"), AIMessage(content="끝"), answer=answer)
+    other_work:list = []
+
+    async def approver(name, args, reason):
+        await asyncio.sleep(0.05)                       # 버튼을 기다리는 동안
+        other_work.append("돌았음")                     # 이 사이 다른 일도 돈다
+        return answer
+
+    async def side_work():
+        await asyncio.sleep(0.01)
+        other_work.insert(0, "옆 일")
+
+    agent.approver = approver
+    result, _ = await asyncio.gather(agent.ask("메모해"), side_work())
+    assert [(item.approval, item.ok) for item in result.tool_calls] == [expected]
+    assert WriteToolBlock.written == (["a"] if answer else [])
+    assert other_work == ["옆 일", "돌았음"]             # 승인을 기다리는 동안 막히지 않음
+
+
+async def test_approver_truthy_non_bool_is_rejected(setup):
+    # True 만 허락 => 실수로 글 · 숫자를 돌려줘도 쓰기 도구가 돌지 않음
+    agent = setup.agent(call("save_note", text="a"), AIMessage(content="끝"), answer=True)
+    agent.approver = lambda name, args, reason: "y"
+    result = await agent.ask("메모해")
+    assert [(item.approval, item.ok) for item in result.tool_calls] == [("rejected_user", False)]
+    assert WriteToolBlock.written == []

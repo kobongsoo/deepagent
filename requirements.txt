@@ -13,6 +13,8 @@ pymongo==4.20.2
 httpx==0.29.0
 python-docx==1.2.0
 lxml==6.2.1
+starlette==1.10.0       # [bong][2026-12-21] 웹 화면 서버 (DA-010)
+uvicorn==0.55.0         # [bong][2026-12-21] 웹 화면 서버 실행 (DA-010)
 pytest==9.2.0
 pytest-asyncio==1.5.0
 

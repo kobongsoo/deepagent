@@ -143,6 +143,14 @@ file = "~/.deepagent/schedules.json"   # 예약 목록 (질문 글은 여기에�
 output_dir = ""                        # 결과 폴더. 비면 ~/deepagent/예약결과 (맥은 문서 · 데스크탑 · 다운로드 폴더 안 됨 — 백그라운드 실행이 멈춤)
 skip_if_late_min = 15                  # OS 가 예정 시각보다 이만큼(분) 늦게 부르면 건너뜀 (잠자기에서 깨어남 등)
 
+# [bong][2026-12-21] 브라우저 화면 (DA-010) — deepagent web
+# - 1단계는 이 컴퓨터에서만 (로그인 · 암호화 없음), 실행마다 새 토큰을 주소에 붙임
+[web]
+host = "127.0.0.1"            # 다른 값이면 실행 거부 (1단계)
+port = 8770                   # 쓰는 중이면 다음 빈 포트 (20개까지)
+approval_timeout_sec = 300    # 승인 버튼을 이 시간(초) 안에 안 누르면 거절
+open_browser = true           # 실행하며 브라우저 열기 (--no-browser 로 이번만 끔)
+
 [trace]
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008
 save_text = false          # true 면 질문 · 답 · 도구 인자 값도 남김 (기본 끔: 도구 이름 · 인자 이름 · 승인 결정 · 근거 번호만)

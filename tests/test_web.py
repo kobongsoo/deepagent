@@ -1,0 +1,513 @@
+#----------------------------------------------------------------------
+# 웹 화면 시험 (DA-010) — 가짜 모델 · 가짜 도구로, 모델 서버 · DB 없이
+# - 탭 대화 · 진행 알림 · 승인 대기는 WebHub 를 바로 시험 (FR-003 · 004 · 009)
+# - 토큰 · Host 검사 · SSE 는 실제 uvicorn 서버를 띄워 HTTP 로 시험 (FR-001 · 002, SC-003)
+# - 화면 파일은 HTML 로 해석하는 코드 · 외부 주소가 없는지 글로 검사 (FR-007 · 008)
+#----------------------------------------------------------------------
+import asyncio
+import json
+import os
+import re
+import socket
+
+import httpx
+import pytest
+import uvicorn
+from langchain_core.messages import AIMessage
+
+from da_agent import DocAgent
+from da_app.registry import load_blocks
+from da_app.web import (STATIC_DIR, WebHub, build_web_app, find_free_port, is_allowed_host, make_evidence_reader,
+                        make_routed_notify, progress_kind, section_snippet, web_settings)
+from da_app.web.session import CURRENT_TAB
+from da_core import AgentResult, ConfigError, Evidence, canonical_path
+from da_index import Indexer
+from da_retrieve import Retriever
+from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, WriteToolBlock, call, scripted
+
+TOOLS_CONFIG = {"enabled": ["rag", "write"], "rag": {"block": "da_tool_rag:RagToolBlock"},
+                "write": {"block": "fakes:WriteToolBlock"}}
+SETTINGS = {"max_model_calls": 6, "max_tool_calls": 3, "time_budget_sec": 20, "subagents": []}
+TOKEN = "test-token-0123456789"
+
+
+#----------------------------------------------------------------------
+# 시험 준비
+#----------------------------------------------------------------------
+class Recorder:                                         # 실행 기록 대신 (적힌 것만 모음)
+    def __init__(self):
+        self.rows:list = []
+
+    def write(self, question, result, schedule_id=""):
+        self.rows.append((question, result))
+
+
+class Setup:
+    def __init__(self, tmp_path):
+        self.root = canonical_path(str(tmp_path))
+        (tmp_path / "규정").mkdir()
+        (tmp_path / "규정" / "출장비.md").write_text("# 출장비\n\n## 3. 숙박비\n\n숙박비 한도는 1박 8만원", encoding="utf-8")
+        self.store = FakeStore()
+        self.embedder = FakeEmbedder()
+        self.indexer = Indexer(parser=FakeParser(), embedder=self.embedder, store=self.store, extensions=[".md"])
+        self.retriever = Retriever(store=self.store, embedder=self.embedder, reranker=FakeReranker())
+        self.recorder = Recorder()
+        self.connection = ""                             # 가짜 문서중앙화 연결 값
+        self.terminal:list = []                          # 탭 밖 알림
+        self.notify = make_routed_notify(fallback=self.terminal.append)
+
+    def hub(self, *script, timeout_sec:float=30):
+        hub = WebHub(approval_timeout_sec=timeout_sec, recorder=self.recorder, connection_of=lambda: self.connection)
+        blocks = load_blocks(tools_config=TOOLS_CONFIG, ports={"doc_search": self.retriever}, groups=["all"],
+                             index_groups=["all"], notify=self.notify)
+        self.model = scripted(*script)
+        hub.agent = DocAgent(model=self.model, blocks=blocks, settings=SETTINGS, notify=self.notify, approver=hub.approve)
+        return hub
+
+
+@pytest.fixture
+def setup(tmp_path):
+    WriteToolBlock.written.clear()
+    return Setup(tmp_path)
+
+
+# 탭의 이벤트를 원하는 종류가 나올 때까지 모음 -out: events:list
+async def collect(tab, until:str, timeout:float=10)->list:
+    events:list = []
+    while True:
+        event = await asyncio.wait_for(tab.events.get(), timeout=timeout)
+        events.append(event)
+        if event["kind"] == until:
+            return events
+
+
+def kinds(events:list)->list:
+    return [event["kind"] for event in events]
+
+
+#----------------------------------------------------------------------
+# 1. 묻고 답 받기 (US1 · FR-003)
+#----------------------------------------------------------------------
+async def test_ask_sends_progress_then_answer_and_keeps_conversation(setup):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    doc_id = list(setup.store.documents)[0]
+    hub = setup.hub(call("search_docs", query="숙박비 한도"), AIMessage(content=f'1박 8만원입니다 [{doc_id}]'))
+    tab = hub.new_tab()
+
+    run_id, error = hub.start_ask(tab=tab, question="숙박비 한도는?")
+    assert run_id.startswith("r_") and error == ""
+    events = await collect(tab, until="answer")
+    assert kinds(events)[0] == "start"
+    assert "tool_start" in kinds(events) and "tool_end" in kinds(events)
+    assert kinds(events).index("tool_start") < kinds(events).index("tool_end") < kinds(events).index("answer")
+    answer = events[-1]["data"]
+    assert answer["answer"] == f'1박 8만원입니다 [{doc_id}]' and answer["citation_ok"] is True
+    assert answer["evidence"][0]["doc_id"] == doc_id and answer["run"] == run_id
+    assert setup.terminal == []                          # 알림은 모두 탭으로 (터미널로 새지 않음)
+    first_session = tab.agent_session_id
+
+    # 같은 탭의 두 번째 질문 => 같은 대화 (앞 대화가 모델에 이어짐)
+    setup.model.script.append(AIMessage(content="네, 앞에서 말한 그대로입니다"))
+    hub.start_ask(tab=tab, question="다시 말해 줘")
+    await collect(tab, until="answer")
+    assert tab.agent_session_id == first_session
+    assert len(setup.model.seen[-1]["messages"]) > 3
+    # CLI 와 같은 실행 기록 (FR-005)
+    assert [question for question, _ in setup.recorder.rows] == ["숙박비 한도는?", "다시 말해 줘"]
+
+
+async def test_two_tabs_have_separate_conversations(setup):
+    hub = setup.hub(AIMessage(content="첫 탭 답"), AIMessage(content="둘째 탭 답"))
+    first, second = hub.new_tab(), hub.new_tab()
+    hub.start_ask(tab=first, question="하나")
+    await collect(first, until="answer")
+    hub.start_ask(tab=second, question="둘")
+    events = await collect(second, until="answer")
+    assert events[-1]["data"]["answer"] == "둘째 탭 답"
+    assert first.agent_session_id != second.agent_session_id
+    assert first.events.empty()                          # 둘째 탭 이벤트가 첫 탭으로 가지 않음
+
+
+async def test_bad_questions_are_refused(setup):
+    hub = setup.hub()
+    tab = hub.new_tab()
+    assert hub.start_ask(tab=tab, question="   ")[1] == "질문이 비어 있습니다"
+    assert "명령은 터미널" in hub.start_ask(tab=tab, question="/connect mpower")[1]
+    assert "너무 깁니다" in hub.start_ask(tab=tab, question="가" * 4001)[1]
+
+
+#----------------------------------------------------------------------
+# 가짜 에이전트 (연결 실패 · 오래 걸림)
+#----------------------------------------------------------------------
+class SlowAgent:
+    def __init__(self):
+        self.forgotten:list = []
+        self.started = asyncio.Event()
+
+    async def ask(self, question, session_id=""):
+        self.started.set()
+        await asyncio.sleep(60)
+
+    def forget(self, session_id):
+        self.forgotten.append(session_id)
+
+
+class DownAgent(SlowAgent):
+    async def ask(self, question, session_id=""):
+        return AgentResult(session_id="s1", run_id="x", status="error", is_connection_error=True,
+                           error="생성 모델 서버에 연결할 수 없음:http://localhost:9/v1")
+
+
+async def test_model_server_down_shows_failed_event(setup):
+    hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: "")
+    hub.agent = DownAgent()
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="숙박비?")
+    events = await collect(tab, until="failed")
+    assert events[-1]["data"]["is_connection_error"] is True
+    assert "연결할 수 없음" in events[-1]["data"]["error"]
+
+
+async def test_stop_cancels_only_this_question(setup):
+    hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: "")
+    hub.agent = SlowAgent()
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="오래 걸리는 질문")
+    await asyncio.wait_for(hub.agent.started.wait(), timeout=5)
+    # 답하는 중에는 다음 질문을 받지 않음
+    assert "답하는 중" in hub.start_ask(tab=tab, question="또")[1]
+    assert hub.stop(tab) is True
+    events = await collect(tab, until="stopped")
+    assert events[-1]["data"]["text"] == "이 질문을 멈췄습니다"
+    await asyncio.sleep(0)
+    assert not tab.is_busy() and hub.stop(tab) is False
+    # 멈춘 뒤 다음 질문은 받음 (FR-009)
+    hub.agent = DownAgent()
+    assert hub.start_ask(tab=tab, question="다음")[1] == ""
+    await collect(tab, until="failed")
+    assert setup.recorder.rows[-1][0] == "다음" and len(setup.recorder.rows) == 1     # 멈춘 질문은 기록 없음 (CLI 와 같음)
+
+
+async def test_mpower_connection_change_starts_new_conversation(setup):
+    hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: setup.connection)
+    hub.agent = DownAgent()
+    tab = hub.new_tab()
+    tab.agent_session_id = "old"
+    tab.read_connection = "연결 1"                       # 앞에서 문서중앙화 글을 읽음
+    tab.evidence["m_0123456789abcdef"] = {"doc_id": "m_0123456789abcdef"}
+    setup.connection = "연결 2"                          # 연결이 바뀜
+    hub.start_ask(tab=tab, question="계속")
+    events = await collect(tab, until="failed")
+    assert hub.agent.forgotten == ["old"]
+    assert "대화를 새로 시작" in events[0]["data"]["text"]
+    assert tab.evidence == {}
+
+
+#----------------------------------------------------------------------
+# 2. 버튼 승인 (US2 · FR-004)
+#----------------------------------------------------------------------
+@pytest.mark.parametrize("decision, written, approval", [("approve", ["a"], "approved"), ("reject", [], "rejected_user")])
+async def test_approval_button_decides(setup, decision, written, approval):
+    hub = setup.hub(call("save_note", text="a"), AIMessage(content="끝"))
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="메모해")
+    events = await collect(tab, until="approval")
+    card = events[-1]["data"]
+    assert (card["tool"], card["args"], card["reason"]) == ("save_note", {"text": "a"}, "데이터를 바꾸는 작업입니다")
+    assert WriteToolBlock.written == []                  # 누르기 전에는 돌지 않음
+
+    assert hub.decide(approval_id=card["id"], decision=decision) == "ok"
+    events = await collect(tab, until="answer")
+    assert events[0]["kind"] == "approval_closed" and events[0]["data"]["decision"] == decision
+    assert WriteToolBlock.written == written
+    result = setup.recorder.rows[-1][1]
+    assert [(item.name, item.approval) for item in result.tool_calls] == [("save_note", approval)]
+    # 끝난 요청은 다시 못 누름
+    assert hub.decide(approval_id=card["id"], decision="approve") == "gone"
+
+
+async def test_approval_timeout_rejects(setup):
+    hub = setup.hub(call("save_note", text="a"), AIMessage(content="끝"), timeout_sec=0.3)
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="메모해")
+    events = await collect(tab, until="answer")
+    closed = [event for event in events if event["kind"] == "approval_closed"]
+    assert closed[0]["data"]["decision"] == "timeout"
+    assert WriteToolBlock.written == []
+
+
+async def test_disconnect_rejects_waiting_approval(setup):
+    hub = setup.hub(call("save_note", text="a"), AIMessage(content="끝"))
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="메모해")
+    await collect(tab, until="approval")
+    hub.on_disconnect(tab)                               # 탭을 닫음
+    events = await collect(tab, until="answer")
+    assert events[0]["data"]["text"] == "화면 연결이 끊겨 거절했습니다"
+    assert WriteToolBlock.written == []
+
+
+async def test_stop_while_waiting_approval_closes_card(setup):
+    hub = setup.hub(call("save_note", text="a"), AIMessage(content="끝"))
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="메모해")
+    card = (await collect(tab, until="approval"))[-1]["data"]
+    hub.stop(tab)
+    events = await collect(tab, until="stopped")
+    assert events[0]["kind"] == "approval_closed" and "멈춰" in events[0]["data"]["text"]
+    assert hub.decide(approval_id=card["id"], decision="approve") == "gone"
+    assert WriteToolBlock.written == []
+
+
+async def test_decide_checks(setup):
+    hub = setup.hub()
+    assert hub.decide(approval_id="a_없음", decision="approve") == "gone"
+    assert hub.decide(approval_id="a_없음", decision="yes") == "bad"
+
+
+async def test_approve_outside_a_tab_is_rejected(setup):
+    hub = setup.hub()
+    assert await hub.approve("save_note", {"text": "a"}, "이유") is False     # 어느 화면에 물을지 모름
+
+
+#----------------------------------------------------------------------
+# 3. 근거 보기 (US3 · FR-006)
+#----------------------------------------------------------------------
+async def test_evidence_kinds(setup):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    doc_id = list(setup.store.documents)[0]
+    read_evidence = make_evidence_reader(doc_search=setup.retriever, groups=["all"])
+
+    shown = await read_evidence(Evidence(doc_id=doc_id, title="출장비", section_path="출장비 > 3. 숙박비").model_dump())
+    assert shown["kind"] == "d" and "1박 8만원" in shown["text"]
+
+    shown = await read_evidence({"doc_id": "f_0123456789abcdef", "title": "메모", "section_path": "파일에서 바로 읽음: /x/메모.md"})
+    assert (shown["kind"], shown["text"]) == ("f", "") and shown["section_path"].endswith("메모.md")
+
+    shown = await read_evidence({"doc_id": "m_0123456789abcdef", "title": "기획안", "section_path": "내 문서함"})
+    assert (shown["kind"], shown["text"]) == ("m", "") and "원문을 보여 주지 않습니다" in shown["note"]
+
+    # 권한이 없는 문서 => 글 없음
+    other_groups = make_evidence_reader(doc_search=setup.retriever, groups=["인사팀"])
+    shown = await other_groups(Evidence(doc_id=doc_id, title="출장비").model_dump())
+    assert shown["text"] == "" and "열 수 없습니다" in shown["note"]
+
+
+def test_section_snippet_finds_section():
+    text = "머리말\n" + "가" * 300 + "\n## 3. 숙박비\n숙박비는 8만원\n" + "나" * 3000
+    snippet = section_snippet(text=text, section_path="출장비 > 3. 숙박비")
+    assert snippet.startswith("…") and "숙박비는 8만원" in snippet and snippet.endswith("…")
+    assert section_snippet(text="짧은 글", section_path="없는 절") == "짧은 글"
+
+
+#----------------------------------------------------------------------
+# 알림 나누기
+#----------------------------------------------------------------------
+def test_progress_kind():
+    assert progress_kind("[도구] search_docs(query=숙박비)") == "tool_start"
+    assert progress_kind("       → search_docs 완료 · 0.8초") == "tool_end"
+    assert progress_kind("       → save_note 실패 · 0.0초") == "tool_end"
+    assert progress_kind("폴더 목록과 권한을 확인하는 중…") == "progress"
+
+
+async def test_routed_notify_goes_to_current_tab_only():
+    outside:list = []
+    notify = make_routed_notify(fallback=outside.append)
+    hub = WebHub(approval_timeout_sec=30, recorder=Recorder(), connection_of=lambda: "")
+    tab = hub.new_tab()
+    notify("서버 시작")                                  # 탭 밖
+    token = CURRENT_TAB.set(tab)
+    notify("[도구] search_docs(query=x)")
+    CURRENT_TAB.reset(token)
+    assert outside == ["서버 시작"]
+    assert (await tab.events.get())["kind"] == "tool_start"
+
+
+#----------------------------------------------------------------------
+# 설정
+#----------------------------------------------------------------------
+def test_web_settings():
+    assert web_settings({}) == {"host": "127.0.0.1", "port": 8770, "approval_timeout_sec": 300.0, "open_browser": True}
+    for bad in [{"host": "0.0.0.0"}, {"host": "192.0.2.1"}, {"port": 80}, {"port": "8770"}, {"approval_timeout_sec": 1},
+                {"open_browser": "yes"}]:
+        with pytest.raises(ConfigError):
+            web_settings({"web": bad})
+
+
+def test_find_free_port_skips_used_port():
+    used = socket.socket()
+    used.bind(("127.0.0.1", 0))
+    used.listen()
+    port = used.getsockname()[1]
+    try:
+        assert find_free_port(host="127.0.0.1", start=port) != port
+    finally:
+        used.close()
+
+
+def test_allowed_host():
+    assert is_allowed_host("127.0.0.1:8770") and is_allowed_host("localhost:8770") and is_allowed_host("LOCALHOST")
+    assert not is_allowed_host("evil.example:8770") and not is_allowed_host("127.0.0.1.evil.example")
+    assert not is_allowed_host("") and not is_allowed_host("192.168.0.2:8770")
+
+
+#----------------------------------------------------------------------
+# HTTP — 실제 uvicorn 서버를 띄움
+#----------------------------------------------------------------------
+class RunningServer:
+    def __init__(self, hub, read_evidence=None):
+        async def no_evidence(evidence):
+            return {"doc_id": evidence["doc_id"], "kind": "x", "text": ""}
+        web_app = build_web_app(hub=hub, token=TOKEN, read_evidence=read_evidence or no_evidence)
+        self.server = uvicorn.Server(uvicorn.Config(web_app, host="127.0.0.1", port=0, log_level="warning",
+                                                    lifespan="off", timeout_graceful_shutdown=1))
+        self.task = None
+        self.base = ""
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self.server.serve())
+        while not self.server.started:
+            await asyncio.sleep(0.02)
+        port = self.server.servers[0].sockets[0].getsockname()[1]
+        self.base = f'http://127.0.0.1:{port}'
+        return self
+
+    async def __aexit__(self, *exc):
+        self.server.should_exit = True
+        await self.task
+
+
+async def test_http_guard_token_and_host(setup):
+    hub = setup.hub()
+    async with RunningServer(hub) as running, httpx.AsyncClient(base_url=running.base) as client:
+        good = {"X-DA-Token": TOKEN}
+        # 토큰 없음 · 틀림 · 다른 Host => 403 (SC-003)
+        assert (await client.post("/api/sessions")).status_code == 403
+        assert (await client.post("/api/sessions", headers={"X-DA-Token": "wrong"})).status_code == 403
+        assert (await client.post("/api/sessions", headers={**good, "Host": "evil.example"})).status_code == 403
+        assert (await client.get("/")).status_code == 403
+        # 맞으면 됨 (화면은 ?t= 로)
+        response = await client.post("/api/sessions", headers=good)
+        assert response.status_code == 200 and response.json()["session"].startswith("s_")
+        page = await client.get(f'/?t={TOKEN}')
+        assert page.status_code == 200 and "<title>deepagent</title>" in page.text
+        # 보안 머리 (외부 주소 금지 · 토큰이 Referer 로 새지 않게)
+        assert "default-src 'self'" in page.headers["content-security-policy"]
+        assert page.headers["referrer-policy"] == "no-referrer"
+        # 화면 파일은 토큰 없이, 그래도 Host 는 검사
+        assert (await client.get("/static/app.js")).status_code == 200
+        assert (await client.get("/static/app.js", headers={"Host": "evil.example"})).status_code == 403
+
+
+async def test_http_ask_and_events_end_to_end(setup):
+    hub = setup.hub(call("save_note", text="<script>alert(1)</script>\n둘째 줄"), AIMessage(content="<b>끝</b>"))
+    async with RunningServer(hub) as running, httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN},
+                                                                timeout=10) as client:
+        session = (await client.post("/api/sessions")).json()["session"]
+        assert (await client.post(f'/api/sessions/{session}/ask', json={"question": "메모해"})).status_code == 202
+        assert (await client.post(f'/api/sessions/{session}/ask', json={"question": "또"})).status_code == 409
+        assert (await client.post(f'/api/sessions/s_없음/ask', json={"question": "x"})).status_code == 404
+        assert (await client.post(f'/api/sessions/{session}/ask', content=b"not json")).status_code == 400
+
+        seen:list = []
+        async with client.stream("GET", f'/api/sessions/{session}/events') as stream:
+            assert stream.headers["content-type"].startswith("text/event-stream")
+            kind = ""
+            async for line in stream.aiter_lines():
+                if line.startswith("event: "):
+                    kind = line[len("event: "):]
+                if line.startswith("data: "):
+                    data = json.loads(line[len("data: "):])
+                    seen.append((kind, data))
+                    if kind == "approval":
+                        # 인자는 글자 그대로 (서버가 바꾸지 않음, 화면이 textContent 로 넣음)
+                        assert data["args"]["text"] == "<script>alert(1)</script>\n둘째 줄"
+                        bad = await client.post(f'/api/approvals/{data["id"]}', json={"decision": "maybe"})
+                        assert bad.status_code == 400
+                        decided = await client.post(f'/api/approvals/{data["id"]}', json={"decision": "approve"})
+                        assert decided.status_code == 204
+                        again = await client.post(f'/api/approvals/{data["id"]}', json={"decision": "approve"})
+                        assert again.status_code == 410
+                    if kind == "answer":
+                        break
+        assert [kind for kind, _ in seen][-1] == "answer" and seen[-1][1]["answer"] == "<b>끝</b>"
+        assert WriteToolBlock.written == ["<script>alert(1)</script>\n둘째 줄"]
+        assert (await client.post(f'/api/sessions/{session}/stop')).status_code == 204
+
+
+async def test_http_events_disconnect_rejects_approval(setup):
+    hub = setup.hub(call("save_note", text="a"), AIMessage(content="끝"))
+    async with RunningServer(hub) as running, httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN},
+                                                                timeout=10) as client:
+        session = (await client.post("/api/sessions")).json()["session"]
+        await client.post(f'/api/sessions/{session}/ask', json={"question": "메모해"})
+        async with client.stream("GET", f'/api/sessions/{session}/events') as stream:
+            async for line in stream.aiter_lines():
+                if line == "event: approval":
+                    break                                # 승인 카드를 받자마자 탭을 닫음
+        tab = hub.tabs[session]
+        for _ in range(100):                             # 서버가 끊김을 알아채기까지
+            if not tab.is_busy():
+                break
+            await asyncio.sleep(0.05)
+        assert not tab.is_busy() and WriteToolBlock.written == []
+        rejected = setup.recorder.rows[-1][1].tool_calls[0].approval
+        assert rejected == "rejected_user"
+
+
+async def test_http_evidence_only_from_this_tab(setup):
+    hub = setup.hub()
+    async def read_evidence(evidence):
+        return {"doc_id": evidence["doc_id"], "kind": "d", "title": evidence["title"], "text": "원문"}
+    async with RunningServer(hub, read_evidence=read_evidence) as running, \
+            httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN}) as client:
+        first = (await client.post("/api/sessions")).json()["session"]
+        second = (await client.post("/api/sessions")).json()["session"]
+        hub.tabs[first].evidence["d_0123456789abcdef"] = {"doc_id": "d_0123456789abcdef", "title": "출장비"}
+        response = await client.get(f'/api/sessions/{first}/evidence/d_0123456789abcdef')
+        assert response.status_code == 200 and response.json()["text"] == "원문"
+        # 다른 탭 · 답에 안 나온 번호는 안 됨
+        assert (await client.get(f'/api/sessions/{second}/evidence/d_0123456789abcdef')).status_code == 404
+        assert (await client.get(f'/api/sessions/{first}/evidence/d_ffffffffffffffff')).status_code == 404
+
+
+#----------------------------------------------------------------------
+# 화면 파일 (FR-007 · 008)
+#----------------------------------------------------------------------
+def _static_texts()->dict:
+    texts:dict = {}
+    for name in os.listdir(STATIC_DIR):
+        with open(os.path.join(STATIC_DIR, name), encoding="utf-8") as f:
+            texts[name] = f.read()
+    return texts
+
+
+def test_static_never_parses_html():
+    script = _static_texts()["app.js"]
+    for dangerous in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+                      "setTimeout(\"", "DOMParser", "createContextualFragment"]:
+        assert dangerous not in script, dangerous
+
+
+def test_static_calls_no_external_address():
+    for name, text in _static_texts().items():
+        assert re.search(r"https?://", text) is None, name                # 외부 주소 없음
+        assert re.search(r"""(src|href)=["']//""", text) is None, name    # '//cdn…' 도 없음
+
+
+async def test_http_events_close_when_server_closes(setup):
+    # 서버를 끄면(hub.close) 열린 화면 연결이 바로 끝남 => Ctrl+C 때 기다리지 않음
+    hub = setup.hub()
+    async with RunningServer(hub) as running, httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN},
+                                                                timeout=10) as client:
+        session = (await client.post("/api/sessions")).json()["session"]
+
+        async def read_all():
+            async with client.stream("GET", f'/api/sessions/{session}/events') as stream:
+                async for _ in stream.aiter_lines():
+                    pass
+
+        reader = asyncio.create_task(read_all())
+        await asyncio.sleep(0.3)
+        hub.close()
+        await asyncio.wait_for(reader, timeout=3)        # 0.5초 안팎에 끝남

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- deepagent 웹 화면 (DA-010) — 이 컴퓨터에서만 열림. 외부 주소를 부르지 않음 (FR-008) -->
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>deepagent</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">deepagent</span>
+    <span class="hint">이 컴퓨터에서만 열립니다 · 서버를 끄면 대화는 사라집니다</span>
+    <span id="link-state" class="link-state">연결 중…</span>
+  </header>
+
+  <main class="layout">
+    <!-- 왼쪽: 대화 -->
+    <section class="chat">
+      <div id="log" class="log" aria-live="polite">
+        <div class="welcome">
+          <p class="welcome-title">무엇을 찾아 드릴까요?</p>
+          <p>색인한 사내 문서에서 근거를 들어 답합니다. 답 속 <span class="cite-sample">[d_…]</span> 를 누르면 오른쪽에 원문이 보입니다.</p>
+          <p>문서를 만들거나 저장하는 일은 내용을 보여 드리고 <b>[승인]</b> 을 누를 때만 합니다.</p>
+        </div>
+      </div>
+
+      <form id="ask-form" class="ask">
+        <textarea id="question" rows="2" placeholder="질문을 적고 Enter (줄바꿈은 Shift+Enter)" maxlength="4000"></textarea>
+        <div class="ask-buttons">
+          <button type="submit" id="send">보내기</button>
+          <button type="button" id="stop" class="secondary" disabled>멈춤</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 오른쪽: 근거 원문 -->
+    <aside class="evidence" id="evidence">
+      <div class="evidence-head">
+        <span>근거</span>
+        <button type="button" id="evidence-close" class="link" hidden>닫기</button>
+      </div>
+      <div id="evidence-body" class="evidence-body">
+        <p class="muted">답의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다.</p>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

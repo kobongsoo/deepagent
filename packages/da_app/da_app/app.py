@@ -22,7 +22,7 @@ from .mpower_reader import ConnectorReader
 from .mpower_setup import check_index_addresses, check_index_ready, check_text_stays_inside, index_mongo_uri
 from .registry import load_blocks
 
-__all__ = ["App", "PUBLIC_GROUP", "view_groups"]
+__all__ = ["App", "PUBLIC_GROUP", "view_groups", "mpower_connection_key", "is_mpower_connection_changed", "next_read_connection"]
 
 PUBLIC_GROUP = "all"            # 모두가 볼 수 있는 문서의 그룹
 
@@ -36,6 +36,50 @@ def view_groups(groups:list[str])->list[str]:
     if PUBLIC_GROUP not in result:
         result.append(PUBLIC_GROUP)
     return result
+
+
+#======================================================================
+# [bong][2026-12-21] 문서중앙화 연결이 바뀌면 대화를 버리는 규칙 (DA-006 2.5) — chat 과 웹 화면이 함께 씀 (DA-010 T012)
+# => 문서중앙화 글을 읽은 연결이 끝났거나 바뀌었으면, 그 글이 남은 대화를 버리고 새로 시작한다
+#======================================================================
+#----------------------------------------------------------------------
+# 지금 문서중앙화 연결을 가리키는 값
+# -in : mpower = App.mpower (ConnectorReader)
+# -out: key:str = '연결 3' (연결이 없으면 '')
+#----------------------------------------------------------------------
+def mpower_connection_key(mpower)->str:
+    if not mpower.state().is_connected:
+        return ""
+    return f'연결 {mpower.connection_no}'
+
+
+#----------------------------------------------------------------------
+# 질문하기 바로 앞에서 보기 => 명령으로 끊었든, 커넥터 화면에서 끊었든, 시간이 다 됐든 모두 걸리게
+# -in : read_connection = 이 대화에서 문서중앙화 글을 읽은 연결 ('' 이면 안 읽음), connection = 지금 연결
+# -out: changed:bool = True 면 대화를 버려야 함
+#----------------------------------------------------------------------
+def is_mpower_connection_changed(read_connection:str, connection:str)->bool:
+    return read_connection not in ["", connection]
+
+
+#----------------------------------------------------------------------
+# 질문이 끝난 뒤 '글을 읽은 연결' 고치기
+# -in : read_connection = 앞 값, connection = 질문할 때의 연결, tool_names = 이번에 부른 도구 이름들
+# -option : stopped = True 면 멈춘 질문 => 멈추기 전에 글을 읽었을 수 있어 연결이 있으면 읽은 것으로 침
+# -out: read_connection:str = 새 값
+#----------------------------------------------------------------------
+def next_read_connection(read_connection:str, connection:str, tool_names:list[str], stopped:bool=False)->str:
+    if connection == "":
+        return read_connection
+    if stopped:
+        return connection
+    used_mpower = False
+    for name in tool_names:
+        if name.startswith("mpower_"):
+            used_mpower = True
+    if used_mpower:
+        return connection
+    return read_connection
 
 
 #----------------------------------------------------------------------
