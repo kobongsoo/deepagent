@@ -1,0 +1,226 @@
+#----------------------------------------------------------------------
+# deepagent schedule add · list · rm (DA-011) — 예약 등록 · 목록 · 지우기
+# - 실행(schedule run)은 서버 · DB 가 필요해 cli.Commands.schedule 이 맡는다
+# - 등록은 터미널에서 사용자가 결과 폴더까지 보고 'y' 해야 한다 (FR-001)
+#
+# 호출 예시
+# schedule_add(config=config, args=args, read_yes=_read_yes)
+#----------------------------------------------------------------------
+import json
+import os
+import sys
+
+from da_core import ConfigError
+
+from .config import PROJECT_ROOT
+from .schedule import (MPOWER_BLOCKS, ScheduleStore, SchedulerError, parse_every, pick_scheduler)
+
+__all__ = ["schedule_add", "schedule_list", "schedule_rm", "make_store", "schedule_settings", "schedule_argv",
+           "protected_paths", "DEFAULT_STORE_PATH", "DEFAULT_RESULT_DIR", "MAC_PROTECTED_DIRS"]
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+DEFAULT_STORE_PATH = "~/.deepagent/schedules.json"
+DEFAULT_RESULT_DIR = "~/deepagent/예약결과"   # [schedule].output_dir 가 비면 여기
+# 맥에서 백그라운드 실행(launchd)이 열면 사용자 허락을 기다리며 멈추는 폴더 (개인정보 보호 · TCC, 2026-12-21 확인)
+# => [tools.create].output_dir 기본값(~/Documents/deepagent) 아래에 두려던 계획을 바꿈
+MAC_PROTECTED_DIRS = ["~/Documents", "~/Desktop", "~/Downloads", "~/Library/Mobile Documents"]
+DEFAULT_SKIP_IF_LATE_MIN = 15
+QUESTION_PREVIEW_CHARS = 30                  # 목록에 보일 질문 앞부분
+
+
+#----------------------------------------------------------------------
+# 맥에서 예약 실행이 열면 멈추는 폴더 찾기 (글자로만 비교 — 열어 보면 그 자리에서 멈추므로)
+# -in : config = 설정, output_dir = 결과 폴더
+# -option : platform = sys.platform (default=지금 OS), home = 홈 폴더 (시험용)
+# -out: paths:list[str] = 걸린 경로 ('[schedule].output_dir: ~/Documents/…' 꼴), 없으면 []
+#----------------------------------------------------------------------
+def protected_paths(config:dict, output_dir:str, platform:str="", home:str="")->list[str]:
+    if platform == "":
+        platform = sys.platform
+    if platform != "darwin":
+        return []
+    if home == "":
+        home = os.path.expanduser("~")
+    protected:list = []
+    for folder in MAC_PROTECTED_DIRS:
+        protected.append(os.path.normpath(folder.replace("~", home, 1)))
+
+    # 결과 폴더 + 켠 블록의 읽을 폴더 (예약 실행에서 쓰이는 것)
+    named_paths:list = [("[schedule].output_dir", output_dir)]
+    tools = config.get("tools", {})
+    for name in tools.get("enabled", []):
+        section = tools.get(name)
+        if not isinstance(section, dict):
+            continue
+        for root in section.get("read_roots", []) or []:
+            named_paths.append((f'[tools.{name}].read_roots', str(root)))
+
+    found:list = []
+    for label, raw_path in named_paths:
+        path = raw_path
+        if raw_path.startswith("~"):
+            path = home + raw_path[1:]                      # '~/Documents/x' → '/Users/me/Documents/x'
+        path = os.path.normpath(path)
+        for folder in protected:
+            if path == folder or path.startswith(folder + os.sep):
+                found.append(f'{label}: {raw_path}')
+                break
+    return found
+
+
+#----------------------------------------------------------------------
+# [schedule] 절 읽기 (없으면 기본값)
+# -out: {'file': …, 'output_dir': 절대경로, 'skip_if_late_min': 15}
+# => 맥에서 결과 폴더 · 읽을 폴더가 보호 폴더 안이면 ConfigError (열기 전에 글자로 검사)
+#----------------------------------------------------------------------
+def schedule_settings(config:dict)->dict:
+    from da_tool_document.write_file import resolve_output_dir     # 결과 폴더 검사는 문서 저장과 같은 규칙 (홈 전체 · 최상위 금지)
+
+    section = config.get("schedule", {})
+    output_dir = str(section.get("output_dir", "") or "").strip()
+    if output_dir == "":
+        output_dir = DEFAULT_RESULT_DIR
+    found = protected_paths(config=config, output_dir=output_dir)
+    if len(found) > 0:
+        raise ConfigError('맥의 예약 실행(백그라운드)은 문서 · 데스크탑 · 다운로드 · iCloud 폴더를 열면 허락을 기다리며 멈춥니다. '
+                          f'다른 폴더로 바꿔 주세요: {" / ".join(found)}')
+    skip_if_late_min = section.get("skip_if_late_min", DEFAULT_SKIP_IF_LATE_MIN)
+    if not isinstance(skip_if_late_min, int) or skip_if_late_min < 1:
+        raise ConfigError(f'[schedule].skip_if_late_min 은 1 이상의 정수:{skip_if_late_min!r}')
+    return {"file": str(section.get("file", DEFAULT_STORE_PATH) or DEFAULT_STORE_PATH),
+            "output_dir": resolve_output_dir(output_dir), "skip_if_late_min": skip_if_late_min}
+
+
+def make_store(config:dict)->ScheduleStore:
+    return ScheduleStore(schedule_settings(config)["file"])
+
+
+#----------------------------------------------------------------------
+# OS 스케줄러에 넣을 명령 => 실행 파일 절대 경로 + 예약 ID 만 (질문 글 · 비밀값 없음, FR-007)
+# -in : schedule_id = 'sch_01', config_path = --config 로 준 설정 파일 (없으면 '')
+#----------------------------------------------------------------------
+def schedule_argv(schedule_id:str, config_path:str="")->list[str]:
+    program = os.path.abspath(sys.argv[0])
+    is_entry_script = os.path.basename(program).startswith("deepagent") and os.path.isfile(program)
+    if is_entry_script:
+        argv = [program]                                  # .venv/bin/deepagent
+    else:
+        argv = [os.path.abspath(sys.executable), "-m", "da_app"]           # python -m da_app 으로 실행했을 때
+    argv += ["schedule", "run", schedule_id, "--scheduled", "--quiet"]
+    if config_path:
+        argv += ["--config", os.path.abspath(config_path)]
+    return argv
+
+
+def _log_path(config:dict, schedule_id:str)->str:
+    folder = config.get("trace", {}).get("dir", "logs")
+    return os.path.join(os.path.abspath(folder), f'schedule-{schedule_id}.log')
+
+
+#----------------------------------------------------------------------
+# schedule add
+# -in : args.every = '월 09:00', args.question = 질문, read_yes = 예 · 아니요 묻는 함수
+#----------------------------------------------------------------------
+def schedule_add(config:dict, args, read_yes, scheduler=None, is_terminal=None)->int:
+    # 1) 입력 검사
+    question = args.question.strip()
+    if question == "":
+        print("[error]질문이 비어 있음", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        every = parse_every(args.every)
+    except ValueError as e:
+        print(f'[error]{e}', file=sys.stderr)
+        return EXIT_ERROR
+    if is_terminal is None:
+        is_terminal = sys.stdin.isatty()
+    if not is_terminal:
+        print("[error]예약 등록은 터미널에서만 합니다 (결과 폴더를 보고 직접 승인해야 함)", file=sys.stderr)
+        return EXIT_ERROR
+
+    # 2) 등록 승인 (결과 폴더 함께)
+    settings = schedule_settings(config)
+    if scheduler is None:
+        scheduler = pick_scheduler()
+    store = ScheduleStore(settings["file"])
+    print(f'\n[예약 등록] {every.text()} · 질문: {question}', file=sys.stderr)
+    print(f'  결과 파일: {settings["output_dir"]}/ 에 실행마다 새 md 파일을 만듭니다', file=sys.stderr)
+    print(f'  실행 방식: {scheduler.name} 에 등록 · 읽기 도구만 씀 (파일 저장 · {"/".join(MPOWER_BLOCKS)} 도구 없음)', file=sys.stderr)
+    print("  PC 가 켜져 있을 때만 돕니다. 꺼져 있던 시각의 실행은 건너뜁니다.", file=sys.stderr)
+    if not read_yes("  등록할까요? [y/N] "):
+        print("등록하지 않았습니다")
+        return EXIT_OK
+
+    # 3) 예약 파일에 적고 OS 에 등록 => 등록이 실패하면 예약 파일에서도 지움
+    item = store.add(question=question, every=every.text(), output_dir=settings["output_dir"], os_name=scheduler.name)
+    argv = schedule_argv(schedule_id=item["id"], config_path=args.config or "")
+    try:
+        scheduler.install(schedule_id=item["id"], every=every, argv=argv, workdir=PROJECT_ROOT,
+                          log_path=_log_path(config, item["id"]))
+    except SchedulerError as e:
+        store.remove(item["id"])
+        print(f'[error]{e}', file=sys.stderr)
+        return EXIT_ERROR
+    print(f'등록함: {item["id"]} · {every.text()} · {scheduler.name}')
+    return EXIT_OK
+
+
+#----------------------------------------------------------------------
+# schedule list => OS 에 등록이 남아 있는지도 확인
+#----------------------------------------------------------------------
+def schedule_list(config:dict, args, scheduler=None)->int:
+    store = make_store(config)
+    items = store.items()
+    if scheduler is None:
+        scheduler = pick_scheduler()
+    rows:list = []
+    for item in items:
+        try:
+            installed = scheduler.is_installed(item["id"])
+        except SchedulerError:
+            installed = None                                # 확인할 수 없음
+        rows.append({**item, "os_installed": installed})
+
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if len(rows) == 0:
+        print(f'예약이 없습니다 ({store.path})')
+        return EXIT_OK
+    for row in rows:
+        question = row["question"].replace("\n", " ")
+        if len(question) > QUESTION_PREVIEW_CHARS:
+            question = question[:QUESTION_PREVIEW_CHARS] + "…"
+        last = row.get("last")
+        if last:
+            last_text = f'마지막 {str(last.get("time", ""))[5:16].replace("T", " ")} {last.get("status", "")}'
+        else:
+            last_text = "지난 실행 없음"
+        os_text = ""
+        if row["os_installed"] is False:
+            os_text = " · OS 등록 없음"
+        elif row["os_installed"] is None:
+            os_text = " · OS 등록 확인 불가"
+        print(f'{row["id"]}  {row["every"]:<14} {question}  ({last_text}{os_text})')
+    return EXIT_OK
+
+
+#----------------------------------------------------------------------
+# schedule rm => OS 등록과 예약을 지움 (결과 파일은 남김)
+#----------------------------------------------------------------------
+def schedule_rm(config:dict, args, scheduler=None)->int:
+    store = make_store(config)
+    item = store.get(args.schedule_id)
+    if item is None:
+        print(f'[error]예약이 없습니다: {args.schedule_id}', file=sys.stderr)
+        return EXIT_ERROR
+    if scheduler is None:
+        scheduler = pick_scheduler()
+    scheduler.remove(item["id"])
+    if scheduler.is_installed(item["id"]):
+        print(f'[error]OS 등록을 지우지 못했습니다: {item["id"]} — 예약은 그대로 둡니다', file=sys.stderr)
+        return EXIT_ERROR
+    store.remove(item["id"])
+    print(f'지움: {item["id"]} (결과 파일은 남김: {item["output_dir"]})')
+    return EXIT_OK

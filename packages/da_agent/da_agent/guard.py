@@ -226,7 +226,8 @@ class RunGuard(AgentMiddleware):
             result_chars = len(content_text)
             if not is_ok:
                 self.notify(f'       {content_text[:200]}')
+        approval = scope.take_approval(name=name, args=args)        # [bong][2026-12-21] 허락받고 돈 호출이면 'approved' (DA-008)
         scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=is_ok,
-                                               elapsed_sec=round(elapsed_sec, 2), result_chars=result_chars))
+                                               elapsed_sec=round(elapsed_sec, 2), result_chars=result_chars, approval=approval))
         self.notify(f'       → {name} {"완료" if is_ok else "실패"} · {elapsed_sec:.1f}초')
         return result

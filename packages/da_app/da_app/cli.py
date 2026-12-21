@@ -6,6 +6,9 @@
 #          .venv/bin/deepagent chat                       (대화 — "/docs/규정 폴더 인덱싱해줘" 도 됨)
 #          .venv/bin/deepagent ask --connect "내 문서함에 뭐 있어?"   (문서중앙화에 연결해 묻기)
 #          .venv/bin/deepagent status | tools | doctor
+#          .venv/bin/deepagent history [--run 3f2a]       (지난 실행 다시 보기, DA-008)
+#          .venv/bin/deepagent schedule add --every "월 09:00" "이번 주 바뀐 규정을 요약해줘"   (예약, DA-011)
+#          .venv/bin/deepagent schedule list | rm sch_01 | run sch_01
 # - 출력 : 답은 stdout, 진행 상황은 stderr
 # - 종료 코드 : 0 정상 · 1 실행 오류 · 2 설정 · 서버 연결 오류 · 3 상한 도달 · 130 사용자가 중단
 #----------------------------------------------------------------------
@@ -16,14 +19,16 @@ import json
 import os
 import signal
 import sys
-from datetime import timezone
+from datetime import datetime, timezone
 
-from da_adapters import JsonlRecorder
+from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
 from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, remove_hidden_characters
 
 from .app import App
 from .config import check_db_name, find_old_settings, load_config
 from .doctor import TRACING_VARIABLES, run_doctor
+from .history import (MIN_RUN_PREFIX, STATUS_VALUES, as_json_lines, filter_runs, find_run, format_candidates, format_list,
+                      format_run)
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -62,6 +67,29 @@ def _make_parser()->argparse.ArgumentParser:
     commands.add_parser("status", parents=[common], help="색인된 문서 보기")
     commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
     commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
+
+    # [bong][2026-12-21] 지난 실행 다시 보기 (DA-008) => 기록 파일만 읽음 (서버 · DB 에 붙지 않음)
+    history_parser = commands.add_parser("history", parents=[common], help="지난 실행 기록 보기 (도구 · 승인 · 근거)")
+    history_parser.add_argument("--run", default="", help=f'run_id 앞부분 ({MIN_RUN_PREFIX}자 이상) => 그 실행 하나를 자세히')
+    history_parser.add_argument("--since", default="", help="이날부터 (YYYY-MM-DD)")
+    history_parser.add_argument("--tool", default="", help="이 도구를 부른 실행만 (예: create_document)")
+    history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
+    history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
+    history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
+    history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
+
+    # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
+    schedule_parser = commands.add_parser("schedule", help="예약 실행 등록 · 목록 · 지우기 · 바로 실행")
+    schedule_commands = schedule_parser.add_subparsers(dest="schedule_command", required=True)
+    add_parser = schedule_commands.add_parser("add", parents=[common], help="예약 등록 (터미널에서 승인)")
+    add_parser.add_argument("--every", required=True, help='주기: "매일 18:30" · "월 09:00" · "매월 1일 08:00"')
+    add_parser.add_argument("question", help="질문")
+    schedule_commands.add_parser("list", parents=[common], help="예약 목록")
+    rm_parser = schedule_commands.add_parser("rm", parents=[common], help="예약 지우기 (결과 파일은 남김)")
+    rm_parser.add_argument("schedule_id", help="예약 ID (예: sch_01)")
+    run_parser = schedule_commands.add_parser("run", parents=[common], help="예약 하나를 지금 실행")
+    run_parser.add_argument("schedule_id", help="예약 ID (예: sch_01)")
+    run_parser.add_argument("--scheduled", action="store_true", help="OS 스케줄러가 부름 (예정보다 많이 늦으면 건너뜀)")
     return parser
 
 
@@ -268,6 +296,40 @@ class Commands:
     def _make_recorder(self)->JsonlRecorder:
         trace = self.config.get("trace", {})
         return JsonlRecorder(folder=trace.get("dir", "logs"), save_text=trace.get("save_text", False))
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-21] schedule run (DA-011) — 읽기 전용 에이전트로 묻고 결과 md 저장
+    #------------------------------------------------------------------
+    def schedule(self)->int:
+        from datetime import datetime as clock
+
+        from .schedule import run_schedule
+        from .schedule_cli import make_store, protected_paths, schedule_settings
+
+        settings = schedule_settings(self.config)
+        store = make_store(self.config)
+        item = store.get(self.args.schedule_id)
+        if item is None:
+            print(f'[error]예약이 없습니다: {self.args.schedule_id}', file=sys.stderr)
+            return EXIT_ERROR
+        # 등록한 뒤 설정 · 결과 폴더가 맥 보호 폴더로 바뀌었으면 열지 않고 멈춤 (열면 허락을 기다리며 끝나지 않음)
+        found = protected_paths(config=self.config, output_dir=item["output_dir"])
+        if len(found) > 0:
+            print(f'[error]맥의 예약 실행은 보호 폴더를 열 수 없습니다: {" / ".join(found)}', file=sys.stderr)
+            return EXIT_ERROR
+        try:
+            outcome = self._run(run_schedule(make_agent=self.app.make_agent, item=item, store=store,
+                                             recorder=self._make_recorder(), now=clock.now().astimezone(),
+                                             scheduled=self.args.scheduled,
+                                             skip_if_late_min=settings["skip_if_late_min"], notify=self.notify))
+        except OSError as e:
+            print(f'[error]결과 파일을 저장하지 못했습니다: {e}', file=sys.stderr)
+            return EXIT_ERROR
+        if outcome.result is None:                      # 건너뜀 (겹침 · 늦음)
+            print(outcome.message)
+            return EXIT_OK
+        print(f'{outcome.status} · 결과: {outcome.file_path}')
+        return _exit_code(outcome.result)
 
     def ask(self)->int:
         if self.args.question.strip() == "":
@@ -583,6 +645,85 @@ class Commands:
 # -option : argv = 명령줄 인자 (default=None → sys.argv)
 # -out: exit_code:int
 #----------------------------------------------------------------------
+#----------------------------------------------------------------------
+# [bong][2026-12-21] deepagent history (DA-008) — 기록 파일을 읽어 보여 주기만 한다 (FR-007)
+# -in : config = 설정 ([trace].dir), args = 명령줄 인자
+# -out: 종료 코드 (0 = 결과 있음/없음 모두, 1 = 인자 오류 · --run 을 못 찾음)
+#----------------------------------------------------------------------
+def run_history(config:dict, args)->int:
+    folder = config.get("trace", {}).get("dir", "logs")
+
+    # 1) 인자 검사
+    is_short_run = args.run != "" and len(args.run.strip()) < MIN_RUN_PREFIX
+    if is_short_run:
+        print(f'[error]--run 은 앞 {MIN_RUN_PREFIX}자 이상 적어 주세요', file=sys.stderr)
+        return EXIT_ERROR
+    if args.since != "":
+        try:
+            datetime.strptime(args.since, "%Y-%m-%d")
+        except ValueError:
+            print(f'[error]--since 는 YYYY-MM-DD 모양으로 적어 주세요: {args.since}', file=sys.stderr)
+            return EXIT_ERROR
+    if args.limit < 0:
+        print("[error]--limit 은 0 이상", file=sys.stderr)
+        return EXIT_ERROR
+
+    # 2) 읽기 (깨진 줄은 건너뛰고 알림)
+    rows, broken = read_runs(folder)
+    if broken > 0:
+        print(f'[알림] 깨진 줄 {broken}개 건너뜀', file=sys.stderr)
+    if len(rows) == 0:
+        print(f'기록이 없습니다 ([trace].dir = {folder})')
+        return EXIT_OK
+
+    #==============================================================
+    # 3-1) 실행 하나 자세히
+    #==============================================================
+    if args.run != "":
+        row, candidates = find_run(rows=rows, prefix=args.run)
+        if row is None and len(candidates) == 0:
+            print(f'[error]run_id 가 {args.run} 로 시작하는 실행이 없습니다', file=sys.stderr)
+            return EXIT_ERROR
+        if row is None:
+            print(f'[error]run_id 가 {args.run} 로 시작하는 실행이 {len(candidates)}개입니다. 더 길게 적어 주세요:', file=sys.stderr)
+            print(format_candidates(candidates), file=sys.stderr)
+            return EXIT_ERROR
+        if args.json:
+            print(as_json_lines([row]))
+            return EXIT_OK
+        uses, broken_uses = read_mpower_uses(folder)
+        if broken_uses > 0:
+            print(f'[알림] 문서중앙화 열람 기록의 깨진 줄 {broken_uses}개 건너뜀', file=sys.stderr)
+        print(format_run(row=row, uses=uses))
+        return EXIT_OK
+
+    #==============================================================
+    # 3-2) 목록 (새것부터)
+    #==============================================================
+    picked = filter_runs(rows=rows, since=args.since, tool=args.tool, status=args.status, rejected=args.rejected,
+                         limit=args.limit, schedule=args.schedule)
+    if args.json:
+        if len(picked) > 0:
+            print(as_json_lines(picked))
+        return EXIT_OK
+    if len(picked) == 0:
+        print("조건에 맞는 실행이 없습니다")
+        return EXIT_OK
+    print(format_list(picked))
+    return EXIT_OK
+
+
+# [bong][2026-12-21] schedule add · list · rm (DA-011)
+def _schedule_admin(config:dict, args)->int:
+    from .schedule_cli import schedule_add, schedule_list, schedule_rm
+
+    if args.schedule_command == "add":
+        return schedule_add(config=config, args=args, read_yes=_read_yes)
+    if args.schedule_command == "list":
+        return schedule_list(config=config, args=args)
+    return schedule_rm(config=config, args=args)
+
+
 def main(argv:list[str] | None=None)->int:
     args = _make_parser().parse_args(argv)
 
@@ -595,6 +736,11 @@ def main(argv:list[str] | None=None)->int:
         for notice in find_old_settings(config):        # [bong][2026-12-19] DA-007
             notify(f'[알림] {notice}')
         _apply_arguments(config=config, args=args)
+        if args.command == "history":                    # [bong][2026-12-21] 기록만 읽으므로 App(서버 · DB)을 만들지 않음 (DA-008)
+            return run_history(config=config, args=args)
+        is_schedule_admin = args.command == "schedule" and args.schedule_command != "run"
+        if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
+            return _schedule_admin(config=config, args=args)
         tracing_before = _disable_tracing(config)
         return Commands(config=config, args=args, notify=notify, tracing_before=tracing_before).run()
     except ConfigError as e:

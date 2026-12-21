@@ -1,0 +1,67 @@
+---
+type: Spec
+title: "DA-009 한글(HWPX) · 엑셀(XLSX) 문서로 저장하기"
+description: 초안을 한글(.hwpx) · 엑셀(.xlsx)로 바꿔 내 PC(create_document)와 문서중앙화 내 폴더(mpower_save)에 저장. 2단계 공문 양식 칸 채우기, 나중에 양식에 맞춘 초안으로 확장.
+resource: ../DA-009-hwpx-create/spec-v3.md
+sources:
+- id: s1
+  resource: ../DA-009-hwpx-create/spec-v3.md
+  title: DA-009-hwpx-create spec-v3.md
+tags:
+- 한글
+- 한글 파일
+- hwpx
+- 엑셀
+- xlsx
+- 스프레드시트
+- 공문
+- 양식
+- 템플릿
+- template
+- create_document
+- mpower_save
+- 문서중앙화 저장
+- OWPML
+- SpreadsheetML
+---
+
+# 언제 읽나
+
+* "한글 파일로 만들어줘", "엑셀로 정리해줘"의 동작을 볼 때
+* 엠파워(문서중앙화) 내 폴더에 hwpx · xlsx 로 저장하는 길을 볼 때
+* Markdown 초안이 한글 · 엑셀 서식으로 바뀌는 규칙(엑셀 숫자 판단 · 수식 금지)을 볼 때
+* 공문 양식 칸 채우기, 나중의 "양식에 맞춘 초안" 확장 방향을 볼 때
+
+# 주요 이름
+
+| 이름 | 종류 | 있는 곳 |
+|---|---|---|
+| `parse_markdown` | docx · hwpx · xlsx 공용 파서 | `packages/da_tool_document/da_tool_document/md_blocks.py` |
+| `write_file` | 확장자로 변환기 고르기 | `packages/da_tool_document/da_tool_document/office_writer.py` |
+| `markdown_to_hwpx` · `markdown_to_xlsx` | 변환 함수 | `hwpx_file.py` · `xlsx_file.py` (같은 폴더) |
+| `make_zip` · `ContentError` | zip · XML 공용 도우미 | `office_parts.py` (같은 폴더) |
+| `file_writer` | mpower_save 가 쓰는 포트 | `packages/da_tool_mpower/da_tool_mpower/save_block.py` |
+| `fill_template` | 양식 칸 채우기(2단계) | `packages/da_tool_document/da_tool_document/hwpx_template.py` |
+| `[tools.create].extensions` · `templates` | 설정 | `config/config.toml` |
+
+# 핵심 결정
+
+* 새 블록 없이 create_document · mpower_save 에 형식을 더한다. 승인 · 새 파일만 · 덮어쓰기 없음 규칙은 그대로다.
+* 세 변환이 같은 Markdown 파서를 써서 승인 화면의 글과 파일이 맞게 한다. 엑셀은 표 밖의 글도 A열에 넣는다.
+* 엑셀에 수식을 만들지 않는다. `=` 로 시작하는 칸은 글자다.
+* 변환기는 표준 라이브러리만 쓰고 커넥터에 복사한다(DA-007). 엠파워 쪽 검사 · 확인 화면은 커넥터 MC-008.
+* pptx 는 보류, `.md` 는 이미 된다.
+* 나중에 내 PC · 문서중앙화의 문서 양식에 맞춰 초안을 쓰는 기능으로 넓힌다(spec-v3 9장). 저장 길은 bytes 만 받게 둔다.
+
+# 문서
+
+* [spec-v3](<../DA-009-hwpx-create/spec-v3.md>) - 최신판: 무엇을 왜 만드는지, 요구사항 · 성공 기준, 확장 방향
+* [plan-v3](<../DA-009-hwpx-create/plan-v3.md>) - 구조와 설계, 엑셀 배치 규칙
+* [tasks-v3](<../DA-009-hwpx-create/tasks-v3.md>) - 작업 목록
+* [spec](<../DA-009-hwpx-create/spec.md>) · [spec-v2](<../DA-009-hwpx-create/spec-v2.md>) - 앞 판 (한글 · 내 PC만)
+
+# 관련 스펙
+
+* [DA-004 문서 바로 읽기와 새 문서 만들기](<DA-004-document-tools.md>) - create_document 의 저장 규칙
+* [DA-005 문서중앙화(MPower v10) 커넥터](<DA-005-mpower-connector.md>) - mpower_save 가 쓰는 커넥터
+* 커넥터 저장소 MC-008 - 커넥터가 hwpx · xlsx 를 받아 검사 · 확인 화면 · 올리기

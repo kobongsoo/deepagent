@@ -10,12 +10,16 @@ from langchain_core.tools import tool      # pip install langchain-core
 
 from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock, ToolSpec, is_hidden_character, nfc
 
-from .docx_file import markdown_to_docx
+# [bong][2026-12-21] 확장자로 변환기를 고르는 함수 (한글 · 엑셀 추가, DA-009)
+from .office_writer import WRITABLE_EXTENSIONS, ContentError, write_file
 from .write_file import clean_file_name, resolve_output_dir, save_new_file
 
 __all__ = ["CreateToolBlock"]
 
-DEFAULT_EXTENSIONS = [".md", ".txt", ".docx"]     # 만들 수 있는 형식 전부이기도 함
+DEFAULT_EXTENSIONS = WRITABLE_EXTENSIONS          # 만들 수 있는 형식 전부이기도 함 ([bong][2026-12-21] .hwpx · .xlsx 추가)
+
+# [bong][2026-12-21] 승인 화면에 보일 형식 이름 (DA-009)
+KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑셀 시트"}
 
 
 class CreateToolBlock(ToolBlock):
@@ -51,11 +55,11 @@ class CreateToolBlock(ToolBlock):
             return "", b"", f'같은 이름의 파일이 이미 있어 저장하지 않았습니다: {name} — 덮어쓸 수 없습니다. 다른 이름을 사용자에게 물어보세요.'
         if not text.endswith("\n"):
             text += "\n"
+        # [bong][2026-12-21] 형식마다 변환기를 고르는 것은 write_file 이 함 (.hwpx · .xlsx 추가, DA-009)
         try:
-            if name.lower().endswith(".docx"):
-                data = markdown_to_docx(text=text)
-            else:
-                data = text.encode("utf-8")
+            data = write_file(name=name, text=text)
+        except ContentError as e:                   # 사용자에게 보여도 되는 까닭 (엑셀 칸 글자 수 넘음 등)
+            return "", b"", str(e)
         except ValueError:                          # 파일에 넣을 수 없는 글자 (짝이 깨진 이모지 등)
             return "", b"", "내용에 파일로 저장할 수 없는 글자가 있어 저장하지 않았습니다."
         return name, data, ""
@@ -69,8 +73,11 @@ class CreateToolBlock(ToolBlock):
         if error != "":
             return ""
         kind = ""
-        if name.lower().endswith(".docx"):
-            kind = ", 아래 글을 워드 문서로 바꿔 저장"
+        kind_name = KIND_NAMES.get(os.path.splitext(name)[1].lower(), "")     # [bong][2026-12-21] 한글 · 엑셀도 (DA-009)
+        if kind_name != "":
+            kind = f', 아래 글을 {kind_name}로 바꿔 저장'
+        if name.lower().endswith(".xlsx"):
+            kind += " — 표는 칸으로, 표 밖의 글은 A열에 한 줄씩, 계산식은 만들지 않음"
         return f'새 파일: {nfc(os.path.join(self.output_dir, name))} ({len(content.strip())}자{kind})'
 
     def build_tools(self, context:BlockContext)->list:
@@ -86,7 +93,7 @@ class CreateToolBlock(ToolBlock):
             """사용자가 파일로 저장하라고 할 때만, 새 문서를 파일로 저장한다. 있는 파일은 고치거나 지울 수 없다.
 
             Args:
-                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드 파일은 .docx)
+                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx — 엑셀은 표 중심 문서에)
                 content: 저장할 Markdown 내용 전체
             """
             name, data, error = self._prepare(file_name=file_name, content=content)

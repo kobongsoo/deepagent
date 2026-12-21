@@ -7,7 +7,7 @@ from docx import Document
 from langchain_core.messages import HumanMessage, ToolMessage
 
 from da_agent.guard import _with_write_notice
-from da_app.app import _write_docx
+from da_app.app import _write_file
 from da_app.registry import load_blocks
 from da_adapters.mpower_link import ConnectorLink
 
@@ -25,7 +25,7 @@ class FakeSaver:
 
 def make_tool():
     saver = FakeSaver()
-    loaded = load_blocks(tools_config=SETTINGS, ports={"mpower_saver": saver, "docx_writer": _write_docx}, groups=[], index_groups=[],
+    loaded = load_blocks(tools_config=SETTINGS, ports={"mpower_saver": saver, "file_writer": _write_file}, groups=[], index_groups=[],
                          notify=print)[0]
     return saver, loaded
 

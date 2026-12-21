@@ -124,7 +124,7 @@ document_chars = 8000      # 한 번에 모델에 줄 글자 수
 [tools.create]             # create_document — 새 문서를 파일로 저장 (매번 승인, 덮어쓰기 없음)
 block = "da_tool_document:CreateToolBlock"
 output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
-extensions = [".md", ".txt", ".docx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값)
+extensions = [".md", ".txt", ".docx", ".hwpx", ".xlsx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값) [bong][2026-12-21] 한글 · 엑셀 더함 (DA-009)
 
 [tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기
 block = "da_tool_mpower.block:MpowerToolBlock"
@@ -136,7 +136,14 @@ document_chars = 8000      # 한 번에 모델에 줄 글자 수
 [tools.mpower_save]        # mpower_save — 문서중앙화의 내 폴더에 새 문서 저장 (기본 꺼짐. 켜려면 [tools].enabled 에 "mpower_save" 를 더함. 파일마다 브라우저에서 내용을 보고 허락)
 block = "da_tool_mpower.save_block:MpowerSaveBlock"
 
+# [bong][2026-12-21] 예약 · 반복 질의 (DA-011) — deepagent schedule add/list/rm/run
+# - 실행은 읽기 도구만 (파일 저장 · 문서중앙화 도구 없음), 결과는 실행마다 새 md 파일
+[schedule]
+file = "~/.deepagent/schedules.json"   # 예약 목록 (질문 글은 여기에만, OS 스케줄러에는 예약 ID 만)
+output_dir = ""                        # 결과 폴더. 비면 ~/deepagent/예약결과 (맥은 문서 · 데스크탑 · 다운로드 폴더 안 됨 — 백그라운드 실행이 멈춤)
+skip_if_late_min = 15                  # OS 가 예정 시각보다 이만큼(분) 늦게 부르면 건너뜀 (잠자기에서 깨어남 등)
+
 [trace]
-dir = "logs"
-save_text = false          # true 면 질문 · 답 · 도구 결과 글도 남김
+dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008
+save_text = false          # true 면 질문 · 답 · 도구 인자 값도 남김 (기본 끔: 도구 이름 · 인자 이름 · 승인 결정 · 근거 번호만)
 allow_external = false     # LangSmith 등 외부 전송

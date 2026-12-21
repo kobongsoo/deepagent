@@ -22,7 +22,7 @@ class MpowerSaveBlock(ToolBlock):
     def info(self)->BlockInfo:
         # outside_time_budget : 사용자가 내용을 읽고 정하는 시간은 질문의 시간 상한에 넣지 않음
         save_spec = ToolSpec(name="mpower_save", side_effect="external", for_subagents=False, outside_time_budget=True)
-        return BlockInfo(name="mpower_save", description="문서중앙화의 내 폴더에 새 문서 저장", ports=["mpower_saver", "docx_writer"],
+        return BlockInfo(name="mpower_save", description="문서중앙화의 내 폴더에 새 문서 저장", ports=["mpower_saver", "file_writer"],
                          tools=[save_spec])
 
     def prompt_rules(self)->str:
@@ -34,7 +34,8 @@ class MpowerSaveBlock(ToolBlock):
 
     def build_tools(self, context:BlockContext)->list:
         saver:MpowerSaver = context.ports["mpower_saver"]
-        to_docx = context.ports["docx_writer"]              # Markdown 글 → 워드 파일 내용 (da_app 이 이어 줌)
+        # [bong][2026-12-21] 워드만 만들던 포트를 형식마다 고르는 포트로 바꿈 (.hwpx · .xlsx 추가, DA-009)
+        write_file = context.ports["file_writer"]           # (이름, Markdown 글) → 파일 내용 (da_app 이 이어 줌)
 
         # docstring 은 모델이 읽는 설명
         @tool
@@ -42,7 +43,7 @@ class MpowerSaveBlock(ToolBlock):
             """사용자가 문서중앙화(엠파워)의 내문서 · 내 폴더에 저장하라고 할 때만, 그곳에 새 문서를 저장한다.
 
             Args:
-                file_name: 파일 이름만. 예: 출장비 정리.docx (.docx · .md · .txt)
+                file_name: 파일 이름만. 예: 출장비 정리.docx (.docx · .hwpx · .xlsx · .md · .txt — 한글은 .hwpx, 엑셀은 .xlsx)
                 content: Markdown 내용 전체
                 folder: 내 폴더나 그 아래. 예: '내 폴더/보고서'
             """
@@ -52,8 +53,12 @@ class MpowerSaveBlock(ToolBlock):
             text = content.replace("\r\n", "\n")
             text = SOURCE_NUMBER.sub("", text).strip() + "\n"
             try:
-                data = to_docx(text) if name.lower().endswith(".docx") else text.encode("utf-8")
-            except ValueError:                              # 파일에 넣을 수 없는 글자 (제어 글자 · 짝이 깨진 이모지)
+                data = write_file(name, text)
+            except ValueError as e:                         # 파일에 넣을 수 없는 글자 (제어 글자 · 짝이 깨진 이모지)
+                # [bong][2026-12-21] 사용자에게 보여도 되는 까닭(만들 수 없는 형식 · 엑셀 칸 글자 수)이 있으면 그 글을 알림
+                user_message = getattr(e, "user_message", "")
+                if user_message != "":
+                    return f'오류: {user_message} 저장하지 않았습니다. — 저장했다고 말하지 마세요.'
                 return "오류: 내용에 파일로 저장할 수 없는 글자가 있어 저장하지 않았습니다."
             return await saver.save_new(folder=folder, name=name, data=data)
 

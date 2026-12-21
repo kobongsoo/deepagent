@@ -42,9 +42,12 @@ def view_groups(groups:list[str])->list[str]:
 # [bong][2026-12-20] Markdown 글 → 워드 파일 내용 (문서 만들기 도구의 것을 문서중앙화 저장 도구에도 이어 줌)
 # => 블록끼리는 서로 import 하지 않으므로 조립기가 넘긴다
 #----------------------------------------------------------------------
-def _write_docx(text:str)->bytes:
-    from da_tool_document.docx_file import markdown_to_docx     # 저장할 때만 필요해 여기서 import
-    return markdown_to_docx(text=text)
+# [bong][2026-12-21] 워드만 만들던 것을 확장자로 형식을 고르게 바꿈 (.hwpx · .xlsx 추가, DA-009)
+# -in : name = '출장비.xlsx', text = Markdown 글
+# -out: data:bytes (만들 수 없으면 ValueError)
+def _write_file(name:str, text:str)->bytes:
+    from da_tool_document.office_writer import write_file      # 저장할 때만 필요해 여기서 import
+    return write_file(name=name, text=text)
 
 
 class App:
@@ -92,23 +95,37 @@ class App:
                                    candidates=retrieve.get("candidates", 30))
 
     # 켜진 도구 블록 불러오기
-    def load_blocks(self)->list:
+    # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
+    def load_blocks(self, without:list[str] | None=None, read_only:bool=False)->list:
+        tools_config = self.config["tools"]
+        if without:
+            enabled:list = []
+            for name in tools_config.get("enabled", []):
+                if name not in without:
+                    enabled.append(name)
+            tools_config = {**tools_config, "enabled": enabled}            # 설정 사본만 바꿈 (원래 설정은 그대로)
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
-                 "mpower": self.mpower_reader, "mpower_saver": self.mpower, "docx_writer": _write_docx}
+                 "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file}
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
-        return load_blocks(tools_config=self.config["tools"], ports=ports, groups=groups, index_groups=index_groups,
-                           notify=self.notify)
+        return load_blocks(tools_config=tools_config, ports=ports, groups=groups, index_groups=index_groups,
+                           notify=self.notify, read_only=read_only)
 
     #------------------------------------------------------------------
     # 에이전트 만들기
     # -option : approver = 승인 묻는 함수 (default=None → 승인이 필요한 일은 모두 거절)
+    # -option : read_only = True 면 읽기 도구만 모델에 줌 (예약 실행, DA-011)
+    # -option : without = 빼고 불러올 블록 이름 ['mpower', 'mpower_save']
     #------------------------------------------------------------------
-    def make_agent(self, approver=None):
+    def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None):
         from da_agent import DocAgent, make_chat_model      # 불러오는 데 시간이 걸려 질문할 때만 import
 
         llm = self.config["llm"]
-        return DocAgent(model=make_chat_model(llm), blocks=self.load_blocks(), settings=self.config.get("agent", {}),
+        settings = dict(self.config.get("agent", {}))
+        if read_only:
+            settings["read_only"] = True                        # [bong][2026-12-21] DA-011
+        blocks = self.load_blocks(without=without, read_only=read_only)
+        return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2))
 
     # [bong][2026-12-19] 커넥터로 연결 (2단계) => 브라우저에서 허용받는다. 여기에는 비밀번호가 오지 않는다

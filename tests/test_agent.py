@@ -202,3 +202,62 @@ async def test_tool_notice_follows_question_but_is_not_saved(setup):
     assert "시스템 안내" not in str(setup.model.seen[1]["messages"])         # 도구 결과를 본 뒤에는 붙이지 않음
     state = await agent.graph.aget_state({"configurable": {"thread_id": result.session_id}})
     assert state.values["messages"][0].content == "숙박비는?"                # 대화 기록 · 승인 판정에는 원래 질문만
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] 승인 결정이 도구 기록에 남음 (DA-008 FR-001 · SC-002)
+# - 승인 → approved, 사용자 거절 → rejected_user, 물을 수 없음 → rejected_no_approver, 승인 필요 없음 → none
+#----------------------------------------------------------------------
+@pytest.mark.parametrize("answer, expected", [(True, ("approved", True)), (False, ("rejected_user", False)),
+                                              (None, ("rejected_no_approver", False))])
+async def test_approval_decision_is_recorded(setup, answer, expected):
+    agent = setup.agent(call("save_note", text="a"), AIMessage(content="끝"), answer=answer)
+    result = await agent.ask("메모해")
+    calls = [(item.name, item.approval, item.ok) for item in result.tool_calls]
+    assert calls == [("save_note", expected[0], expected[1])]
+
+
+async def test_same_call_twice_gets_each_decision(setup):
+    # 같은 도구 · 같은 인자를 두 번 → 첫 번째 허락, 두 번째 거절이 차례대로 붙음
+    agent = setup.agent(call("save_note", text="a"), call("save_note", text="a"), AIMessage(content="끝"), answer=True)
+    decisions = iter([True, False])
+    agent.approver = lambda name, args, reason: next(decisions)
+    result = await agent.ask("메모 두 번")
+    assert [(item.approval, item.ok) for item in result.tool_calls] == [("approved", True), ("rejected_user", False)]
+
+
+async def test_read_tool_has_no_approval(setup):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content="끝"), answer=False)
+    result = await agent.ask("숙박비?")
+    assert [item.approval for item in result.tool_calls] == ["none"]
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] 읽기 전용 실행 => 쓰기 도구가 모델에 아예 보이지 않음 (DA-011 FR-002 · SC-002)
+#----------------------------------------------------------------------
+async def test_read_only_agent_has_no_write_tools(setup):
+    agent = setup.agent(AIMessage(content="저장하지 않았습니다"), read_only=True)
+    await agent.ask("메모 파일로 저장해줘")
+    tools = set(setup.model.seen[0]["tools"])
+    assert tools == {"search_docs", "get_document", "task"}            # index_documents · save_note 없음
+    system_text = str(setup.model.seen[0]["messages"][0].content)
+    assert "예약 실행이라 파일 저장" in system_text
+    # 기본(읽기 전용 아님)은 그대로
+    setup.agent(AIMessage(content="끝"))
+    await setup.agent(AIMessage(content="끝")).ask("x")
+    assert "save_note" in setup.model.seen[0]["tools"]
+
+
+def test_read_only_skips_write_only_blocks():
+    # 읽기 도구가 하나도 없는 블록은 만들지도 않음 => 만들 때 보호 폴더를 여는 일이 없게 (DA-011)
+    from da_app.registry import load_blocks
+    from fakes import FakeEmbedder, FakeReranker, FakeStore
+    from da_retrieve import Retriever
+    store = FakeStore()
+    ports = {"doc_search": Retriever(store=store, embedder=FakeEmbedder(), reranker=FakeReranker())}
+    config = {"enabled": ["rag", "write"], "rag": {"block": "da_tool_rag:RagToolBlock"}, "write": {"block": "fakes:WriteToolBlock"}}
+    names = [loaded.info.name for loaded in load_blocks(tools_config=config, ports=ports, groups=["all"], index_groups=["all"],
+                                                        notify=print, read_only=True)]
+    assert "write" not in names and len(names) == 1
+    assert len(load_blocks(tools_config=config, ports=ports, groups=["all"], index_groups=["all"], notify=print)) == 2

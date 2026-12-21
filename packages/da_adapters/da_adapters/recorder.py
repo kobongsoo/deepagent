@@ -1,15 +1,23 @@
 #----------------------------------------------------------------------
 # 실행 기록 — logs/runs-YYYYMMDD.jsonl 에 실행 하나를 한 줄로
 # - 기본은 질문 · 답 · 도구 인자를 남기지 않는다 ([trace].save_text = true 일 때만)
+# - [bong][2026-12-21] 줄마다 판 번호(schema), 다시 읽는 함수 read_runs · read_mpower_uses (DA-008)
+#
+# 호출 예시
+# rows, broken = read_runs('/…/logs')       # 오래된 것부터, 깨진 줄 수
 #----------------------------------------------------------------------
+import glob
 import json
 import os
 import sys
 from datetime import datetime
 
-from da_core import AgentResult
+from da_core import RUN_SCHEMA_VERSION, AgentResult
 
-__all__ = ["JsonlRecorder", "MpowerUseLog"]
+__all__ = ["JsonlRecorder", "MpowerUseLog", "read_runs", "read_mpower_uses"]
+
+RUN_FILE_PATTERN = "runs-*.jsonl"               # 실행 기록 파일 (날마다 하나)
+MPOWER_USE_FILE_PATTERN = "mpower-used-*.jsonl" # 문서중앙화 열람 기록 (달마다 하나)
 
 
 class JsonlRecorder:
@@ -23,12 +31,16 @@ class JsonlRecorder:
     # 실행 하나 적기 (기록 실패가 답을 막지 않게 오류는 알리기만 함)
     # -in : question = 질문, result = AgentResult
     #------------------------------------------------------------------
-    def write(self, question:str, result:AgentResult):
+    # [bong][2026-12-21] -option : schedule_id = 예약 실행이면 예약 ID (DA-011 FR-005, 사람이 실행하면 칸 없음)
+    def write(self, question:str, result:AgentResult, schedule_id:str=""):
         now = datetime.now().astimezone()
-        row = result.model_dump()
+        row = {"schema": RUN_SCHEMA_VERSION}                       # [bong][2026-12-21] 판 번호를 맨 앞에 (DA-008 FR-002)
+        row.update(result.model_dump())
         row["time"] = now.isoformat(timespec="seconds")
         row["question_chars"] = len(question)
         row["answer_chars"] = len(result.answer)
+        if schedule_id != "":
+            row["schedule_id"] = schedule_id
         if self.save_text:
             row["question"] = question
         else:
@@ -38,7 +50,9 @@ class JsonlRecorder:
         try:
             os.makedirs(self.folder, exist_ok=True)
             file_path = os.path.join(self.folder, f'runs-{now:%Y%m%d}.jsonl')
-            with open(file_path, "a", encoding="utf-8") as f:
+            # [bong][2026-12-21] 새로 만드는 파일은 본인만 읽게 (열람 기록과 같게, 이미 있는 파일의 권한은 바꾸지 않음)
+            descriptor = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(descriptor, "a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
         except OSError as e:
             print(f'[error]JsonlRecorder.write=>{e}', file=sys.stderr)
@@ -71,3 +85,53 @@ class MpowerUseLog:
         descriptor = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)      # 본인만 읽게
         with os.fdopen(descriptor, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+#######################################################################################################
+# [bong][2026-12-21] 기록 다시 읽기 (DA-008) — 읽기만 한다 (파일을 고치거나 지우지 않음, FR-007)
+#######################################################################################################
+#----------------------------------------------------------------------
+# 폴더의 JSONL 파일들을 이름 순서대로 읽기 (공통)
+# -in : folder = '/…/logs', pattern = 'runs-*.jsonl'
+# -out: rows:list[dict] = 읽은 줄 (파일 이름 · 줄 순서대로), broken:int = 건너뛴 깨진 줄 수
+#----------------------------------------------------------------------
+def _read_jsonl_files(folder:str, pattern:str)->tuple[list[dict], int]:
+    rows:list = []
+    broken:int = 0
+    if not os.path.isdir(folder):
+        return rows, broken
+    for file_path in sorted(glob.glob(os.path.join(folder, pattern))):
+        try:
+            with open(file_path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().split("\n")
+        except OSError as e:
+            print(f'[error]read_runs=>{e}', file=sys.stderr)
+            continue
+        for line in lines:
+            if line.strip() == "":
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:               # 쓰다가 꺼져 반만 남은 줄
+                broken += 1
+                continue
+            if not isinstance(row, dict):
+                broken += 1
+                continue
+            rows.append(row)
+    return rows, broken
+
+
+#----------------------------------------------------------------------
+# 실행 기록 읽기 => 줄을 고치지 않고 그대로 돌려준다 (--json 이 원래 줄을 내야 해서, FR-008)
+# - 예전 판 줄(판 번호 · 승인 칸 없음)을 어떻게 볼지는 보여 주는 쪽(da_app.history)이 정한다
+# -in : folder = '/…/logs'
+# -out: rows:list[dict] = 실행 기록 (오래된 것부터), broken:int = 깨진 줄 수
+#----------------------------------------------------------------------
+def read_runs(folder:str)->tuple[list[dict], int]:
+    return _read_jsonl_files(folder=folder, pattern=RUN_FILE_PATTERN)
+
+
+# 문서중앙화 열람 기록 읽기 -out: (rows, broken)
+def read_mpower_uses(folder:str)->tuple[list[dict], int]:
+    return _read_jsonl_files(folder=folder, pattern=MPOWER_USE_FILE_PATTERN)

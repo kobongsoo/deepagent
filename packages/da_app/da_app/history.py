@@ -1,0 +1,250 @@
+#----------------------------------------------------------------------
+# 실행 기록 다시 보기 — deepagent history (DA-008)
+# - logs/runs-YYYYMMDD.jsonl (실행) 과 logs/mpower-used-YYYYMM.jsonl (문서중앙화 열람) 을 읽기만 한다
+# - 기록에 없는 글(질문 · 답 · 인자 값)은 지어내거나 다른 곳에서 가져오지 않는다 (FR-006)
+# - 예전 판 줄: 판 번호가 없으면 0, 승인 칸이 없으면 '기록 없음'
+#
+# 호출 예시
+# rows, broken = read_runs('logs')
+# print(format_list(filter_runs(rows, tool='create_document')))
+# row, candidates = find_run(rows, '3f2a')
+# print(format_run(row, uses=read_mpower_uses('logs')[0]))
+#----------------------------------------------------------------------
+import json
+from datetime import datetime
+
+__all__ = ["run_schema", "call_approval", "find_run", "filter_runs", "format_run", "format_list", "format_candidates",
+           "as_json_lines", "MIN_RUN_PREFIX", "STATUS_VALUES"]
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+MIN_RUN_PREFIX = 4                              # run_id 를 앞 몇 자부터 받을지
+STATUS_VALUES = ["ok", "degraded", "limit", "error"]
+# 승인 결정 → 화면 글
+APPROVAL_TEXTS = {"none": "", "approved": "승인(사용자)", "rejected_user": "거절(사용자)",
+                  "rejected_no_approver": "거절(승인 불가 실행)", "unknown": "승인 기록 없음"}
+REJECTED_VALUES = ["rejected_user", "rejected_no_approver"]
+
+
+#######################################################################################################
+# 예전 판 줄도 같은 모양으로 읽기
+#######################################################################################################
+# 줄의 판 번호 (없으면 0)
+def run_schema(row:dict)->int:
+    value = row.get("schema", 0)
+    if isinstance(value, int):
+        return value
+    return 0
+
+
+# 도구 호출의 승인 결정 (칸이 없는 예전 줄은 'unknown')
+def call_approval(tool_call:dict)->str:
+    value = tool_call.get("approval", "unknown")
+    if value in APPROVAL_TEXTS:
+        return value
+    return "unknown"
+
+
+def _tool_calls(row:dict)->list[dict]:
+    calls = row.get("tool_calls")
+    if not isinstance(calls, list):
+        return []
+    result:list = []
+    for call in calls:
+        if isinstance(call, dict):
+            result.append(call)
+    return result
+
+
+def _is_rejected(row:dict)->bool:
+    for call in _tool_calls(row):
+        if call_approval(call) in REJECTED_VALUES:
+            return True
+    return False
+
+
+# '2026-12-20T14:02:11+09:00' → '12-20 14:02' (읽을 수 없으면 앞 16자)
+def _short_time(text:str)->str:
+    try:
+        moment = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return str(text)[:16]
+    return moment.strftime("%m-%d %H:%M")
+
+
+# 숫자 초 → '12.4초' (없으면 '?초')
+def _seconds(value)->str:
+    if isinstance(value, (int, float)):
+        return f'{value:.1f}초'
+    return "?초"
+
+
+#######################################################################################################
+# 찾기 · 거르기
+#######################################################################################################
+#----------------------------------------------------------------------
+# run_id 앞부분으로 실행 하나 찾기 (FR-003)
+# -in : rows = read_runs 결과, prefix = '3f2a' (MIN_RUN_PREFIX 자 이상)
+# -out: (row, candidates) — 하나면 (그 줄, []), 여럿이면 (None, 후보들), 없으면 (None, [])
+#----------------------------------------------------------------------
+def find_run(rows:list[dict], prefix:str)->tuple[dict | None, list[dict]]:
+    prefix = prefix.strip().lower()
+    assert len(prefix) >= MIN_RUN_PREFIX, f'run prefix is too short'
+    matched:list = []
+    for row in rows:
+        run_id = str(row.get("run_id", "")).lower()
+        if run_id.startswith(prefix):
+            matched.append(row)
+    if len(matched) == 1:
+        return matched[0], []
+    return None, matched
+
+
+#----------------------------------------------------------------------
+# 목록 거르기 (FR-004) → 새것부터
+# -option : since = '2026-12-20' 이날부터, tool = 이 도구를 부른 실행만, status = 'error' 등
+# -option : rejected = True 이면 거절이 있는 실행만, limit = 몇 개까지 (0 이면 모두)
+#----------------------------------------------------------------------
+# [bong][2026-12-21] -option : schedule = 'sch_01' 이면 그 예약의 실행만 (DA-011)
+def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejected:bool=False, limit:int=20,
+                schedule:str="")->list[dict]:
+    picked:list = []
+    for row in rows:
+        time_text = str(row.get("time", ""))
+        is_too_old = since != "" and time_text[:10] < since
+        if is_too_old:
+            continue
+        if tool != "":
+            names = [call.get("name") for call in _tool_calls(row)]       # 이 실행이 부른 도구 이름들
+            if tool not in names:
+                continue
+        if status != "" and row.get("status") != status:
+            continue
+        if rejected and not _is_rejected(row):
+            continue
+        if schedule != "" and row.get("schedule_id") != schedule:
+            continue
+        picked.append(row)
+
+    # 새것부터 (같은 시각이면 파일에 쓰인 차례를 거꾸로)
+    ordered = list(reversed(picked))
+    ordered.sort(key=lambda row: str(row.get("time", "")), reverse=True)
+    if limit > 0:
+        ordered = ordered[:limit]
+    return ordered
+
+
+#######################################################################################################
+# 화면 글
+#######################################################################################################
+#----------------------------------------------------------------------
+# 실행 하나 → 여러 줄 글 (SC-001: 도구 순서 · 근거 · 인용 검사가 원래 줄과 같아야 함)
+# -in : row = 실행 기록 한 줄, uses = read_mpower_uses 결과 (같은 run_id 만 골라 보임, FR-005)
+# -out: str
+#----------------------------------------------------------------------
+def format_run(row:dict, uses:list[dict])->str:
+    lines:list = []
+
+    # 1) 머리 : 시각 · 상태 · 걸린 시간 · 질문 길이
+    question_note = ""
+    if "question" in row:
+        question_note = f' · 질문: {row["question"]}'
+    else:
+        question_note = f' · 질문 {row.get("question_chars", "?")}자 (글은 저장 안 함)'
+    lines.append(f'{_short_time(row.get("time", ""))} · {row.get("status", "?")} · {_seconds(row.get("elapsed_sec"))}{question_note}')
+    schedule_text = ""
+    if row.get("schedule_id"):
+        schedule_text = f' · 예약 {row["schedule_id"]}'         # [bong][2026-12-21] DA-011
+    lines.append(f'run_id {row.get("run_id", "?")} · 기록 판 {run_schema(row)}{schedule_text}')
+    if row.get("error"):
+        lines.append(f'오류: {row["error"]}')
+
+    # 2) 도구 호출 차례 (하위 에이전트는 들여 씀)
+    calls = _tool_calls(row)
+    if len(calls) == 0:
+        lines.append("도구를 쓰지 않음")
+    for number, call in enumerate(calls, start=1):
+        agent = str(call.get("agent", "main"))
+        indent = "" if agent == "main" else "  "
+        approval = call_approval(call)
+        if approval in REJECTED_VALUES:
+            mark = f'✗ {APPROVAL_TEXTS[approval]}'
+        else:
+            mark = "✓" if call.get("ok", True) else "✗ 실패"
+            mark += f' {_seconds(call.get("elapsed_sec"))}'
+            if APPROVAL_TEXTS[approval] != "":
+                mark += f' · {APPROVAL_TEXTS[approval]}'
+        args = call.get("args", [])
+        arg_names = list(args) if isinstance(args, (list, dict)) else []       # 값은 save_text 일 때만 있음 => 이름만 보임
+        arg_text = f' ({", ".join(str(name) for name in arg_names)})' if len(arg_names) > 0 else ""
+        lines.append(f'{number:>2} {indent}{agent:<10} {str(call.get("name", "?")):<18} {mark}{arg_text}')
+
+    # 3) 근거 · 인용 검사
+    evidence = row.get("evidence") if isinstance(row.get("evidence"), list) else []
+    if len(evidence) == 0:
+        lines.append("근거 없음")
+    else:
+        lines.append(f'근거 {len(evidence)}개')
+        for item in evidence:
+            if isinstance(item, dict):
+                lines.append(f'   {item.get("doc_id", "?")}  {item.get("title", "")}')
+    citation = row.get("citation_ok")
+    if citation is True:
+        lines.append("인용 검사 통과")
+    elif citation is False:
+        lines.append(f'인용 검사 실패: {", ".join(row.get("bad_citations") or [])}')
+    else:
+        lines.append("인용 없음")
+
+    # 4) 모델 호출 · 토큰
+    tokens = row.get("tokens") if isinstance(row.get("tokens"), dict) else {}
+    lines.append(f'모델 호출 {row.get("model_calls", "?")}번 · 토큰 입력 {tokens.get("input", "?")} · 출력 {tokens.get("output", "?")}')
+
+    # 5) 문서중앙화 열람 (같은 run_id)
+    run_id = str(row.get("run_id", ""))
+    for use in uses:
+        if run_id == "" or use.get("run_id") != run_id:
+            continue
+        files = use.get("files") if isinstance(use.get("files"), list) else []
+        parts:list = []
+        for item in files:
+            if isinstance(item, dict):
+                parts.append(f'{item.get("doc_id", "?")} 폴더 \'{item.get("folder", "")}\'')
+        lines.append(f'문서중앙화 {use.get("action", "?")} {len(files)}건: {" · ".join(parts)}')
+    return "\n".join(lines)
+
+
+#----------------------------------------------------------------------
+# 목록 → 한 줄씩 (시각 · 상태 · 도구 수 · 쓴 도구 · run_id)
+#----------------------------------------------------------------------
+def format_list(rows:list[dict])->str:
+    lines:list = []
+    for row in rows:
+        names:list = []
+        for call in _tool_calls(row):
+            name = str(call.get("name", "?"))
+            approval = call_approval(call)
+            if approval in REJECTED_VALUES:
+                name += "✗거절"
+            elif not call.get("ok", True):
+                name += "✗"
+            names.append(name)
+        tools_text = " · ".join(names) if len(names) > 0 else "-"
+        count_text = f'{len(names)}도구'
+        lines.append(f'{_short_time(row.get("time", ""))}  {str(row.get("status", "?")):<8} {count_text:<5} '
+                     f'{str(row.get("run_id", "?"))[:12]}  {tools_text}')
+    return "\n".join(lines)
+
+
+# 앞부분이 같은 실행이 여럿일 때 후보 글
+def format_candidates(rows:list[dict])->str:
+    lines:list = []
+    for row in rows:
+        lines.append(f'  {row.get("run_id", "?")}  {_short_time(row.get("time", ""))}  질문 {row.get("question_chars", "?")}자')
+    return "\n".join(lines)
+
+
+# --json : 줄 그대로 (FR-008)
+def as_json_lines(rows:list[dict])->str:
+    return "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)

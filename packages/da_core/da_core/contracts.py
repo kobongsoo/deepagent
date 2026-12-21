@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field      # pip install pydantic
 
-__all__ = ["ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "DocumentText", "Evidence",
+__all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "DocumentText", "Evidence",
            "IndexFailure", "IndexReport", "MpowerState",
            "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
 
@@ -182,6 +182,15 @@ class BlockInfo(BaseModel):
     tools:list[ToolSpec] = []
 
 
+# [bong][2026-12-21] 실행 기록 한 줄의 판 => 칸을 빼거나 뜻을 바꾸면 1 올림, 판이 없는 예전 줄은 0 으로 읽음 (DA-008)
+RUN_SCHEMA_VERSION = 1
+
+# [bong][2026-12-21] 도구 호출의 승인 결정 (DA-008 FR-001)
+# - none : 승인이 필요 없던 호출 / approved : 사용자가 허락 / rejected_user : 사용자가 거절
+# - rejected_no_approver : 물어볼 수 없는 실행(터미널이 아님 · 예약 실행)이라 거절 / unknown : 예전 기록이라 칸이 없음 (읽을 때만)
+APPROVAL_VALUES = ["none", "approved", "rejected_user", "rejected_no_approver", "unknown"]
+
+
 class ToolCallRecord(BaseModel):
     name:str
     agent:str = "main"                          # 'main' | 'researcher'
@@ -189,6 +198,7 @@ class ToolCallRecord(BaseModel):
     ok:bool = True
     elapsed_sec:float = 0.0
     result_chars:int = 0
+    approval:Literal["none", "approved", "rejected_user", "rejected_no_approver", "unknown"] = "none"     # [bong][2026-12-21] DA-008
 
 
 class AgentResult(BaseModel):

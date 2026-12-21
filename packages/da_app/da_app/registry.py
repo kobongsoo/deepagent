@@ -41,8 +41,10 @@ def _import_block(name:str, location:str)->ToolBlock:
 # -in : groups · index_groups = ACL 그룹, notify = 진행 알림 함수
 # -out: blocks:list[LoadedBlock] (이름이 겹치거나 포트가 없으면 ConfigError)
 #----------------------------------------------------------------------
+# [bong][2026-12-21] -option : read_only = True 면 읽기 도구가 하나도 없는 블록은 만들지 않음 (DA-011)
+# => 예약 실행(launchd)에서 저장 블록이 만들 때 ~/Documents 를 열다가 macOS 개인정보 보호에 막혀 멈췄음
 def load_blocks(tools_config:dict, ports:dict[str, Any], groups:list[str], index_groups:list[str],
-                notify:Callable[[str], None])->list[LoadedBlock]:
+                notify:Callable[[str], None], read_only:bool=False)->list[LoadedBlock]:
     blocks:list = []
     owner_by_tool:dict = {}                         # 도구 이름 → 블록 이름 (겹침 확인용)
 
@@ -52,6 +54,9 @@ def load_blocks(tools_config:dict, ports:dict[str, Any], groups:list[str], index
             raise ConfigError(f'[tools.{name}].block 이 없음')
         block = _import_block(name=name, location=settings["block"])
         info = block.info()
+        has_read_tool = any(tool_spec.side_effect == "read" for tool_spec in info.tools)
+        if read_only and not has_read_tool:
+            continue
 
         # 1) 필요한 포트가 있는지
         for port_name in info.ports:

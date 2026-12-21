@@ -10,6 +10,10 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-002 읽기 전용 bash로 폴더 · 파일 둘러보기](<wiki/DA-002-readonly-bash.md>) - 폴더 찾기 · 개수 · 크기 같은 말을 bash 도구 하나로 처리. 명령은 늘 읽기만 되는 격리 안에서 돌림.
 * [DA-003 윈도우에서 읽기 전용 명령 격리](<wiki/DA-003-windows-isolation.md>) - DA-002를 윈도우에서 쓰게 함. WSL2를 먼저 쓰고, 안 되면 윈도우 내장 격리와 PowerShell을 씀.
 * [DA-004 문서 바로 읽기와 새 문서 만들기](<wiki/DA-004-document-tools.md>) - 색인하지 않은 문서를 파일에서 바로 읽고, 초안을 새 파일(Markdown · 워드)로 저장하는 도구 두 개.
+* [DA-008 실행 이력(감사 로그) 조회](<wiki/DA-008-run-history.md>) - 질문마다 쓴 도구 · 승인 결정 · 근거를 기록에서 다시 보는 history 명령과 기록 칸.
+* [DA-009 한글(HWPX) · 엑셀(XLSX) 문서로 저장하기](<wiki/DA-009-hwpx-create.md>) - 초안을 .hwpx · .xlsx 로 내 PC(create_document)와 문서중앙화(mpower_save)에 저장. 2단계 공문 양식 칸 채우기, 나중에 양식에 맞춘 초안으로 확장.
+* [DA-010 로컬 웹 채팅 화면](<wiki/DA-010-local-web-chat.md>) - 이 컴퓨터에서만 열리는 브라우저 화면. 진행 알림 · 근거 원문 보기 · 쓰기 도구 버튼 승인.
+* [DA-011 예약 · 반복 질의 실행](<wiki/DA-011-scheduled-ask.md>) - 정해진 시각에 질문을 읽기 도구만으로 실행하고 결과를 md 파일로 남김.
 
 코드 주석에 나오는 DA-005 · DA-006 · DA-007(문서중앙화 연결 · 색인 · 커넥터 나누기)은 공개하지 않은 스펙이다. 새 스펙의 번호는 DA-008부터 쓴다.
 
@@ -21,6 +25,10 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 | 문서 색인 · 검색, 근거 인용 | [DA-001](<wiki/DA-001-agent-cli-rag.md>) |
 | 폴더 · 파일 찾기, 명령 실행의 안전 | [DA-002](<wiki/DA-002-readonly-bash.md>), 윈도우는 [DA-003](<wiki/DA-003-windows-isolation.md>) |
 | 파일 바로 읽기, 초안 · 워드 파일 저장 | [DA-004](<wiki/DA-004-document-tools.md>) |
+| 실행 기록 다시 보기, 승인 · 거절 기록, 감사 로그 | [DA-008](<wiki/DA-008-run-history.md>) |
+| 한글(HWPX) · 엑셀(XLSX) 파일 저장(내 PC · 문서중앙화), 공문 양식, 양식에 맞춘 초안 | [DA-009](<wiki/DA-009-hwpx-create.md>) |
+| 브라우저 화면, 웹에서 승인 | [DA-010](<wiki/DA-010-local-web-chat.md>) |
+| 예약 · 반복 실행, 주간 요약 자동화 | [DA-011](<wiki/DA-011-scheduled-ask.md>) |
 
 # 읽는 법 (에이전트용)
 

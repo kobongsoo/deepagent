@@ -3,13 +3,14 @@
 # - 도구 · 상한 검사 · 인용 검사가 같은 장부를 본다 (하위 에이전트 포함)
 # - ContextVar 라서 질문마다 따로이고, 안에서 새로 만든 asyncio 작업에도 이어진다
 #----------------------------------------------------------------------
+import json
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from .contracts import Evidence, ToolCallRecord
 
-__all__ = ["RunScope", "RUN_SCOPE", "current_scope"]
+__all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key"]
 
 
 @dataclass
@@ -34,11 +35,33 @@ class RunScope:
         if evidence not in self.evidence:
             self.evidence.append(evidence)
 
+    # [bong][2026-12-21] 허락한 호출 => 도구가 실제로 돌 때(guard) 찾아 '승인' 으로 적음 (DA-008)
+    # => 승인을 묻는 곳에는 도구 호출 번호가 없어 '도구 이름 + 인자' 를 열쇠로 쓰고, 같은 호출이 두 번이면 차례로 꺼냄
+    approved_calls:dict[str, int] = field(default_factory=dict)
+
+    def note_approved(self, name:str, args:dict):
+        key = approval_key(name=name, args=args)
+        self.approved_calls[key] = self.approved_calls.get(key, 0) + 1
+
+    # 이 호출이 허락받은 것이면 'approved' (한 번 꺼내면 줄어듦), 아니면 'none'
+    def take_approval(self, name:str, args:dict)->str:
+        key = approval_key(name=name, args=args)
+        count = self.approved_calls.get(key, 0)
+        if count == 0:
+            return "none"
+        self.approved_calls[key] = count - 1
+        return "approved"
+
     # 빠진 기능 적기 (같은 것은 한 번만)
     def add_degraded(self, names:list[str]):
         for name in names:
             if name not in self.degraded:
                 self.degraded.append(name)
+
+
+# [bong][2026-12-21] 도구 이름 + 인자 → 열쇠 글 (DA-008)
+def approval_key(name:str, args:dict)->str:
+    return name + json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
 
 
 RUN_SCOPE:ContextVar[RunScope | None] = ContextVar("deepagent_run_scope", default=None)
