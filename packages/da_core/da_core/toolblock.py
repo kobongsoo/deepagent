@@ -50,6 +50,14 @@ class ToolBlock:
     def build_tools(self, context:BlockContext)->list:
         raise NotImplementedError
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-22] 답 전용 단계에 넘길 근거 조각 (DA-001 T020h) => 문서 검색 블록만 만든다
+    # -in : scope = 이 질문의 장부 (hits = 도구가 찾은 조각), query = 사용자 질문
+    # -out: hits:list[SearchHit] | None (None = 이 블록은 문서 검색이 아님)
+    #------------------------------------------------------------------
+    async def answer_hits(self, scope, query:str)->list | None:
+        return None
+
     # 시스템 프롬프트에 더할 사용 규칙 ('- …' 줄들)
     def prompt_rules(self)->str:
         return ""

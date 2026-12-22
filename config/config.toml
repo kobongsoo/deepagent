@@ -26,6 +26,10 @@ dim = 1024
 batch = 32
 timeout_sec = 120
 
+[jev]                      # [bong][2026-12-21] 관련 판정 서버 (jev_server) — 주소는 config.local.toml 에 (DA-001 T020c)
+url = ""                   # 비우면 판정하지 않음 (relevance_filter 를 켜도 거르지 않고 그대로)
+timeout_sec = 10
+
 [rerank]                   # 리랭커
 url = "http://127.0.0.1:18003/v1/rerank"
 model = "bge-reranker-v2-m3-ko"
@@ -87,6 +91,13 @@ time_budget_sec = 180
 summarize_at_tokens = 24000   # 대화가 이보다 길면 앞부분 요약
 keep_messages = 8          # 요약할 때 그대로 남길 최근 메시지 수
 subagents = ["researcher"]
+revise_answer = false      # [bong][2026-12-21] 답을 쓴 뒤 이미 찾은 근거로 한 번 더 고쳐 씀 (모델 1번 더, DA-001 T020b: AC 차이 없음 · 시간 +5초라 끔)
+# [bong][2026-12-22] 문서 검색만 한 질문은 도구 설명 없는 전용 지시로 답을 새로 씀 (DA-001 T020h · T020i)
+#   v2 AC 0.782 → 0.841 (같은 초안, 채택 가능) · simple 0.837 · 시간 중앙 7.0 → 13.7초 → 켬 (정답률 보고서 "9차")
+#   아래 [tools.rag] answer_* 도 함께 켜야 함 : 답 전용 단계만 켜면 근거가 모자라 거절이 늘고 정답률이 오르지 않음
+rag_answer = true          # 검색 · 원문 열기만 썼으면 답 전용 단계로 (저장 · 색인 등을 쓴 질문은 에이전트의 답 그대로)
+cut_draft = true           # 답 전용 단계로 갈 질문은 에이전트의 첫 답을 앞에서 끊음 (rag_answer 가 켜져 있을 때만, T020j: 중앙 13.7 → 11.1초 · 정답률 그대로)
+search_first = true        # 도구 없이 답하려 하면 문서를 찾아볼 질문인지 확인하고 찾음 (rag_answer 가 켜져 있을 때만)
 
 [acl]
 groups = ["all"]           # 질문할 때의 보기 범위 (--groups 로 바꿈)
@@ -100,6 +111,22 @@ default_top_k = 5
 max_top_k = 10
 max_text_chars = 1500
 document_chars = 8000
+# [bong][2026-12-21] 검색 결과 줄이기 (DA-001 T020c, report/정답률평가_보고서_20261221.md "4차")
+#   리랭커 문턱 : v2 AC 0.789 → 0.802(2회, 차이 없음) · 시간 중앙 6.8 → 5.9초 · 답 없음 10/10 → 켬
+#   관련 판정(Jev) : 필요한 조각까지 버려 0.765 (악화) → 끔
+keep_ratio = 0.1           # 리랭커 1위 점수 × 이 값 미만 조각은 뺌 (0 = 끔)
+keep_min = 2               # 리랭커 문턱에서 점수와 관계없이 남길 앞 순위 수
+relevance_filter = false   # [jev] 서버로 조각마다 '질문과 관련 있나' 를 물어 거를지 (끔 — 위 측정)
+relevance_threshold = 0.2  # 관련 확률이 이 값 미만이면 뺌
+relevance_min_keep = 1     # 판정에서 늘 남길 앞 순위 수 (0 이면 모두 뺄 수 있음)
+# [bong][2026-12-22] 근거 채우기 (DA-001 T020d, report/정답률평가_보고서_20261221.md "5차") → 둘 다 끔
+#   둘 다 켬 : v2 AC 0.802 → 0.808 (차이 없음) · 시간 중앙 5.9 → 8.1초 · 답 없음 9/10 · 새 글 저장 18 → 16/24
+#   질문 검색만 : 0.792 (차이 없음) · 7.0초 · 새 글 저장 15/24
+question_search = false    # 질문 하나의 첫 검색 때 사용자 질문 그대로도 함께 찾을지
+expand_max_tokens = 0      # 근거 하나를 같은 절로 넓힐 토큰 상한 (0 = 끔, 시험값 1200)
+answer_question_search = true     # 답 전용 단계에서만 : 질문 그대로도 찾아 근거에 더함 (T020h)
+answer_expand_max_tokens = 1200   # 답 전용 단계에서만 : 근거 하나를 같은 절로 넓힐 토큰 상한 (0 = 끔)
+expand_total_tokens = 3000 # 검색 한 번에 넘길 근거를 합친 토큰 상한 (넓힐 때만 씀)
 
 [tools.index]
 block = "da_tool_index:IndexToolBlock"
@@ -142,6 +169,11 @@ block = "da_tool_mpower.save_block:MpowerSaveBlock"
 file = "~/.deepagent/schedules.json"   # 예약 목록 (질문 글은 여기에만, OS 스케줄러에는 예약 ID 만)
 output_dir = ""                        # 결과 폴더. 비면 ~/deepagent/예약결과 (맥은 문서 · 데스크탑 · 다운로드 폴더 안 됨 — 백그라운드 실행이 멈춤)
 skip_if_late_min = 15                  # OS 가 예정 시각보다 이만큼(분) 늦게 부르면 건너뜀 (잠자기에서 깨어남 등)
+
+# [bong][2026-12-21] 이름 붙인 대화 (DA-001 T016) — chat · ask --session 이름
+# - 질문 · 답 · 읽은 문서 글이 그대로 저장됨 (본인만 읽는 파일). 지우기: deepagent sessions rm 이름
+[session]
+db_path = "logs/sessions.sqlite"
 
 # [bong][2026-12-21] 브라우저 화면 (DA-010) — deepagent web
 # - 1단계는 이 컴퓨터에서만 (로그인 · 암호화 없음), 실행마다 새 토큰을 주소에 붙임

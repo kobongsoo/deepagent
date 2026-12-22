@@ -199,7 +199,7 @@ async def test_tool_notice_follows_question_but_is_not_saved(setup):
     agent = setup.agent(call("search_docs", query="x"), AIMessage(content="답"))
     result = await agent.ask("숙박비는?")
     assert setup.model.seen[0]["messages"][-1].content.startswith("숙박비는?\n\n(시스템 안내")
-    assert "시스템 안내" not in str(setup.model.seen[1]["messages"])         # 도구 결과를 본 뒤에는 붙이지 않음
+    assert "지금 바로 도구를 호출하라" not in str(setup.model.seen[1]["messages"])   # 도구 결과를 본 뒤에는 질문 뒤 안내를 붙이지 않음
     state = await agent.graph.aget_state({"configurable": {"thread_id": result.session_id}})
     assert state.values["messages"][0].content == "숙박비는?"                # 대화 기록 · 승인 판정에는 원래 질문만
 
@@ -295,3 +295,60 @@ async def test_approver_truthy_non_bool_is_rejected(setup):
     result = await agent.ask("메모해")
     assert [(item.approval, item.ok) for item in result.tool_calls] == [("rejected_user", False)]
     assert WriteToolBlock.written == []
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] 검색 결과 뒤 안내 — 답 짧게 · 그만 찾기 (DA-001 T020a)
+#----------------------------------------------------------------------
+def test_answer_notice_after_search():
+    from langchain_core.messages import HumanMessage, ToolMessage
+    from da_agent.guard import (BRIEF_NOTICE, STOP_SEARCH_NOTICE, WRITE_NOW_NOTICE, _with_answer_notice,
+                                _with_write_notice)
+
+    def last(question, searches, tool="search_docs"):
+        messages = [HumanMessage(question)] + [ToolMessage(f"결과{no}", name=tool, tool_call_id=str(no)) for no in range(searches)]
+        messages = _with_write_notice(messages=messages, tool_names=["create_document"])
+        return _with_answer_notice(messages)[-1].content
+
+    assert last("숙박비 한도는?", 1) == f"결과0\n\n{BRIEF_NOTICE}"               # 첫 검색 뒤 => 짧게
+    assert last("숙박비 한도는?", 2).endswith(BRIEF_NOTICE)
+    assert last("숙박비 한도는?", 3).endswith(STOP_SEARCH_NOTICE)               # 3번째 검색부터 => 그만 찾기
+    assert last("숙박비 한도는?", 5).endswith(STOP_SEARCH_NOTICE)
+    # 저장 요청: 3번 전에는 짧게, 3번부터는 저장 안내만 (그만 찾기 · 짧게를 겹쳐 붙이지 않음)
+    assert last("안내문을 써서 파일로 저장해줘", 2).endswith(BRIEF_NOTICE)
+    saved = last("안내문을 써서 파일로 저장해줘", 3)
+    assert saved.endswith(WRITE_NOW_NOTICE) and STOP_SEARCH_NOTICE not in saved and BRIEF_NOTICE not in saved
+    # 검색이 아닌 도구 결과 · 사용자 질문이 마지막이면 붙이지 않음
+    assert last("폴더 보여줘", 1, tool="bash") == "결과0"
+    question_only = _with_answer_notice([HumanMessage("안녕")])
+    assert question_only[-1].content == "안녕"
+    # 앞 질문의 검색은 세지 않음 (마지막 사용자 말 뒤만)
+    messages = [HumanMessage("앞 질문")] + [ToolMessage("x", name="search_docs", tool_call_id=str(no)) for no in range(4)]
+    messages += [HumanMessage("다음 질문"), ToolMessage("y", name="search_docs", tool_call_id="9")]
+    assert _with_answer_notice(messages)[-1].content.endswith(BRIEF_NOTICE)
+
+
+async def test_answer_notice_reaches_model_but_not_history(setup):
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content="1박 7만원입니다"))
+    result = await agent.ask("숙박비 한도는?", session_id="brief")
+    assert "조건 · 예외는 빠뜨리지 마라" in str(setup.model.seen[-1]["messages"][-1].content)       # 모델에는 감
+    state = agent.graph.get_state({"configurable": {"thread_id": "brief"}})
+    assert "빠뜨리지 마라" not in str(state.values["messages"])                               # 대화 기록에는 안 남음
+    assert result.answer == "1박 7만원입니다"
+
+
+# [bong][2026-12-22] 검색 도구가 '사용자 질문 그대로' 를 받는지 — 질문마다 새로 (DA-001 T020d)
+async def test_question_reaches_tools(setup, monkeypatch):
+    monkeypatch.setitem(TOOLS_CONFIG["rag"], "question_search", True)
+    seen:list = []
+    search = setup.retriever.search
+
+    async def logged(query, top_k, groups):
+        seen.append(query)
+        return await search(query=query, top_k=top_k, groups=groups)
+    setup.retriever.search = logged
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content="답1"),
+                        call("search_docs", query="휴가"), AIMessage(content="답2"))
+    for loaded_question in ["숙박비 한도는?", "그럼 휴가는?"]:
+        await agent.ask(loaded_question, session_id="same")
+    assert seen == ["숙박비", "숙박비 한도는?", "휴가", "그럼 휴가는?"]

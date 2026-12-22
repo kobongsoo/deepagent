@@ -283,6 +283,8 @@ def chat(server, good_config, monkeypatch, capsys, tmp_path):
     config, state = good_config
     config["tools"]["enabled"] = ["mpower"]
     config["trace"]["dir"] = str(tmp_path / "logs")
+    # [bong][2026-12-22] 정해 둔 응답을 차례로 쓰는 시험이라, 답 전용 단계의 모델 호출이 끼어들지 않게 끔 (DA-001 T020h)
+    config["agent"]["rag_answer"] = False
     monkeypatch.setenv("MPOWER_CONNECTOR_HOME", server.home_folder)
     monkeypatch.setattr(cli, "load_config", lambda path: config)
     stores:dict = {}                                                    # DB 이름 → 메모리 저장소

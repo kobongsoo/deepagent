@@ -60,6 +60,7 @@ class SearchHit(BaseModel):
     text:str = ""
     body_hash:str = ""
     score:float = 0.0                   # 리랭커 점수 (리랭커가 빠지면 합친 순위 점수)
+    tokens:int = 0                      # [bong][2026-12-22] 조각의 토큰 수 (0=모름) => 같은 절로 넓힐 때 상한 계산 (DA-001 T020d)
     folder_key:str = ""                 # [bong][2026-12-19] 문서중앙화 문서만 : 권한을 다시 물을 때 쓰는 폴더 · 파일 (DA-006)
     file_id:str = ""
 
@@ -215,5 +216,8 @@ class AgentResult(BaseModel):
     model_calls:int = 0
     tokens:dict[str, int] = Field(default_factory=lambda: {"input": 0, "output": 0})
     elapsed_sec:float = 0.0
+    revised:bool = False                        # [bong][2026-12-21] 근거로 답을 고쳐 썼는지 (DA-001 T020b)
+    draft_answer:str = ""                       # [bong][2026-12-21] 고치기 전 초안 (고쳐 쓰지 않았으면 '')
+    route:Literal["agent", "rag", "rag_after_check"] = "agent"  # [bong][2026-12-22] 답을 쓴 곳 : 에이전트 | 답 전용 단계 | 도구 없이 답하려던 것을 찾아본 뒤 답 전용 단계 (DA-001 T020h)
     session_id:str = ""
     run_id:str = ""

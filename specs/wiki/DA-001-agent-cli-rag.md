@@ -39,11 +39,15 @@ tags:
 | `index_documents` | 도구 | `packages/da_tool_index` |
 | `ToolBlock` · 포트 | 블록 규격 | `packages/da_core` |
 | `ask` · `chat` · `index` · `status` · `tools` · `doctor` | 명령 | `packages/da_app` |
+| `--session 이름` · `sessions [rm 이름]` · `SessionStore` | 이름 붙인 대화 (SQLite `[session].db_path`) | `packages/da_app/da_app/session_store.py` |
+| `measure_v2.py` · `measure_first_action.py` | 평가 (v2 100문항 · 도구 선택) | `tests/eval` |
 
 # 핵심 결정
 
 * 기능마다 독립 블록으로 만들고, 새 기능은 블록과 설정 한 절로 더한다.
 * AgenticRAG는 모델 이름과 주소 값만 참고한다.
+* 이름 붙인 대화만 파일에 저장한다(본인만 읽음). 문서중앙화 글을 읽은 대화는 다시 열면 새로 시작한다.
+* 정답률은 AgenticRAG `simple` 과 같은 문서 · 평가셋 · 판정 방식으로 비교한다(채점은 AgenticRAG 평가 도구에 결과 파일만 넘김).
 
 # 문서
 

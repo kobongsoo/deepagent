@@ -10,7 +10,7 @@
 #--------------------------------------------------------------------------------
 from typing import Callable
 
-from da_adapters import (MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, VllmEmbedder, VllmReranker,
+from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, VllmEmbedder, VllmReranker,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
@@ -134,9 +134,14 @@ class App:
         # 2) 블록
         self.indexer = Indexer(parser=self.parser, embedder=self.embedder, store=self.store,
                                extensions=config["index"]["extensions"])
+        # [bong][2026-12-21] 관련 판정 서버 (DA-001 T020c) => 주소가 비었으면 만들지 않음
+        jev = config.get("jev", {})
+        self.judge = None
+        if jev.get("url", ""):
+            self.judge = JevJudge(url=jev["url"], timeout_sec=jev.get("timeout_sec", 10))
         self.retriever = Retriever(store=self.store, embedder=self.embedder, reranker=self.reranker,
                                    branch_limit=retrieve.get("branch_limit", 30), rrf_k=retrieve.get("rrf_k", 60),
-                                   candidates=retrieve.get("candidates", 30))
+                                   candidates=retrieve.get("candidates", 30), judge=self.judge)
 
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
@@ -161,7 +166,8 @@ class App:
     # -option : read_only = True 면 읽기 도구만 모델에 줌 (예약 실행, DA-011)
     # -option : without = 빼고 불러올 블록 이름 ['mpower', 'mpower_save']
     #------------------------------------------------------------------
-    def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None):
+    # [bong][2026-12-21] -option : checkpointer = 대화 기록 저장소 (이름 붙인 대화, DA-001 T016. 기본은 메모리)
+    def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None, checkpointer=None):
         from da_agent import DocAgent, make_chat_model      # 불러오는 데 시간이 걸려 질문할 때만 import
 
         llm = self.config["llm"]
@@ -170,7 +176,8 @@ class App:
             settings["read_only"] = True                        # [bong][2026-12-21] DA-011
         blocks = self.load_blocks(without=without, read_only=read_only)
         return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
-                        notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2))
+                        notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
+                        checkpointer=checkpointer)
 
     # [bong][2026-12-19] 커넥터로 연결 (2단계) => 브라우저에서 허용받는다. 여기에는 비밀번호가 오지 않는다
     async def approve_mpower(self)->str:

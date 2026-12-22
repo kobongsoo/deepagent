@@ -178,6 +178,10 @@ class ScriptedModel(ChatOpenAI):
         message = self.script.pop(0) if self.script else AIMessage(content="끝")
         if callable(message):
             message = message(messages)
+        # [bong][2026-12-22] 끊으라고 하면 진짜 모델처럼 앞부분만 줌 (DA-001 T020j)
+        cut_chars = kwargs.get("cut_text_chars", 0)
+        if cut_chars > 0 and len(message.tool_calls) == 0 and len(message.content) > cut_chars:
+            message = AIMessage(content=message.content[:cut_chars], response_metadata={"finish_reason": "draft_cut"})
         return ChatResult(generations=[ChatGeneration(message=message)])
 
 

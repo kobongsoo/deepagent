@@ -7,8 +7,9 @@ import json
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Callable
 
-from .contracts import Evidence, ToolCallRecord
+from .contracts import Evidence, SearchHit, ToolCallRecord
 
 __all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key"]
 
@@ -29,6 +30,28 @@ class RunScope:
 
     # [bong][2026-12-19] 질문 하나에서 읽은 문서중앙화 파일 번호 => 읽을 파일 수 상한용 (DA-005 FR-021)
     mpower_files:set[str] = field(default_factory=set)
+
+    # [bong][2026-12-22] 사용자 질문 그대로도 검색하기 (DA-001 T020d)
+    # => 모델이 지은 검색어만 쓰면 질문의 낱말이 빠져 필요한 조항을 놓치는 일이 있음
+    question:str = ""                                               # 지금 질문 글
+    question_searched:bool = False                                  # 이 질문에서 이미 질문 그대로 찾았는지 (첫 검색에서 한 번만)
+
+    # [bong][2026-12-22] 이번 질문에서 찾은 조각 글 => 답 전용 단계가 근거로 씀 (DA-001 T020h)
+    hits:list[SearchHit] = field(default_factory=list)
+
+    # [bong][2026-12-22] 쓰다가 끊은 답을 마저 쓰는 함수 (DA-001 T020j) => None 이면 끊은 답이 없음
+    finish_draft:Callable | None = None
+
+    # 찾은 조각 적기 (같은 조각 · 같은 본문은 한 번만)
+    def add_hits(self, hits:list[SearchHit]):
+        for hit in hits:
+            is_known = False
+            for known in self.hits:
+                is_same_body = hit.body_hash != "" and hit.body_hash == known.body_hash
+                if hit.chunk_id == known.chunk_id or is_same_body:
+                    is_known = True
+            if not is_known:
+                self.hits.append(hit)
 
     # 도구가 돌려준 문서를 장부에 적기
     def add_evidence(self, evidence:Evidence):

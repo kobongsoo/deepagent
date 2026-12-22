@@ -32,8 +32,14 @@ from openai import APIConnectionError      # langchain-openai 가 함께 설치�
 
 from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
+from .chat_model import CuttableChatOpenAI, is_draft_cut
 from .citation import check_citations
 from .guard import RunGuard
+# [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
+# [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
+from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, is_rag_only, needs_search,
+                         previous_question, write_rag_answer)
+from .revise import NOT_FOUND_WORDS, collect_evidence_text, revise_answer, should_revise
 
 __all__ = ["DocAgent", "make_chat_model"]
 
@@ -42,6 +48,7 @@ __all__ = ["DocAgent", "make_chat_model"]
 #----------------------------------------------------------------------
 # 모델에 보이지 않게 할 deepagents 내장 도구
 HIDDEN_TOOLS = frozenset({"ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"})
+UNFINISHED_ANSWER = "(답을 끝까지 쓰지 못했습니다.)"      # [bong][2026-12-22] 끊은 답을 마저 못 썼을 때 대화 기록에 남길 글 (T020j)
 RECURSION_LIMIT = 200               # LangGraph 단계 상한 — RunGuard 상한이 먼저 걸리고, 이것은 마지막 안전망
 RESERVED_MODEL_CALLS = 2            # 하위 에이전트가 주 에이전트 몫으로 남겨 둘 모델 호출 수
 
@@ -76,9 +83,10 @@ def make_chat_model(llm:dict)->ChatOpenAI:
         api_key = "x"                                           # 사내 서버는 키를 안 보지만 라이브러리가 빈 값을 거부함
     extra_body = {"chat_template_kwargs": {"enable_thinking": bool(llm.get("thinking", False))},
                   "max_tokens": int(llm.get("max_tokens", 2000))}   # mlx 서버가 아는 옛 이름으로 보냄
-    return ChatOpenAI(base_url=llm["base_url"], model=llm["model"], api_key=api_key,
-                      temperature=llm.get("temperature", 0), timeout=llm.get("timeout_sec", 300), max_retries=2,
-                      use_responses_api=False, extra_body=extra_body)
+    # [bong][2026-12-22] 글을 쓰기 시작하면 끊을 수 있는 모델 (DA-001 T020j) => 끊으라고 하지 않으면 ChatOpenAI 와 같음
+    return CuttableChatOpenAI(base_url=llm["base_url"], model=llm["model"], api_key=api_key,
+                              temperature=llm.get("temperature", 0), timeout=llm.get("timeout_sec", 300), max_retries=2,
+                              use_responses_api=False, extra_body=extra_body)
 
 
 # 도구 이름 + 인자를 사전 키로 쓸 글로
@@ -111,9 +119,10 @@ class DocAgent:
     # -option : approver = 승인 묻는 함수 (도구 이름, 인자, 이유) → bool (default=None → 모두 거절)
     #           [bong][2026-12-21] bool 을 기다리는 코루틴을 돌려줘도 됨 (웹 화면 버튼, DA-010)
     # -option : concurrency = 모델 동시 호출 수 (default=2)
+    # -option : checkpointer = 대화 기록 저장소 (default=None → 메모리에만). [bong][2026-12-21] 이름 붙인 대화는 SQLite (DA-001 T016)
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
-                 approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2):
+                 approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None):
         assert model is not None, f'model is empty'
         self.model_url = str(getattr(model, "openai_api_base", ""))      # 오류 안내에 보일 서버 주소
         self.settings = settings
@@ -121,8 +130,10 @@ class DocAgent:
         self.approver = approver
         self.approval_by_call:dict[str, str] = {}       # 도구 호출 id → 승인이 필요한 이유 ('' 이면 바로 실행)
         self.reason_by_action:dict[str, str] = {}       # 도구 이름 + 인자 → 이유 (승인 화면에 보일 글 찾기용)
-        self.memory = InMemorySaver()                   # 대화 기록 (메모리에만)
+        self.memory = checkpointer if checkpointer is not None else InMemorySaver()     # 대화 기록 (기본은 메모리에만)
+        self.model = model                              # [bong][2026-12-21] 답 고쳐 쓰기에도 같은 모델을 씀 (DA-001 T020b)
         self.evidence_by_session:dict[str, list] = {}   # 대화마다 지금까지 본 근거 => 앞 질문의 문서를 인용해도 됨
+        self.blocks = [loaded.block for loaded in blocks]      # [bong][2026-12-22] 답 전용 단계의 근거를 받을 블록 (T020h)
         self.graph = self._build(model=model, blocks=blocks, concurrency=concurrency)
 
     #------------------------------------------------------------------
@@ -168,8 +179,11 @@ class DocAgent:
         max_tool_calls = int(self.settings.get("max_tool_calls", 10))
 
         def make_middleware(agent_name:str, reserve:int)->list:
+            # [bong][2026-12-22] 버려질 첫 답 끊기 => 답 전용 단계가 켜져 있고, 사용자에게 답하는 주 에이전트일 때만 (T020j)
+            cut_draft = agent_name == "main" and self.settings.get("rag_answer", False) and self.settings.get("cut_draft", False)
             guard = RunGuard(agent_name=agent_name, max_model_calls=max_model_calls, max_tool_calls=max_tool_calls,
-                             specs=specs, notify=self.notify, model_slots=model_slots, reserve=reserve)
+                             specs=specs, notify=self.notify, model_slots=model_slots, reserve=reserve,
+                             cut_draft=cut_draft)
             summarizer = SummarizationMiddleware(
                 model=model, backend=backend,
                 trigger=("tokens", int(self.settings.get("summarize_at_tokens", 24000))),
@@ -224,7 +238,7 @@ class DocAgent:
         if session_id == "":
             session_id = uuid.uuid4().hex
         result = AgentResult(session_id=session_id, run_id=uuid.uuid4().hex)
-        scope = RunScope()
+        scope = RunScope(question=question)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
         scope_token = RUN_SCOPE.set(scope)
         start_time = time.monotonic()
         try:
@@ -233,6 +247,18 @@ class DocAgent:
             if result.answer == "":
                 result.status = "error"
                 result.error = "모델이 빈 답을 보냄"
+            # [bong][2026-12-22] 문서 검색만 했으면 답 전용 단계로 (DA-001 T020h · T020i)
+            elif scope.limit_reason == "" and await self._write_from_docs(
+                    state=state, question=question, session_id=session_id, result=result, scope=scope,
+                    start_time=start_time):
+                scope.finish_draft = None                   # 새 답으로 바뀜 => 끊은 답은 버리고, 답 고쳐 쓰기도 하지 않음
+            elif scope.finish_draft is not None:            # [bong][2026-12-22] 새 답을 못 썼으면 끊은 답을 마저 씀 (T020j)
+                await self._finish_draft(messages=state["messages"], session_id=session_id, result=result, scope=scope,
+                                         start_time=start_time)
+            # [bong][2026-12-21] 켜 두었으면 이미 찾은 근거로 답을 한 번 더 고쳐 씀 (DA-001 T020b, 기본 끔)
+            elif self.settings.get("revise_answer", False) and scope.limit_reason == "":
+                await self._revise(state=state, question=question, session_id=session_id, result=result,
+                                   scope=scope, start_time=start_time)
         except TimeoutError:
             scope.limit_reason = f'시간 상한 {self.settings.get("time_budget_sec", 180)}초'
             result.answer = "시간 상한에 걸려 답을 끝내지 못했습니다. 질문을 나눠서 다시 물어봐 주세요."
@@ -317,9 +343,181 @@ class DocAgent:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+    # 이 질문에 남은 시간(초)
+    def _left_sec(self, scope:RunScope, start_time:float)->float:
+        budget_sec = float(self.settings.get("time_budget_sec", 180))
+        return budget_sec - (time.monotonic() - start_time - scope.excluded_sec)
+
+    # 새 답을 결과와 대화 기록의 초안 자리에 넣기 => 다음 질문도 새 답을 봄
+    async def _replace_answer(self, answer:str, messages:list, session_id:str, result:AgentResult):
+        result.draft_answer = "" if is_draft_cut(messages[-1]) else result.answer     # 끊긴 글은 초안으로 남기지 않음
+        result.answer = answer
+        last_message = messages[-1]
+        if isinstance(last_message, AIMessage) and last_message.id:
+            config = {"configurable": {"thread_id": session_id}}
+            await self.graph.aupdate_state(config, {"messages": [AIMessage(content=answer, id=last_message.id)]})
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-22] 끊은 답을 마저 써서 결과와 대화 기록에 넣기 (DA-001 T020j)
+    # => 시간이 모자라거나 서버 오류면 예외를 그대로 올림 : 끊긴 글이 답으로 나가지 않고 상한 · 오류로 알려지게
+    #------------------------------------------------------------------
+    async def _finish_draft(self, messages:list, session_id:str, result:AgentResult, scope:RunScope, start_time:float):
+        # 1) 실패해도 끊긴 글이 답이나 대화 기록에 남지 않게 먼저 지움
+        await self._replace_answer(answer=UNFINISHED_ANSWER, messages=messages, session_id=session_id, result=result)
+        result.answer = ""
+        # 2) 마저 쓰기
+        left_sec = max(self._left_sec(scope=scope, start_time=start_time), 0)
+        message = await asyncio.wait_for(scope.finish_draft(), timeout=left_sec)
+        answer = _message_text(message).strip()
+        if answer == "" or len(message.tool_calls) > 0:     # 끝까지 답을 못 씀
+            answer = NOT_FOUND_ANSWER
+        await self._replace_answer(answer=answer, messages=messages, session_id=session_id, result=result)
+        result.draft_answer = ""                            # 끊긴 글은 초안으로 남기지 않음
+        scope.finish_draft = None
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-22] 문서 검색만 한 질문의 답을 전용 지시로 새로 씀 (DA-001 T020h · T020i)
+    # => [agent] rag_answer 가 켜져 있을 때만. 오류 · 시간 부족이면 에이전트의 답 그대로
+    # -in : state = 그래프 결과, result = 채울 결과 (answer 가 에이전트의 답)
+    # -out: is_replaced:bool = 새 답으로 바꿨는지
+    #------------------------------------------------------------------
+    async def _write_from_docs(self, state:dict, question:str, session_id:str, result:AgentResult, scope:RunScope,
+                               start_time:float)->bool:
+        left_sec = self._left_sec(scope=scope, start_time=start_time)
+        if not self.settings.get("rag_answer", False) or left_sec < 5:
+            return False
+        try:
+            return await asyncio.wait_for(
+                self._route_and_write(messages=state["messages"], question=question, session_id=session_id,
+                                      result=result, scope=scope, start_time=start_time), timeout=left_sec)
+        except Exception as e:                  # 시간 초과 · 서버 오류 => 에이전트의 답을 그대로 씀
+            self.notify(f'[info] 문서로 답 다시 쓰기를 건너뜀: {type(e).__name__}')
+            return False
+
+    async def _route_and_write(self, messages:list, question:str, session_id:str, result:AgentResult,
+                               scope:RunScope, start_time:float)->bool:
+        def count(usage:dict):                  # 모델 호출 한 번을 장부에 더함
+            scope.model_calls += 1
+            scope.tokens_in += usage["input"]
+            scope.tokens_out += usage["output"]
+
+        # 1) 어느 길인지 — 실제로 쓴 도구를 보고 정함
+        tool_names = [record.name for record in scope.tool_calls]
+        route = "rag"
+        search_query = question
+        if len(tool_names) == 0:
+            if not self.settings.get("search_first", False):
+                return False
+            should_search, usage = await needs_search(model=self.model, question=question, messages=messages)
+            count(usage)
+            if not should_search:
+                return False
+            route = "rag_after_check"
+            search_query = f'{previous_question(messages)} {question}'.strip()
+            self.notify("문서에 있는 내용인지 찾아보는 중…")
+        elif not is_rag_only(question=question, tool_names=tool_names, hits=scope.hits):
+            return False
+
+        # 2) 근거 받기 (문서 검색 블록이 줌)
+        hits:list = []
+        for block in self.blocks:
+            block_hits = await block.answer_hits(scope=scope, query=search_query)
+            if block_hits is not None:
+                hits = block_hits
+        if len(hits) == 0:
+            return False
+
+        # 3) 답 쓰기
+        self.notify("찾은 문서로 답을 쓰는 중…")
+        answer, usage = await write_rag_answer(model=self.model, question=question, hits=hits, messages=messages)
+        count(usage)
+
+        # 4) 새 답을 쓸지 — 근거로 답을 못 썼는데 에이전트가 인용을 달아 답했으면 그 답을 둠
+        known = list(self.evidence_by_session.get(session_id, [])) + list(scope.evidence)
+        if is_not_found(answer) and scope.finish_draft is not None:     # 견줄 답이 끊겨 있으면 마저 씀 (T020j)
+            await self._finish_draft(messages=messages, session_id=session_id, result=result, scope=scope,
+                                     start_time=start_time)
+        _, _, draft_ok = check_citations(answer=result.answer, known=known)
+        _, _, answer_ok = check_citations(answer=answer, known=known)
+        if is_not_found(answer):
+            if draft_ok is True:
+                return False
+            if route == "rag_after_check":      # 찾아봤지만 없음 => 원래 답을 두되, 문서에 근거한 답이 아님을 알림
+                if is_not_found(result.answer):
+                    return False
+                noted_answer = f'{result.answer}\n\n{UNGROUNDED_NOTE}'
+                await self._replace_answer(answer=noted_answer, messages=messages, session_id=session_id, result=result)
+                return True
+            # 글을 지어 달라는 말(건배사 · 인사말)에 검색부터 한 경우 => 문서에 없다고 쓸 만한 답을 덮지 않음
+            is_document_question, usage = await needs_search(model=self.model, question=question, messages=messages)
+            count(usage)
+            if not is_document_question:
+                return False
+            answer = NOT_FOUND_ANSWER
+        elif answer_ok is not True:             # 비었거나 인용이 없는 답
+            return False
+
+        await self._replace_answer(answer=answer, messages=messages, session_id=session_id, result=result)
+        result.route = route
+        return True
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
+    # => 이번 질문의 검색 · 읽기 결과 글만 근거로 모델을 한 번 더 불러 초안을 고침 (새로 검색하지 않음)
+    # => 고친 답이 비었거나, 초안에 없던 깨진 인용이 생기거나, 인용이 사라지면 초안을 그대로 둔다
+    # => 고친 답은 대화 기록의 초안 자리에 넣어 다음 질문도 고친 답을 보게 함
+    # -in : state = 그래프 결과, result = 채울 결과 (answer 가 초안), scope = 이 질문의 장부
+    #------------------------------------------------------------------
+    async def _revise(self, state:dict, question:str, session_id:str, result:AgentResult, scope:RunScope,
+                      start_time:float):
+        # 1) 고쳐 쓸 질문인지
+        messages = state["messages"]
+        evidence_text = collect_evidence_text(messages=messages)
+        tool_names = [record.name for record in scope.tool_calls]
+        if not should_revise(draft=result.answer, evidence_text=evidence_text, tool_names=tool_names):
+            return
+
+        # 2) 남은 시간 안에서 모델 호출 (모자라면 초안 그대로)
+        left_sec = self._left_sec(scope=scope, start_time=start_time)
+        if left_sec < 5:
+            return
+        self.notify("답을 근거와 맞춰 보는 중…")
+        try:
+            revised, usage = await asyncio.wait_for(
+                revise_answer(model=self.model, question=question, draft=result.answer,
+                              evidence_text=evidence_text, messages=messages),
+                timeout=left_sec)
+        except Exception as e:                  # 시간 초과 · 서버 오류 => 초안을 그대로 씀
+            self.notify(f'[info] 답 고쳐 쓰기를 건너뜀: {type(e).__name__}')
+            return
+        scope.model_calls += 1
+        scope.tokens_in += usage["input"]
+        scope.tokens_out += usage["output"]
+
+        # 3) 고친 답 검사 — 초안보다 인용이 나빠지면 버림
+        known = list(self.evidence_by_session.get(session_id, [])) + list(scope.evidence)
+        _, draft_bad, draft_ok = check_citations(answer=result.answer, known=known)
+        _, revised_bad, revised_ok = check_citations(answer=revised, known=known)
+        is_empty = revised == ""
+        has_new_bad = len(set(revised_bad) - set(draft_bad)) > 0
+        # [bong][2026-12-21] 근거가 없다며 '찾지 못함' 으로 고친 답은 인용이 없어도 받음 (지어낸 초안을 걷어낸 것)
+        says_not_found = any(word in revised for word in NOT_FOUND_WORDS)
+        lost_citation = draft_ok is True and revised_ok is None and not says_not_found
+        if is_empty or has_new_bad or lost_citation:
+            return
+
+        # 4) 바꿔 넣기 (결과 · 대화 기록)
+        await self._replace_answer(answer=revised, messages=messages, session_id=session_id, result=result)
+        result.revised = True
+
     # [bong][2026-12-19] 대화 하나를 잊기 => 문서중앙화 연결을 끊으면 대화에 남은 문서 글도 버리려고 (DA-006 2.5)
     def forget(self, session_id:str):
         self.memory.delete_thread(session_id)
+        self.evidence_by_session.pop(session_id, None)
+
+    # [bong][2026-12-21] 대화 하나를 잊기 (비동기) => SQLite 저장소는 이벤트 루프 안에서 adelete_thread 로 지워야 함 (DA-001 T016)
+    async def aforget(self, session_id:str):
+        await self.memory.adelete_thread(session_id)
         self.evidence_by_session.pop(session_id, None)
 
     # 마지막 AI 메시지의 글

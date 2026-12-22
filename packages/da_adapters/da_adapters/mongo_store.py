@@ -375,4 +375,4 @@ def _row_to_hit(row:dict)->SearchHit:
                      path=row.get("path") or [], section_id=row.get("section_id"), page_from=row.get("page_from"),
                      page_to=row.get("page_to"), text=row.get("text", ""), body_hash=row.get("body_hash", ""),
                      score=float(row.get("score") or 0.0), folder_key=row.get("folder_key", ""),
-                     file_id=row.get("file_id", ""))
+                     file_id=row.get("file_id", ""), tokens=int(row.get("tokens") or 0))

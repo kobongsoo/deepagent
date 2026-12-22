@@ -14,8 +14,13 @@ from langgraph.errors import GraphBubbleUp
 
 from da_core import ToolCallRecord, ToolSpec, current_scope
 
+# [bong][2026-12-22] 버려질 첫 답 끊기 (DA-001 T020j)
+from .chat_model import is_draft_cut
+from .rag_answer import is_rag_only
+
 __all__ = ["RunGuard"]
 
+DRAFT_CUT_CHARS = 60                 # 도구 호출 없이 글이 이보다 길면 답을 쓰는 중으로 봄 (도구를 부르기 전 한마디보다 길게)
 SUBAGENT_TOOL = "task"              # deepagents 가 하위 에이전트를 부르는 도구 이름
 LAST_CALL_NOTICE = "(시스템 안내) 더는 도구를 쓸 수 없다. 지금까지 얻은 내용만으로 답하고, 모자라면 찾지 못했다고 밝혀라."
 
@@ -100,6 +105,66 @@ def _with_write_notice(messages:list, tool_names:list[str])->list:
     return list(messages[:-1]) + [last_result]
 
 
+#==============================================================
+# [bong][2026-12-21] 검색 결과 뒤 안내 — 답 쓰는 법 · 검색 되풀이 멈추기 (DA-001 T020a)
+# => v2 평가(12-21)에서 AC 0.784 < AgenticRAG simple 0.837. 원인 1) 답이 1.7배 길어 정답에 없는 덧붙임 113 대 73,
+#    2) 답 없는 10문항 중 4개가 검색을 8~10번 되풀이하다 180초 상한 (report/정답률평가_보고서_20261221.md)
+# => 위 안내들처럼 필요한 순간(검색 결과를 받은 직후)에만, 모델에 보낼 때만 붙임 (대화 기록에는 남지 않음)
+#==============================================================
+# [bong][2026-12-21] 문구 두 판을 v2 100문항으로 비교함 (report/정답률평가_보고서_20261221.md "3차")
+#   1판(12-22 까지) '사용자가 물은 것만 짧게 답하라. 묻지 않은 다른 항목 · 절차 · 주의사항 · 배경은 덧붙이지 마라. 근거 번호는 그대로 붙여라.' : 덧붙임 113→69, 빠진 사실 46→79, AC 0.784→0.785(그대로), 시간 중앙 10.1→6.9초
+#   2판 '딸린 조건 · 예외 · 한도는 빠짐없이' : 덧붙임 163 으로 늘어 AC 0.758 — 버림
+# [bong][2026-12-22] 3판 (AgenticRAG q2 문구, 리랭커 문턱을 켠 상태에서 잼 — 보고서 "6차") — 채택 안 함
+#   '물은 것에만 5문장 이내로 … 숫자 · 조건 · 기간 · 적용 대상을 정확히 옮기고, 답에 꼭 붙는 조건 · 예외는 빠뜨리지 마라.
+#    묻지 않은 다른 제도 · 절차 · 배경 설명이나 "참고로" 같은 덧붙임은 쓰지 마라'
+#   => 빠진 사실 70→42, 덧붙임 54→92, AC 0.802→0.811(차이 없음), 근거 번호 없는 답 4→15
+# [bong][2026-12-22] 4판(지금, 사용자 결정으로 채택 — 보고서 "7차") = 3판 + '문서에서 가져온 문장은 하나도 빠짐없이 끝에 근거 번호를 붙여라. 번호는 검색 결과 머리의 [d_…] 값을 그대로 옮긴다.'
+#   => 같은 조건의 1판과 견주면 빠진 사실 73→52, 덧붙임 70→89, AC 0.793→0.803(차이 없음), 근거 번호 없는 답 3→4
+#   => 점수는 같지만 규정 질문에서는 조건 · 예외를 덜 빠뜨리는 쪽을 고름
+ANSWER_RULE = ("사용자가 물은 것에만 5문장 이내로 답하라. 근거에 있는 숫자 · 조건 · 기간 · 적용 대상을 정확히 옮기고, "
+               "답에 꼭 붙는 조건 · 예외는 빠뜨리지 마라. 묻지 않은 다른 제도 · 절차 · 배경 설명이나 '참고로' 같은 덧붙임은 쓰지 마라. "
+               "문서에서 가져온 문장은 하나도 빠짐없이 끝에 근거 번호를 붙여라. 번호는 검색 결과 머리의 [d_…] 값을 그대로 옮긴다.")
+BRIEF_NOTICE = f"(시스템 안내: 답할 때는 {ANSWER_RULE})"
+MAX_SEARCHES_BEFORE_ANSWER = 3                      # 저장 요청이 아닌 질문에서 이만큼 찾은 뒤부터 그만 찾으라고 함
+STOP_SEARCH_NOTICE = ("(시스템 안내: 검색을 충분히 했다. 더 검색하지 말고 지금까지 찾은 내용으로 답하라. "
+                      "질문에 맞는 내용을 찾지 못했으면 지어내지 말고 '문서에서 찾지 못했습니다' 라고 답하라. "
+                      f"{ANSWER_RULE})")
+
+
+#----------------------------------------------------------------------
+# 마지막이 검색 결과면 뒤에 '답 짧게' 또는 '그만 찾기' 안내를 붙인 메시지 목록
+# -in : messages = 대화 (_with_write_notice 를 거친 뒤)
+# -out: messages:list (붙일 것이 없으면 그대로)
+# => 저장 안내(WRITE_NOW_NOTICE)가 이미 붙었으면 건드리지 않음 (저장 요청은 그쪽 규칙이 먼저)
+#----------------------------------------------------------------------
+def _with_answer_notice(messages:list)->list:
+    is_search_last = len(messages) > 0 and isinstance(messages[-1], ToolMessage) and messages[-1].name == SEARCH_TOOL
+    if not is_search_last:
+        return messages
+    last_text = str(messages[-1].content)
+    if WRITE_NOW_NOTICE[:20] in last_text:
+        return messages
+
+    # 1) 마지막 사용자 말 뒤로 검색 수 · 저장하라는 말인지
+    question:str = ""
+    search_count:int = 0
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            question = str(message.content)
+            break
+        if isinstance(message, ToolMessage) and message.name == SEARCH_TOOL:
+            search_count += 1
+    wants_writing = any(word in question for word in WRITING_WORDS)
+
+    # 2) 고르기 — 저장 요청이 아니고 충분히 찾았으면 '그만 찾기', 아니면 '답 짧게'
+    notice = BRIEF_NOTICE
+    if not wants_writing and search_count >= MAX_SEARCHES_BEFORE_ANSWER:
+        notice = STOP_SEARCH_NOTICE
+    last_result = messages[-1].model_copy(update={"content": f'{last_text}\n\n{notice}'})
+    return list(messages[:-1]) + [last_result]
+#==============================================================
+
+
 #----------------------------------------------------------------------
 # 도구 호출을 쓰다가 길이 상한에서 끊긴 메시지인지
 #----------------------------------------------------------------------
@@ -131,10 +196,12 @@ class RunGuard(AgentMiddleware):
     # -in : max_model_calls · max_tool_calls = 질문 하나당 상한
     # -in : specs = {도구 이름: ToolSpec}
     # -in : notify = 진행 알림 함수, model_slots = 모델 동시 호출 제한
+    # -option : cut_draft = True 면 답 전용 단계로 갈 질문의 첫 답을 끊음 (T020j, default=False)
     # -option : reserve = 남겨 둘 모델 호출 수 (default=0) => 하위 에이전트는 주 에이전트가 답할 몫을 남긴다
     #------------------------------------------------------------------
     def __init__(self, agent_name:str, max_model_calls:int, max_tool_calls:int, specs:dict[str, ToolSpec],
-                 notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0):
+                 notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
+                 cut_draft:bool=False):
         super().__init__()
         self.agent_name = agent_name
         self.max_model_calls = max_model_calls - reserve
@@ -142,6 +209,7 @@ class RunGuard(AgentMiddleware):
         self.specs = specs
         self.notify = notify
         self.model_slots = model_slots
+        self.cut_draft = cut_draft
 
     #------------------------------------------------------------------
     # 모델 호출마다 => 마지막 한 번은 도구를 빼고 불러, 빈손으로 끝나지 않고 답하게 한다
@@ -161,10 +229,22 @@ class RunGuard(AgentMiddleware):
         elif len(request.tools) > 0:
             messages = _with_tool_notice(request.messages)
             tool_names = [getattr(tool, "name", "") for tool in request.tools]
-            request = request.override(messages=_with_write_notice(messages=messages, tool_names=tool_names))
+            messages = _with_write_notice(messages=messages, tool_names=tool_names)
+            messages = _with_answer_notice(messages)            # [bong][2026-12-21] 답 짧게 · 그만 찾기 (DA-001 T020a)
+            request = request.override(messages=messages)
+
+        # [bong][2026-12-22] 검색만 한 질문은 답 전용 단계가 답을 새로 씀 => 에이전트가 답을 쓰기 시작하면 끊음 (DA-001 T020j)
+        used_names = [record.name for record in scope.tool_calls]
+        is_search_done = is_rag_only(question=scope.question, tool_names=used_names, hits=scope.hits)
+        full_request = request
+        if self.cut_draft and not is_last_call and is_search_done and scope.limit_reason == "":
+            settings = {**request.model_settings, "cut_text_chars": DRAFT_CUT_CHARS}
+            request = request.override(model_settings=settings)
 
         async with self.model_slots:
             response = await handler(request)
+        if any(is_draft_cut(message) for message in response.result):
+            scope.finish_draft = self._make_finisher(request=full_request, handler=handler)
 
         # 토큰 수 더하기
         for message in response.result:
@@ -178,6 +258,28 @@ class RunGuard(AgentMiddleware):
             scope.limit_reason = "한 번에 쓸 수 있는 글 길이"
             return AIMessage(content=CUT_CALL_ANSWER)
         return response
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-22] 끊은 답을 마저 쓰는 함수 만들기 (DA-001 T020j) => 답 전용 단계가 답을 못 썼을 때만 부른다
+    # -in : request = 끊지 않는 원래 요청, handler = 모델을 부르는 함수
+    # -out: finish:async 함수 → 메시지 (이번에는 도구를 부르려 하면 도구를 빼고 한 번 더)
+    #------------------------------------------------------------------
+    def _make_finisher(self, request, handler):
+        async def finish():
+            scope = current_scope()
+            message = None
+            for one_request in (request, request.override(tools=[])):
+                scope.model_calls += 1
+                async with self.model_slots:
+                    response = await handler(one_request)
+                message = response.result[-1]
+                usage = getattr(message, "usage_metadata", None) or {}
+                scope.tokens_in += usage.get("input_tokens", 0)
+                scope.tokens_out += usage.get("output_tokens", 0)
+                if len(message.tool_calls) == 0 and not _is_cut_tool_call(message):
+                    break
+            return message
+        return finish
 
     #------------------------------------------------------------------
     # 도구 호출마다 => 상한 검사 · 시간 재기 · 오류를 글로 바꿔 모델에 돌려주기

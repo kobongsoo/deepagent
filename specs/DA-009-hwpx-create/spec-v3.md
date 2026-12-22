@@ -1,7 +1,7 @@
 # Feature Specification: 한글(HWPX) · 엑셀(XLSX) 문서로 저장하기 — 내 PC와 문서중앙화
 
 - **Feature ID**: DA-009 · **폴더**: `deepagent/specs/DA-009-hwpx-create/` (폴더 이름은 링크 때문에 그대로 둠)
-- **작성일**: 2026-12-21 · **상태**: 1단계 deepagent 쪽 구현 끝(2026-12-21, US1 · US2 · US3 의 deepagent 부분 — 커밋 전) · 커넥터 MC-008 0.8.0 구현 · 가짜 서버 연동 확인 끝(12-21) · 데모 서버 확인(T016) · 측정(T019) 남음. 기본 설정에 .hwpx · .xlsx 넣음(T001, 12-21 사용자 결정). Draft v3 (2026-12-21 사용자 결정으로 범위를 넓힘 — v2: [spec-v2.md](spec-v2.md) · v1: [spec.md](spec.md))
+- **작성일**: 2026-12-21 · **상태**: 1단계 deepagent 쪽 구현 끝(2026-12-21, US1 · US2 · US3 의 deepagent 부분 — 커밋 전) · 커넥터 MC-008 0.8.0 구현 · 가짜 서버 연동 확인 끝(12-21) · 데모 서버 확인(T016). 측정(T019, 12-21): 18/24(75%)로 SC-006 미달 — 형식 · 위치 선택은 시도한 18문항 모두 맞고, 6문항은 검색 뒤 내용을 되물음. 기본 설정에 .hwpx · .xlsx 넣음(T001, 12-21 사용자 결정). Draft v3 (2026-12-21 사용자 결정으로 범위를 넓힘 — v2: [spec-v2.md](spec-v2.md) · v1: [spec.md](spec.md))
 - **기준 커밋**: deepagent `69cb15f` · 커넥터 0.7.0 (맥북 로컬, 2026-12-21 확인)
 - **백로그 ID**: DP-001
 - **앞 단계**: [DA-004](../DA-004-document-tools/spec.md) (create_document) · 커넥터 MC-001 · MC-002 (`mpower_save`)

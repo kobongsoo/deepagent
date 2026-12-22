@@ -14,6 +14,8 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-009 한글(HWPX) · 엑셀(XLSX) 문서로 저장하기](<wiki/DA-009-hwpx-create.md>) - 초안을 .hwpx · .xlsx 로 내 PC(create_document)와 문서중앙화(mpower_save)에 저장. 2단계 공문 양식 칸 채우기, 나중에 양식에 맞춘 초안으로 확장.
 * [DA-010 로컬 웹 채팅 화면](<wiki/DA-010-local-web-chat.md>) - 이 컴퓨터에서만 열리는 브라우저 화면. 진행 알림 · 근거 원문 보기 · 쓰기 도구 버튼 승인.
 * [DA-011 예약 · 반복 질의 실행](<wiki/DA-011-scheduled-ask.md>) - 정해진 시각에 질문을 읽기 도구만으로 실행하고 결과를 md 파일로 남김.
+* [DA-012 도구 호출 평가 · 모델 비교 명령](<wiki/DA-012-eval-command.md>) - tests/eval 측정들을 deepagent eval 한 명령으로 돌려 모델별 점수표를 만들고, 두 결과의 회귀를 비교. (`tests/eval` 은 공개본에 없음)
+* [DA-013 업무 레시피 저장 · 재실행](<wiki/DA-013-work-recipes.md>) - 자주 하는 일을 SKILL.md 형식 레시피로 두고 이름으로 실행. 레시피에 없는 도구는 막음.
 
 코드 주석에 나오는 DA-005 · DA-006 · DA-007(문서중앙화 연결 · 색인 · 커넥터 나누기)은 공개하지 않은 스펙이다. 새 스펙의 번호는 DA-008부터 쓴다.
 
@@ -29,6 +31,8 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 | 한글(HWPX) · 엑셀(XLSX) 파일 저장(내 PC · 문서중앙화), 공문 양식, 양식에 맞춘 초안 | [DA-009](<wiki/DA-009-hwpx-create.md>) |
 | 브라우저 화면, 웹에서 승인 | [DA-010](<wiki/DA-010-local-web-chat.md>) |
 | 예약 · 반복 실행, 주간 요약 자동화 | [DA-011](<wiki/DA-011-scheduled-ask.md>) |
+| 모델 교체 전후 평가, 도구 선택 점수 비교, 회귀 확인 | [DA-012](<wiki/DA-012-eval-command.md>) |
+| 반복 업무 레시피, 허용 도구 제한, 스킬 파일 | [DA-013](<wiki/DA-013-work-recipes.md>) |
 
 # 읽는 법 (에이전트용)
 

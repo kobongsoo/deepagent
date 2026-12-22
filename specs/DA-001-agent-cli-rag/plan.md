@@ -430,6 +430,6 @@ Python 3.12, deepagent 전용 `.venv`.
 | 저장 구조 | documents · chunks | `texts` · `locks`(동시 색인 방지) 추가, chunks에 `rev`(검색 반영 확인) · `doc_title` 추가 |
 | 근거 전달 | `content_and_artifact` | 실행 장부 `RunScope`. 하위 에이전트의 근거도 함께 모임 |
 | 상한 | LangChain 상한 middleware | 자체 `RunGuard`. 하위 에이전트와 합쳐 세고, 마지막 호출은 도구를 빼서 답하게 함 |
-| `chat` | SQLite | 메모리 세션. `--session` 은 T016 |
+| `chat` | SQLite | 이름 없으면 메모리 세션, `--session 이름` 이면 SQLite (T016, 12-21) |
 | 답 출력 | — | 조금씩 보이지 않고 다 된 뒤 한 번에 출력 |
-| 설정 | `[session]` | 아직 없음 (T016에서 추가) |
+| 설정 | `[session]` | `db_path` 하나 (T016, 12-21) |

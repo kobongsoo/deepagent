@@ -16,6 +16,8 @@ from da_core import DocumentText, FileIndexState, PortError, SearchHit, SearchRe
 
 __all__ = ["Retriever", "fuse_by_rank", "drop_same_body"]
 
+NEIGHBOR_WINDOW = 2         # [bong][2026-12-22] 절이 없는 문서(평문)는 앞뒤 이만큼의 조각까지만 넓힘 (DA-001 T020d)
+
 
 #----------------------------------------------------------------------
 # 순위로 합치기 (Reciprocal Rank Fusion) => 점수 단위가 다른 두 검색을 순위만으로 합친다
@@ -68,6 +70,52 @@ def _strip_prefix_lines(text:str, title:str)->str:
     return "\n".join(kept_lines)
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-22] 조각의 토큰 수 => 저장된 값이 없으면 글자 수로 어림 (한국어는 대략 두 글자에 한 토큰)
+#----------------------------------------------------------------------
+def _token_count(hit:SearchHit)->int:
+    if hit.tokens > 0:
+        return hit.tokens
+    return len(hit.text) // 2 + 1
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-22] 가운데 조각에서 앞뒤로 번갈아 붙일 조각 고르기 (DA-001 T020d)
+# => 이어지는 조각만 붙인다. 상한을 넘거나 이미 보인 조각을 만나면 그 방향은 멈춤 (글 중간이 비지 않게)
+# -in : siblings = 같은 절의 조각들 (번호순), center = 가운데 조각의 위치
+# -in : max_tokens = 1200 (가운데 조각까지 합한 상한), used_ids = 이미 다른 근거에 들어간 조각 id
+# -out: window:list[SearchHit] (번호순, 가운데 조각은 늘 들어감)
+#----------------------------------------------------------------------
+def _pick_window(siblings:list[SearchHit], center:int, max_tokens:int, used_ids:set)->list[SearchHit]:
+    first = center                                      # 창의 첫 위치
+    last = center                                       # 창의 끝 위치
+    total_tokens = _token_count(siblings[center])
+    can_go_front = True
+    can_go_back = True
+    while can_go_front or can_go_back:
+        # 1) 앞으로 하나
+        if can_go_front:
+            can_go_front = False
+            if first > 0:
+                candidate = siblings[first - 1]
+                fits = total_tokens + _token_count(candidate) <= max_tokens
+                if fits and candidate.chunk_id not in used_ids:
+                    first -= 1
+                    total_tokens += _token_count(candidate)
+                    can_go_front = True
+        # 2) 뒤로 하나
+        if can_go_back:
+            can_go_back = False
+            if last < len(siblings) - 1:
+                candidate = siblings[last + 1]
+                fits = total_tokens + _token_count(candidate) <= max_tokens
+                if fits and candidate.chunk_id not in used_ids:
+                    last += 1
+                    total_tokens += _token_count(candidate)
+                    can_go_back = True
+    return siblings[first:last + 1]
+
+
 #######################################################################################################
 # 검색기
 #######################################################################################################
@@ -79,10 +127,12 @@ class Retriever:
     # -option : branch_limit = 벡터 · 전문 각각 가져올 수 (default=30)
     # -option : rrf_k = 순위 합치기 상수 (default=60), candidates = 리랭커에 넣을 수 (default=30)
     #------------------------------------------------------------------
-    def __init__(self, store, embedder, reranker, branch_limit:int=30, rrf_k:int=60, candidates:int=30):
+    # [bong][2026-12-21] -option : judge = 관련 판정기 (default=None → 판정 안 함, DA-001 T020c)
+    def __init__(self, store, embedder, reranker, branch_limit:int=30, rrf_k:int=60, candidates:int=30, judge=None):
         self.store = store
         self.embedder = embedder
         self.reranker = reranker
+        self.judge = judge                      # [bong][2026-12-21] 조각마다 '질문과 관련 있나' 확률 (없으면 None)
         self.branch_limit = branch_limit
         self.rrf_k = rrf_k
         self.candidates = candidates
@@ -134,6 +184,80 @@ class Retriever:
             self.store.vector_search(vector=vectors[0], allowed=allowed, limit=self.branch_limit, excluded=excluded),
             self.store.text_search(query=query, allowed=allowed, limit=self.branch_limit, excluded=excluded))
         return fuse_by_rank([vector_hits, text_hits], rrf_k=self.rrf_k)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-21] 조각마다 질문과 관련 있는지 확률 (DA-001 T020c)
+    # -in : query = '주차증 신청은 어디에?', hits = 검색 결과
+    # -out: probs:list[float] | None (판정기가 없거나 실패하면 None → 부르는 쪽이 거르지 않음)
+    #------------------------------------------------------------------
+    async def judge_relevance(self, query:str, hits:list[SearchHit])->list[float] | None:
+        if self.judge is None or len(hits) == 0:
+            return None
+        texts = [hit.text for hit in hits]      # 글만 뽑음
+        try:
+            return await self.judge.judge(question=query, texts=texts)
+        except PortError:
+            return None
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-22] 조각을 같은 절로 넓히기 (DA-001 T020d)
+    # => 규정은 조건 · 예외가 옆 항에 있는 일이 많아, 찾은 조각 하나만 주면 답에서 빠진다
+    # => 모든 조각의 자기 글 몫을 먼저 떼어 두고, 남은 토큰으로 순위가 높은 조각부터 넓힌다
+    # => 앞 근거를 넓히다 이미 들어간 조각은 다시 싣지 않는다
+    # => 권한 : 같은 문서 안에서만 넓힌다. 권한은 문서 단위라 찾은 조각을 볼 수 있으면 옆 조각도 볼 수 있음
+    # -in : hits = 순위순 조각, max_tokens = 1200 (근거 하나), total_max_tokens = 3000 (모두 합쳐)
+    # -out: expanded:list[SearchHit] | None (저장소 오류면 None → 부르는 쪽이 넓히지 않은 조각을 씀)
+    #------------------------------------------------------------------
+    async def expand_sections(self, hits:list[SearchHit], max_tokens:int, total_max_tokens:int)->list[SearchHit] | None:
+        spare_tokens = total_max_tokens                         # 넓히는 데 쓸 수 있는 남은 토큰 (0 이하면 넓히지 않음)
+        for hit in hits:
+            spare_tokens -= _token_count(hit)
+
+        used_ids:set = set()                                    # 이미 실은 조각
+        chunks_by_place:dict = {}                               # (문서, 절) → 조각들 (같은 절을 두 번 읽지 않게)
+        expanded:list = []
+        for hit in hits:
+            # 1) 앞 근거에 이미 들어갔으면 건너뛰고, 떼어 둔 몫을 돌려줌
+            if hit.chunk_id in used_ids:
+                spare_tokens += _token_count(hit)
+                continue
+
+            # 2) 같은 절의 조각 (절이 없으면 앞뒤 몇 개)
+            place = (hit.doc_id, hit.section_id)
+            if place not in chunks_by_place:
+                try:
+                    chunks_by_place[place] = await self.store.get_chunks(doc_id=hit.doc_id, section_id=hit.section_id)
+                except PortError:
+                    return None
+            siblings = chunks_by_place[place]
+            center = -1
+            for position, chunk in enumerate(siblings):
+                if chunk.chunk_id == hit.chunk_id:
+                    center = position
+            if center < 0:                                      # 그 사이 다시 색인돼 조각이 바뀜 => 찾은 글 그대로
+                used_ids.add(hit.chunk_id)
+                expanded.append(hit)
+                continue
+            if hit.section_id is None:
+                start = max(center - NEIGHBOR_WINDOW, 0)
+                siblings = siblings[start:center + NEIGHBOR_WINDOW + 1]
+                center -= start
+
+            # 3) 상한 안에서 앞뒤로 넓힘
+            own_tokens = _token_count(hit)
+            window_limit = min(max_tokens, own_tokens + spare_tokens)
+            window = _pick_window(siblings=siblings, center=center, max_tokens=window_limit, used_ids=used_ids)
+            for chunk in window:
+                used_ids.add(chunk.chunk_id)
+                if chunk.chunk_id != hit.chunk_id:
+                    spare_tokens -= _token_count(chunk)
+
+            # 4) 글 이어 붙이기 ([문서 > 절] 머리 줄은 맨 앞 것만)
+            pieces = [window[0].text]
+            for chunk in window[1:]:
+                pieces.append(_strip_prefix_lines(text=chunk.text, title=chunk.title))
+            expanded.append(hit.model_copy(update={"text": "\n\n".join(pieces)}))
+        return expanded
 
     async def rerank(self, query:str, hits:list[SearchHit], degraded:list)->list[SearchHit]:
         texts = [hit.text for hit in hits]      # 글만 뽑음

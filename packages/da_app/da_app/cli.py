@@ -4,6 +4,8 @@
 # - 실행 : .venv/bin/deepagent index /docs/규정          (문서 색인)
 #          .venv/bin/deepagent ask "숙박비 한도는?"        (한 번 묻기)
 #          .venv/bin/deepagent chat                       (대화 — "/docs/규정 폴더 인덱싱해줘" 도 됨)
+#          .venv/bin/deepagent chat --session 출장          (이름 붙인 대화 — 다음에 같은 이름으로 이어감, DA-001 T016)
+#          .venv/bin/deepagent sessions [rm 출장]          (저장된 대화 보기 · 지우기)
 #          .venv/bin/deepagent ask --connect "내 문서함에 뭐 있어?"   (문서중앙화에 연결해 묻기)
 #          .venv/bin/deepagent status | tools | doctor
 #          .venv/bin/deepagent history [--run 3f2a]       (지난 실행 다시 보기, DA-008)
@@ -64,7 +66,13 @@ def _make_parser()->argparse.ArgumentParser:
     ask_parser = commands.add_parser("ask", parents=[common], help="한 번 묻고 답하기")
     ask_parser.add_argument("question", help="질문")
     ask_parser.add_argument("--connect", action="store_true", help="문서중앙화에 연결한 뒤 묻기 (브라우저에서 로그인 · 허용)")
-    commands.add_parser("chat", parents=[common], help="대화하기")
+    # [bong][2026-12-21] 이름 붙인 대화 (DA-001 T016) => 질문 · 답 · 문서 글이 [session].db_path 에 저장됨
+    ask_parser.add_argument("--session", default="", help="이 이름의 대화에 이어 묻기 (없으면 새로 만듦, 대화는 파일에 저장)")
+    chat_parser = commands.add_parser("chat", parents=[common], help="대화하기")
+    chat_parser.add_argument("--session", default="", help="이 이름의 대화를 이어가기 (없으면 새로 만듦, 대화는 파일에 저장)")
+    sessions_parser = commands.add_parser("sessions", parents=[common], help="저장된 대화 보기 · 지우기")
+    sessions_parser.add_argument("action", nargs="?", default="list", choices=["list", "rm"], help="list(기본) · rm")
+    sessions_parser.add_argument("name", nargs="?", default="", help="rm 할 대화 이름")
     commands.add_parser("status", parents=[common], help="색인된 문서 보기")
     commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
     commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
@@ -290,14 +298,50 @@ class Commands:
     #------------------------------------------------------------------
     # ask · chat
     #------------------------------------------------------------------
-    def _make_agent(self):
+    # [bong][2026-12-21] -option : checkpointer = 이름 붙인 대화의 저장소 (DA-001 T016)
+    def _make_agent(self, checkpointer=None):
         approver = None
         if sys.stdin.isatty():                          # 물어볼 수 있는 터미널일 때만 (아니면 승인이 필요한 일은 거절)
             approver = _ask_approval
 
         async def build():
-            return self.app.make_agent(approver=approver)
+            return self.app.make_agent(approver=approver, checkpointer=checkpointer)
         return self._run(build())
+
+    #==============================================================
+    # [bong][2026-12-21] 이름 붙인 대화 (DA-001 US3 · T016)
+    #==============================================================
+    # 저장 파일 위치
+    def _session_path(self)->str:
+        return self.config.get("session", {}).get("db_path", "logs/sessions.sqlite")
+
+    # --session 이름이 있으면 저장소를 엶 -out: (store | None, name:str)
+    def _open_named_session(self)->tuple:
+        from .session_store import SessionStore, check_session_name
+
+        if self.args.session.strip() == "":
+            return None, ""
+        name = check_session_name(self.args.session)
+        store = SessionStore(path=self._session_path())
+        self._run(store.open())
+        return store, name
+
+    # 이어갈 대화 준비 -out: session_id:str (알림은 stderr 로)
+    def _resume_named_session(self, agent, store, name:str)->str:
+        from .session_store import resume_session
+
+        session_id, message = self._run(resume_session(agent=agent, store=store, name=name))
+        if message == "new":
+            message = f'새 대화를 시작합니다: {name} (대화는 {self._session_path()} 에 저장)'
+        print(message, file=sys.stderr)
+        return session_id
+
+    # 질문 하나가 끝난 뒤 저장소에 적기
+    def _save_named_session(self, agent, store, name:str, session_id:str, mpower_read:bool, add_turn:bool=True):
+        from .session_store import save_session
+
+        self._run(save_session(agent=agent, store=store, name=name, session_id=session_id, mpower_read=mpower_read,
+                               add_turn=add_turn))
 
     def _make_recorder(self)->JsonlRecorder:
         trace = self.config.get("trace", {})
@@ -343,8 +387,23 @@ class Commands:
             return EXIT_ERROR
         if self.args.connect and not self._connect_mpower():
             return EXIT_CONNECTION
-        agent = self._make_agent()
-        result = self._run(agent.ask(question=self.args.question))
+        # [bong][2026-12-21] --session 이름이면 그 대화에 이어 묻기 (DA-001 T016)
+        store, name = self._open_named_session()
+        try:
+            agent = self._make_agent(checkpointer=store.saver if store else None)
+            session_id = ""
+            if store is not None:
+                session_id = self._resume_named_session(agent=agent, store=store, name=name)
+            connection = self._mpower_connection()
+            result = self._run(agent.ask(question=self.args.question, session_id=session_id))
+            if store is not None:
+                tool_names = [tool_call.name for tool_call in result.tool_calls]
+                read_connection = next_read_connection(read_connection="", connection=connection, tool_names=tool_names)
+                self._save_named_session(agent=agent, store=store, name=name, session_id=session_id,
+                                         mpower_read=read_connection != "")
+        finally:
+            if store is not None:
+                self._run(store.close())
         self._make_recorder().write(question=self.args.question, result=result)
         _print_answer(result=result, as_json=self.args.json)
         return _exit_code(result)
@@ -352,9 +411,24 @@ class Commands:
     def chat(self)->int:
         import readline                                 # noqa: F401 — 입력 줄에서 화살표 · 지난 입력을 쓰게 해 줌
 
-        agent = self._make_agent()
+        # [bong][2026-12-21] --session 이름이면 파일에 저장하며 이어감 (DA-001 T016)
+        store, name = self._open_named_session()
+        try:
+            return self._chat_loop(store=store, name=name)
+        finally:
+            if store is not None:
+                self._run(store.close())
+
+    #------------------------------------------------------------------
+    # chat 의 질문 되풀이
+    # -in : store = SessionStore | None (이름 붙인 대화가 아니면 None), name = 대화 이름
+    #------------------------------------------------------------------
+    def _chat_loop(self, store, name:str)->int:
+        agent = self._make_agent(checkpointer=store.saver if store else None)
         recorder = self._make_recorder()
         session_id:str = ""
+        if store is not None:
+            session_id = self._resume_named_session(agent=agent, store=store, name=name)
         read_connection:str = ""                        # 이 대화에서 문서중앙화 글을 읽은 연결 (없으면 '')
         print("대화를 시작합니다. 끝내려면 '종료' 또는 Ctrl+D", file=sys.stderr)
         while True:
@@ -376,8 +450,12 @@ class Commands:
             # [bong][2026-12-21] 규칙은 웹 화면과 함께 쓰는 함수로 옮김 (DA-010 T012)
             connection = self._mpower_connection()
             if is_mpower_connection_changed(read_connection=read_connection, connection=connection):
-                agent.forget(session_id)
-                session_id = ""
+                if store is not None:                   # 이름 붙인 대화 => 파일에서도 지우고 같은 이름으로 새로
+                    self._run(agent.aforget(session_id))
+                    self._run(store.clear(name))
+                else:
+                    agent.forget(session_id)
+                    session_id = ""
                 read_connection = ""
                 print("문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다.", file=sys.stderr)
             try:
@@ -387,11 +465,17 @@ class Commands:
                 # 멈추기 전에 글을 읽었을 수 있음
                 read_connection = next_read_connection(read_connection=read_connection, connection=connection,
                                                        tool_names=[], stopped=True)
+                if store is not None and read_connection != "":     # 읽었을 수 있음을 파일에도 적음 (다음에 열면 새로)
+                    self._save_named_session(agent=agent, store=store, name=name, session_id=session_id,
+                                             mpower_read=True, add_turn=False)
                 continue
             session_id = result.session_id
             tool_names = [tool_call.name for tool_call in result.tool_calls]       # 이번에 부른 도구 이름들
             read_connection = next_read_connection(read_connection=read_connection, connection=connection,
                                                    tool_names=tool_names)
+            if store is not None:
+                self._save_named_session(agent=agent, store=store, name=name, session_id=session_id,
+                                         mpower_read=read_connection != "")
             recorder.write(question=question, result=result)
             _print_answer(result=result, as_json=self.args.json)
 
@@ -786,6 +870,38 @@ def run_history(config:dict, args)->int:
 
 
 # [bong][2026-12-21] schedule add · list · rm (DA-011)
+#----------------------------------------------------------------------
+# [bong][2026-12-21] deepagent sessions [rm 이름] (DA-001 T016) — 저장 파일만 봄 (서버 · DB 에 붙지 않음)
+#----------------------------------------------------------------------
+def run_sessions(config:dict, args)->int:
+    from .session_store import check_session_name, list_sessions, remove_session
+
+    path = config.get("session", {}).get("db_path", "logs/sessions.sqlite")
+    if args.action == "rm":
+        if args.name.strip() == "":
+            print("[error]지울 대화 이름을 적어 주세요: deepagent sessions rm 이름", file=sys.stderr)
+            return EXIT_ERROR
+        name = check_session_name(args.name)
+        if not remove_session(path=path, name=name):
+            print(f'[error]저장된 대화가 없습니다: {name}', file=sys.stderr)
+            return EXIT_ERROR
+        print(f'지움: {name}')
+        return EXIT_OK
+
+    rows = list_sessions(path)
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if len(rows) == 0:
+        print(f'저장된 대화가 없습니다 ({path})')
+        return EXIT_OK
+    for row in rows:
+        updated = row["updated"][:16].replace("T", " ")[5:]          # '12-21 14:05'
+        note = "  (문서중앙화 글 — 다시 열면 새로 시작)" if row["mpower_read"] else ""
+        print(f'{row["name"]:<16}  질문 {row["turns"]}개  {updated}{note}')
+    return EXIT_OK
+
+
 def _schedule_admin(config:dict, args)->int:
     from .schedule_cli import schedule_add, schedule_list, schedule_rm
 
@@ -815,6 +931,8 @@ def main(argv:list[str] | None=None)->int:
         _apply_arguments(config=config, args=args)
         if args.command == "history":                    # [bong][2026-12-21] 기록만 읽으므로 App(서버 · DB)을 만들지 않음 (DA-008)
             return run_history(config=config, args=args)
+        if args.command == "sessions":                   # [bong][2026-12-21] 저장 파일만 봄 (DA-001 T016)
+            return run_sessions(config=config, args=args)
         is_schedule_admin = args.command == "schedule" and args.schedule_command != "run"
         if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
             return _schedule_admin(config=config, args=args)

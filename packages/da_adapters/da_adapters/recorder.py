@@ -35,7 +35,9 @@ class JsonlRecorder:
     def write(self, question:str, result:AgentResult, schedule_id:str=""):
         now = datetime.now().astimezone()
         row = {"schema": RUN_SCHEMA_VERSION}                       # [bong][2026-12-21] 판 번호를 맨 앞에 (DA-008 FR-002)
-        row.update(result.model_dump())
+        # [bong][2026-12-21] 답 고쳐 쓰기 칸(DA-001 T020b)은 남기지 않음
+        # => 초안은 답 글이라 save_text=false 에서 새면 안 되고, 칸을 늘리면 이력 판(1)이 바뀜
+        row.update(result.model_dump(exclude={"draft_answer", "revised", "route"}))
         row["time"] = now.isoformat(timespec="seconds")
         row["question_chars"] = len(question)
         row["answer_chars"] = len(result.answer)

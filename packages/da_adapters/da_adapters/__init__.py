@@ -4,6 +4,7 @@
 from .disk_check import *
 from .docparse import *
 from .embedder import *
+from .jev import *                  # [bong][2026-12-21] 관련 판정 서버 (DA-001 T020c)
 from .mongo_mpower import *
 from .mongo_store import *
 from .mpower_link import *
