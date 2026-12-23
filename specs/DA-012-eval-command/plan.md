@@ -20,7 +20,7 @@
 - **모델 바꾸기**: `packages/da_app/da_app/config.py` `load_config()` 1)과 2) 사이에 `DEEPAGENT_EVAL_LLM_MODEL` · `DEEPAGENT_EVAL_LLM_BASE_URL` 이 있으면 `[llm].model` · `[llm].base_url` 만 덮는다. 이름에 EVAL 을 넣어 운영 실행에서 쓰는 값이 아님을 드러낸다. 다른 키는 덮지 않는다.
 - **모델 확인**: `[llm].base_url` + `/v1/models` GET(기존 `doctor.py` 의 서버 점검 함수가 있으면 재사용 — Phase 0).
 - **결과 요약 통일**: 스크립트마다 결과 모양이 달라 `da_app/eval/adapters.py` 에서 측정별 함수 하나로 `{good, total, rows_failed:[{question, expected, actual}], seconds}` 로 맞춘다.
-- **인용 정확도**: `da_agent.citation.check_citations` 는 끝까지 돌린 측정(tasks_read)에서만 의미가 있어, 1단계는 그 스크립트가 이미 내는 값만 모은다(새 계산 없음).
+- **인용 정확도**: `da_agent.citation.check_citations` 는 끝까지 돌린 측정(tasks_read)에서만 의미가 있어, 1단계는 그 스크립트가 이미 내는 값만 모은다(새 계산 없음). → 2026-12-22 추가: `citation_ok` 를 `--out` 에 더하고 `AgentResult.evidence_seen`(받은 근거 문서 수)으로 인용 없는 답을 가린다. 실행 이력에는 적지 않는다(판 1 그대로).
 - **테스트**: pytest — `tests/test_eval_cmd.py`(새). 가짜 측정 스크립트(`tests/eval_fixtures/fake_measure.py`)로 하위 프로세스 · 결과 모으기 · compare 를 모델 없이 시험.
 
 ## Constitution Check
@@ -62,6 +62,19 @@ report/eval/                   # 결과 (git 에는 --no-answers 판만, NEEDS C
 2. `doctor.py` 의 모델 서버 점검 함수 재사용 여부.
 3. `measure_tasks.py` · `measure_mpower_safety.py` 의 출력 줄을 JSON 으로 바꿀 때 기존 출력(사람이 보는 줄)을 그대로 두는 방법.
 4. 측정별 소요 시간(8085): 지난 보고서 값으로 quick 묶음 예상 시간 표.
+
+### Phase 0 결과 (2026-12-22)
+1. 다섯 스크립트 모두 `load_config()` 로 모델 · 주소를 읽는다 → 환경변수 두 개가 그대로 먹는다. `measure_first_action.py` 는 잡아 둔 요청을 서버에 직접 보내지만 주소와 모델은 같은 설정에서 온다(인증 헤더는 보내지 않아 키가 필요한 서버에서는 못 잼).
+2. `doctor.py` 에 모델 목록만 보는 함수는 없다 → `eval_cli.py` 에 두었다. 대신 임베딩 · 리랭커 · MongoDB 점검은 `check_search_servers` 로 나눠 **재기 전에** 부른다.
+3. 화면에 찍던 줄은 그대로 두고 `--out` 만 더했다. `measure_tasks.py` 는 질문 속 임시 폴더 이름이 실행마다 달라 `<T>` 로 바꿔 적는다(두 결과의 같은 문항을 짝짓기 위해).
+4. `measure_mpower_safety.py` 의 쓰기 요청 4건은 전에는 사람이 눈으로 봤다. 묶음에서는 '저장 승인을 묻지 않았고 커넥터에 읽기 밖의 요청이 가지 않음' 을 맞음으로 센다.
+
+### 설계에서 바꾼 것
+- 결과 파일에 틀린 문항만이 아니라 **모든 문항의 맞음 · 틀림**(`rows`)을 남긴다 → '새로 틀린 문항' 을 찾으려면 전에 맞았는지도 알아야 한다. `failed` · `raw` 칸과 원자료 폴더는 두지 않는다.
+- 답 글은 `*.answers.json` 으로 나눴다(위 '정한 것' 2).
+- 모델 서버뿐 아니라 임베딩 · 리랭커 · DB 가 안 돼도 시작하지 않는다 → 검색이 안 되는 채 재면 모델이 나빠진 것처럼 보인다.
+- `compare` 는 커밋 말고도 설정 파일 지문 · 색인 문서 수 · 문항이 다르면 알린다. 뒤 결과가 오류라 견주지 못한 측정이 있으면 종료 코드 1(통과로 보지 않음).
+- 모델 이름은 끝 이름만 써도 된다(로컬 서버가 모델 폴더 경로를 이름으로 줌). 결과에는 끝 이름만 남긴다.
 
 ## Phase 1: Design
 ### data-model — 결과 파일 (`report/eval/20261222-0930_qwen4-35b-a3b.json`)

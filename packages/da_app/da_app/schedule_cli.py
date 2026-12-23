@@ -13,6 +13,7 @@ import sys
 from da_core import ConfigError
 
 from .config import PROJECT_ROOT
+from .policy import check_output_dir, policy_report
 from .schedule import (MPOWER_BLOCKS, ScheduleStore, SchedulerError, parse_every, pick_scheduler)
 
 __all__ = ["schedule_add", "schedule_list", "schedule_rm", "make_store", "schedule_settings", "schedule_argv",
@@ -141,6 +142,7 @@ def schedule_add(config:dict, args, read_yes, scheduler=None, is_terminal=None)-
 
     # 2) 등록 승인 (결과 폴더 함께)
     settings = schedule_settings(config)
+    check_output_dir(report=policy_report(config), output_dir=settings["output_dir"], label="[schedule].output_dir")     # [bong][2026-12-23] DA-014
     if scheduler is None:
         scheduler = pick_scheduler()
     store = ScheduleStore(settings["file"])

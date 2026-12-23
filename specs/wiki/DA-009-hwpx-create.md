@@ -63,5 +63,5 @@ tags:
 # 관련 스펙
 
 * [DA-004 문서 바로 읽기와 새 문서 만들기](<DA-004-document-tools.md>) - create_document 의 저장 규칙
-* [DA-005 문서중앙화(MPower v10) 커넥터](<DA-005-mpower-connector.md>) - mpower_save 가 쓰는 커넥터
+* DA-005 문서중앙화(MPower v10) 커넥터(공개하지 않음) - mpower_save 가 쓰는 커넥터
 * 커넥터 저장소 MC-008 - 커넥터가 hwpx · xlsx 를 받아 검사 · 확인 화면 · 올리기

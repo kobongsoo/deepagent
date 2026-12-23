@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from da_adapters import is_disk_encrypted, is_local_mongo, opens_without_login
 from da_core import MpowerError
 
+from .policy import locked_mark
+
 __all__ = ["is_internal_address", "check_text_stays_inside", "index_mongo_uri", "check_index_addresses", "check_index_ready"]
 
 
@@ -40,10 +42,14 @@ def check_text_stays_inside(config:dict):
     if mpower.get("allow_external_llm", False):
         return
     if not is_internal_address(url=config["llm"]["base_url"], internal_hosts=mpower.get("internal_hosts", [])):
+        mark = locked_mark(config=config, full_key="mpower.allow_external_llm")       # [bong][2026-12-23] DA-014
+        if mark != "":                                  # 잠겼으면 켜라고 안내하지 않음
+            raise MpowerError("refused", f'생성 모델이 이 컴퓨터나 사내에 있지 않아 연결하지 않습니다 (읽은 문서 글이 밖으로 나갑니다){mark}')
         raise MpowerError("refused", "생성 모델이 이 컴퓨터나 사내에 있지 않아 연결하지 않습니다 (읽은 문서 글이 밖으로 나갑니다). "
                           "사내 서버면 [mpower].internal_hosts 에 이름을 적고, 밖으로 보내도 되면 allow_external_llm = true")
     if config.get("trace", {}).get("allow_external", False):
-        raise MpowerError("refused", "외부 추적([trace].allow_external)이 켜져 있어 연결하지 않습니다 (읽은 문서 글이 밖으로 나갑니다)")
+        raise MpowerError("refused", "외부 추적([trace].allow_external)이 켜져 있어 연결하지 않습니다 (읽은 문서 글이 밖으로 나갑니다)"
+                          + locked_mark(config=config, full_key="trace.allow_external"))
 
 
 # [bong][2026-12-19] 문서중앙화 색인을 둘 DB 의 주소

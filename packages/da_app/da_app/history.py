@@ -156,7 +156,10 @@ def format_run(row:dict, uses:list[dict])->str:
     schedule_text = ""
     if row.get("schedule_id"):
         schedule_text = f' · 예약 {row["schedule_id"]}'         # [bong][2026-12-21] DA-011
-    lines.append(f'run_id {row.get("run_id", "?")} · 기록 판 {run_schema(row)}{schedule_text}')
+    policy_text = ""
+    if row.get("policy_sha"):
+        policy_text = f' · 관리자 정책 {str(row["policy_sha"])[:12]}'          # [bong][2026-12-23] DA-014
+    lines.append(f'run_id {row.get("run_id", "?")} · 기록 판 {run_schema(row)}{schedule_text}{policy_text}')
     if row.get("error"):
         lines.append(f'오류: {row["error"]}')
 

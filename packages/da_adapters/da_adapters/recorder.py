@@ -23,9 +23,11 @@ MPOWER_USE_FILE_PATTERN = "mpower-used-*.jsonl" # 문서중앙화 열람 기록 
 class JsonlRecorder:
 
     # -in : folder = '/…/logs', save_text = 글도 남길지
-    def __init__(self, folder:str, save_text:bool=False):
+    # [bong][2026-12-23] -option : policy_sha = 관리자 정책 파일의 지문 (정책이 없으면 '' => 칸을 만들지 않음, DA-014 FR-013)
+    def __init__(self, folder:str, save_text:bool=False, policy_sha:str=""):
         self.folder = folder
         self.save_text = save_text
+        self.policy_sha = policy_sha
 
     #------------------------------------------------------------------
     # 실행 하나 적기 (기록 실패가 답을 막지 않게 오류는 알리기만 함)
@@ -37,12 +39,14 @@ class JsonlRecorder:
         row = {"schema": RUN_SCHEMA_VERSION}                       # [bong][2026-12-21] 판 번호를 맨 앞에 (DA-008 FR-002)
         # [bong][2026-12-21] 답 고쳐 쓰기 칸(DA-001 T020b)은 남기지 않음
         # => 초안은 답 글이라 save_text=false 에서 새면 안 되고, 칸을 늘리면 이력 판(1)이 바뀜
-        row.update(result.model_dump(exclude={"draft_answer", "revised", "route"}))
+        row.update(result.model_dump(exclude={"draft_answer", "revised", "route", "evidence_seen"}))     # [bong][2026-12-22] evidence_seen 은 평가에서만 씀 (DA-012)
         row["time"] = now.isoformat(timespec="seconds")
         row["question_chars"] = len(question)
         row["answer_chars"] = len(result.answer)
         if schedule_id != "":
             row["schedule_id"] = schedule_id
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
         if self.save_text:
             row["question"] = question
         else:

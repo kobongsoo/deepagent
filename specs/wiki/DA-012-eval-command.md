@@ -13,6 +13,7 @@ tags:
 - 모델 비교
 - 모델 교체
 - 회귀
+- 인용 정확도
 - 점수표
 - 도구 선택
 - 첫 행동
@@ -32,7 +33,7 @@ tags:
 
 | 이름 | 종류 | 있는 곳 |
 |---|---|---|
-| `deepagent eval · eval compare · eval list` | CLI 명령 | `packages/da_app/da_app/cli.py` · `eval/` |
+| `deepagent eval · eval compare · eval list` | CLI 명령 | `packages/da_app/da_app/eval_cli.py` · `cli.py` · `eval/` |
 | `suites` · `runner` · `adapters` · `store` · `compare` | 측정 정의 · 실행 · 결과 맞추기 · 저장 · 비교 | `packages/da_app/da_app/eval/` |
 | `DEEPAGENT_EVAL_LLM_MODEL` · `DEEPAGENT_EVAL_LLM_BASE_URL` | 실행 중 모델 바꾸기 | `packages/da_app/da_app/config.py` |
 | `measure_*.py` | 기존 측정 스크립트 | `tests/eval/` |
@@ -43,7 +44,10 @@ tags:
 * 새 측정을 만들지 않고 기존 스크립트를 하위 프로세스로 묶는다. 스크립트의 판정 규칙은 바꾸지 않는다.
 * 모델 · 주소는 설정 파일을 고치지 않고 EVAL 환경 변수 두 개로만 바꾼다.
 * 사설망 · loopback 밖의 모델 주소는 --allow-external 없이는 거부한다.
-* 결과 파일에 답은 앞 200자까지만 남긴다. 문항 JSONL 통일은 2단계.
+* 점수 파일에는 답을 넣지 않고, 답 앞 200자는 git 에 올리지 않는 따로 된 파일(`*.answers.json`)에 둔다.
+* 회귀(▼)는 2%p 이상 하락, 20문항 이하면 2문항 이상. 모델이 같아도 흔들리므로 ▼ 는 `--repeat` 로 다시 재어 확인한다.
+* 모델 · 임베딩 · 리랭커 · DB 가 하나라도 안 되면 재지 않는다. 문항 JSONL 통일은 2단계.
+* 인용 정확도는 에이전트의 인용 검사 값을 모은 것이다. 답 내용이 맞는지는 뜻하지 않는다.
 * 첫 행동만 보는 지표가 놓치는 '검색 누락'을 따로 센다(P3).
 
 # 문서

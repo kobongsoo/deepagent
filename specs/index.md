@@ -16,6 +16,10 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-011 예약 · 반복 질의 실행](<wiki/DA-011-scheduled-ask.md>) - 정해진 시각에 질문을 읽기 도구만으로 실행하고 결과를 md 파일로 남김.
 * [DA-012 도구 호출 평가 · 모델 비교 명령](<wiki/DA-012-eval-command.md>) - tests/eval 측정들을 deepagent eval 한 명령으로 돌려 모델별 점수표를 만들고, 두 결과의 회귀를 비교. (`tests/eval` 은 공개본에 없음)
 * [DA-013 업무 레시피 저장 · 재실행](<wiki/DA-013-work-recipes.md>) - 자주 하는 일을 SKILL.md 형식 레시피로 두고 이름으로 실행. 레시피에 없는 도구는 막음.
+* [DA-014 관리자 잠금 정책 파일](<wiki/DA-014-policy-lock.md>) - 관리자 policy.toml 이 사용자 설정보다 우선해 외부 전송 · 켤 도구 · 읽을 폴더 · 호출 상한을 잠금. doctor · tools 에 '정책으로 잠김' 표시.
+* [DA-015 저장 전 보안 등급 검사(moai_decide 연계)](<wiki/DA-015-save-grade-check.md>) - 저장 승인 직전에 본문을 moai_decide로 판정해 예상 등급(C/S/O)을 승인 카드 · 웹 · 실행 기록에 보임. 1단계는 경고만.
+* [DA-016 사용자 지침 메모리](<wiki/DA-016-user-memory.md>) - 사용자가 적은 용어 · 답 형식 · 폴더 지침(AGENTS.md)을 모든 질문에 읽힘. 에이전트는 읽기만, memory 명령으로 보고 고치고 지움.
+* [DA-017 검색 · 근거 도구 MCP 서버 (읽기 전용)](<wiki/DA-017-mcp-search-server.md>) - deepagent 색인의 search_docs · get_document 를 MCP로 내보내 다른 사내 AI 클라이언트가 같은 색인 · ACL 을 씀. 1단계 stdio · 읽기 도구만.
 
 코드 주석에 나오는 DA-005 · DA-006 · DA-007(문서중앙화 연결 · 색인 · 커넥터 나누기)은 공개하지 않은 스펙이다. 새 스펙의 번호는 DA-008부터 쓴다.
 
@@ -33,6 +37,10 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 | 예약 · 반복 실행, 주간 요약 자동화 | [DA-011](<wiki/DA-011-scheduled-ask.md>) |
 | 모델 교체 전후 평가, 도구 선택 점수 비교, 회귀 확인 | [DA-012](<wiki/DA-012-eval-command.md>) |
 | 반복 업무 레시피, 허용 도구 제한, 스킬 파일 | [DA-013](<wiki/DA-013-work-recipes.md>) |
+| 관리자 정책으로 설정 잠그기, 외부 전송 · 도구 · 폴더 강제 제한 | [DA-014](<wiki/DA-014-policy-lock.md>) |
+| 저장 전 보안 등급(C/S/O) 확인, 기밀 저장 경고, moai_decide 연계 | [DA-015](<wiki/DA-015-save-grade-check.md>) |
+| 사용자 지침 · 장기 메모리, 매번 같은 설명 줄이기, 답 형식 고정 | [DA-016](<wiki/DA-016-user-memory.md>) |
+| 다른 AI 클라이언트 · 챗봇에 deepagent 검색 붙이기, MCP 서버, 노출 도구 | [DA-017](<wiki/DA-017-mcp-search-server.md>) |
 
 # 읽는 법 (에이전트용)
 

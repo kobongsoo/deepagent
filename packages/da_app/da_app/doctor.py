@@ -1,14 +1,17 @@
 #----------------------------------------------------------------------
 # 점검 — 서버 · DB · 파서 · tool calling 이 설정대로 되는지 하나씩 확인
 #----------------------------------------------------------------------
+import json
 import os
 
 import httpx
 
 from .app import App
+from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV
 from .mpower_setup import check_text_stays_inside
+from .policy import policy_report
 
-__all__ = ["run_doctor"]
+__all__ = ["run_doctor", "check_search_servers"]
 
 TRACING_VARIABLES = ["LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2"]
 
@@ -70,6 +73,53 @@ async def _check_connector(app:App)->str:
     return await app.mpower.status_text()
 
 
+# 점검 함수들을 차례로 부르고 결과를 모음 (하나가 실패해도 계속)
+async def _run_checks(app:App, checks:list)->list[dict]:
+    rows:list = []
+    for name, check in checks:
+        try:
+            detail = await check(app)
+            rows.append({"name": name, "ok": True, "detail": detail})
+        except Exception as e:
+            rows.append({"name": name, "ok": False, "detail": f'{type(e).__name__}: {e}'})
+    return rows
+
+
+# [bong][2026-12-22] 검색에 쓰는 것만 점검 (평가를 시작하기 전에, DA-012). 마지막 줄이 MongoDB
+async def check_search_servers(app:App)->list[dict]:
+    return await _run_checks(app=app, checks=[("임베딩", _check_embed), ("리랭커", _check_rerank), ("MongoDB", _check_mongo)])
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-23] 관리자 정책 한 줄 (DA-014) => 무엇이 잠겼고 어떤 사용자 값이 무시됐는지
+# -out: {"name", "ok", "detail", "policy": 잠금 보고 | None}
+#----------------------------------------------------------------------
+def _policy_row(config:dict)->dict:
+    report = policy_report(config)
+    if report is None:
+        return {"name": "관리자 정책", "ok": True, "detail": "없음 (사용자 설정만 씀)", "policy": None}
+    lines:list = []
+    title = f' · {report.name}' if report.name != "" else ""
+    lines.append(f'{report.path} (sha256:{report.short_sha()}){title} · 잠긴 항목 {len(report.locked)}')
+    ignored = [f'{item["key"]} {_value_text(item["user"])} → {_value_text(item["policy"])}' for item in report.overridden + report.capped]
+    if len(ignored) > 0:
+        lines.append(f'무시한 사용자 값 {len(ignored)}: {", ".join(ignored)}')
+    if len(report.removed_tools) > 0:
+        lines.append("빠진 도구: " + ", ".join(f'{item["name"]} ({item["reason"]})' for item in report.removed_tools))
+    if len(report.removed_roots) > 0:
+        lines.append("빠진 읽기 폴더: " + ", ".join(f'{item["path"]} ([{item["section"]}])' for item in report.removed_roots))
+    for warning in report.warnings:
+        lines.append(f'주의: {warning}')
+    return {"name": "관리자 정책", "ok": True, "detail": "\n      ".join(lines), "policy": report.as_dict()}
+
+
+# 설정 파일에 적는 모양으로 (True → true)
+def _value_text(value)->str:
+    if value is None:
+        return "(없음)"
+    return json.dumps(value, ensure_ascii=False)
+
+
 #----------------------------------------------------------------------
 # 모두 점검
 # -in : tracing_before = 시작할 때 켜져 있던 외부 추적 환경변수 이름들
@@ -80,13 +130,14 @@ async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
               ("MongoDB", _check_mongo), ("문서 파서", _check_parser), ("도구 블록", _check_tools)]
     if "mpower" in app.config["tools"]["enabled"]:      # 쓰지 않는 사람에게는 보이지 않음
         checks.append(("문서중앙화 커넥터", _check_connector))
-    rows:list = []
-    for name, check in checks:
-        try:
-            detail = await check(app)
-            rows.append({"name": name, "ok": True, "detail": detail})
-        except Exception as e:
-            rows.append({"name": name, "ok": False, "detail": f'{type(e).__name__}: {e}'})
+    rows = await _run_checks(app=app, checks=checks)
+
+    # [bong][2026-12-22] 평가용 환경변수가 남아 있으면 설정과 다른 모델을 쓰게 됨 (DA-012)
+    left_names = [name for name in [EVAL_MODEL_ENV, EVAL_BASE_URL_ENV] if os.environ.get(name, "") != ""]
+    if len(left_names) > 0:
+        rows.append({"name": "평가용 환경변수", "ok": True, "detail": f'주의: 켜져 있음 — 설정의 모델 대신 이 값을 씁니다 ({", ".join(left_names)})'})
+
+    rows.append(_policy_row(app.config))                # [bong][2026-12-23] DA-014 FR-011
 
     detail = "외부로 보내지 않음"
     if len(tracing_before) > 0:

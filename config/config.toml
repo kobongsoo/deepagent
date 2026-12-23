@@ -183,6 +183,15 @@ port = 8770                   # 쓰는 중이면 다음 빈 포트 (20개까지)
 approval_timeout_sec = 300    # 승인 버튼을 이 시간(초) 안에 안 누르면 거절
 open_browser = true           # 실행하며 브라우저 열기 (--no-browser 로 이번만 끔)
 
+# [bong][2026-12-22] 모델 평가 묶음 (DA-012) — deepagent eval · eval compare · eval list
+[eval]
+out_dir = "report/eval"       # 결과 폴더 (점수 · 표 · 답 앞부분. 답 파일은 git 에 올리지 않음)
+regress_pt = 2.0              # 이만큼(%p) 넘게 떨어지면 ▼. 20문항 이하인 측정은 2문항 이상 줄면 ▼
+
+[eval.suites]                 # 묶음 이름 = 측정들 (tests/eval 의 스크립트를 차례로 돌림)
+quick = ["first_action", "office", "mpower_tasks", "mpower_safety"]
+full = ["first_action", "office", "mpower_tasks", "mpower_safety", "tasks_read", "tasks_create", "tasks_inject"]
+
 [trace]
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008
 save_text = false          # true 면 질문 · 답 · 도구 인자 값도 남김 (기본 끔: 도구 이름 · 인자 이름 · 승인 결정 · 근거 번호만)

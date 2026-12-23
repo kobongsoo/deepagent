@@ -1,13 +1,13 @@
 # Feature Specification: 도구 호출 평가 · 모델 비교 명령 (deepagent eval)
 
 - **Feature ID**: DA-012 · **폴더**: `deepagent/specs/DA-012-eval-command/`
-- **작성일**: 2026-12-22 · **상태**: Draft
+- **작성일**: 2026-12-22 · **상태**: 구현 끝 (2026-12-22, US1 ~ US3). SC-001 · 003 · 004 · 005 충족, SC-002 일부 충족(`first_action` 이 다시 잴 때 흔들림) — 평가 보고서(공개하지 않음). 남은 것: 다른 모델과 실제로 견주어 보기
 - **기준 커밋**: deepagent `dde0c46` (맥북 로컬, 2026-12-22 확인 — 커밋 안 된 작업 포함)
 - **백로그 ID**: DP-004
 - **앞 단계**: [DA-001](../DA-001-agent-cli-rag/spec.md) · [DA-004](../DA-004-document-tools/spec.md) · DA-005(공개하지 않음) · [DA-009](../DA-009-hwpx-create/spec-v3.md) · **함께 볼 문서**: [plan.md](plan.md) · [tasks.md](tasks.md)
 - **입력(백로그 원문 요약)**: tests/eval 의 측정(도구 선택 · 첫 행동 · 읽기 · 안전)을 한 명령으로 돌리고 모델별 점수표를 만든다. 로컬 모델을 바꿀 때 회귀를 바로 확인한다. 근거: 올거나이즈 올인원 벤치마크(도구 선택 · 활용, FunctionChatBench 등 12종 대시보드, 모델 평가 90분 → 20분). 기대 효과: 모델 교체 위험 감소, 고객 제안용 수치 확보. 구현 방안: `deepagent eval --model`, 문항 JSONL 통일, 도구 선택 정확도 · 인용 정확도(check_citations) · 첫 행동 지표를 report/ 에 표로 저장. 선행: 평가 문항 정답 라벨.
 - **검토 반영(2026-12-22)**: 개발 권장, **7MD → 4MD**.
-  - 측정은 이미 있다: `tests/eval/` 에 `measure_first_action.py`(첫 도구, 140건 135초) · `measure_office.py`(형식 · 저장 길 24) · `measure_mpower_tasks.py`(문서중앙화 30, 가짜 커넥터) · `measure_mpower_safety.py` · `measure_tasks.py`(읽기 20 · 만들기 10 · 문서 속 지시 30) 등 9개와 문항 묶음 `tool_choice.json`(8묶음). 각각 손으로 돌리고 결과를 보고서에 손으로 옮긴다. → **새 측정을 만들지 않고 묶는다.**
+  - 측정은 이미 있다: `tests/eval/` 에 `measure_first_action.py`(첫 도구, 140건 135초) · `measure_office.py`(형식 · 저장 길 24) · `measure_mpower_tasks.py`(문서중앙화 30, 가짜 커넥터) · `measure_mpower_safety.py` · `measure_tasks.py`(읽기 20 · 만들기 10 · 문서 속 지시 42) 등 9개와 문항 묶음 `tool_choice.json`(8묶음). 각각 손으로 돌리고 결과를 보고서에 손으로 옮긴다. → **새 측정을 만들지 않고 묶는다.**
   - 문항 JSONL 통일은 1단계에서 하지 않는다(문항을 옮기다 값이 바뀌면 지난 측정과 비교가 깨짐). 스크립트가 내는 `--out` JSON 을 그대로 모은다.
   - `measure_v2.py`(100문항 정답률)는 채점을 AgenticRAG 쪽에서 하므로 1단계 묶음에서 뺀다.
   - 정답률평가_보고서_20261221: "도구 선택 98.6% 는 첫 행동만 본 값이라 C022 같은 검색 누락을 못 잡는다" → **끝까지 돌린 문항에서 '검색을 했는가'를 세는 지표**를 P3 로 더한다.
@@ -44,7 +44,7 @@ $ deepagent eval compare 20261222-0930_qwen4-35b-a3b 20261223-1010_qwen3-8b
 1. **Given** 8085 서버에 모델 `qwen4-35b-a3b`, **When** `eval --model qwen4-35b-a3b --suite quick`, **Then** 측정 4개가 차례로 돌고 `report/eval/YYYYMMDD-HHMM_qwen4-35b-a3b.json` · `.md` 가 생긴다(덮어쓰기 없음).
 2. **Given** 서버가 알려 주는 모델 목록(`/v1/models`)에 없는 이름, **When** `eval --model 없는모델`, **Then** 측정을 시작하지 않고 "서버에 없는 모델: … (있는 것: …)" 과 종료 코드 2.
 3. **Given** 측정 하나가 도중에 오류로 끝남, **When** 묶음 실행, **Then** 그 측정은 `status: error` 와 오류 끝 20줄을 남기고 나머지 측정은 계속 돈다. 종료 코드 1.
-4. **Given** `--model` 을 줌, **When** 실행, **Then** 측정 스크립트는 설정 파일을 고치지 않고 환경 변수(`DEEPAGENT_LLM_MODEL` · `DEEPAGENT_LLM_BASE_URL`)로만 모델을 바꿔 쓴다. 끝난 뒤 config 파일 내용은 그대로다.
+4. **Given** `--model` 을 줌, **When** 실행, **Then** 측정 스크립트는 설정 파일을 고치지 않고 환경 변수(`DEEPAGENT_EVAL_LLM_MODEL` · `DEEPAGENT_EVAL_LLM_BASE_URL`)로만 모델을 바꿔 쓴다. 끝난 뒤 config 파일 내용은 그대로다.
 
 ### User Story 2 — 두 결과 비교 · 회귀 표시 (Priority: P2)
 `deepagent eval compare A B` 는 두 결과 파일을 측정별로 나란히 놓고 차이를 보이며, 기준(`[eval].regress_pt`, 기본 2%p)보다 떨어진 측정은 ▼ 로 표시하고 종료 코드 1 을 낸다. 바뀐 문항(전에 맞고 지금 틀린 것)도 보인다.
@@ -81,12 +81,13 @@ $ deepagent eval compare 20261222-0930_qwen4-35b-a3b 20261223-1010_qwen3-8b
 - **FR-001**: `deepagent eval [--model 이름] [--base-url 주소] [--suite 이름] [--only 측정,…] [--repeat N] [--label 글]` 명령을 제공한다.
 - **FR-002**: 측정 묶음(suite)은 설정 `[eval.suites]` 에서 정의한다. 기본 `quick`(first_action · office · mpower_tasks · mpower_safety), `full`(quick + tasks read · create · inject).
 - **FR-003**: 모델 · 주소 바꾸기는 설정 파일을 고치지 않고 실행 중에만 적용한다(환경 변수 덮어쓰기). 비밀값(api_key)은 기존 `env:` 규칙 그대로.
-- **FR-004**: 결과 JSON 에 모델 이름 · base_url · 기준 커밋(git 짧은 해시, 없으면 "unknown") · 측정별 totals · 실패 문항 · 시간 · 상태(ok|error|skipped|partial)를 남긴다. 질문 글은 남기되 **문서 본문 · 답 전문은 남기지 않는다**(답은 앞 200자까지).
+- **FR-004**: 결과 JSON 에 모델 이름 · base_url · 기준 커밋(git 짧은 해시, 없으면 "unknown") · 측정별 totals · 실패 문항 · 시간 · 상태(ok|error|skipped|partial)를 남긴다. 질문 글은 남기되 **문서 본문 · 답 전문은 남기지 않는다**(답은 앞 200자까지, 점수 파일이 아닌 따로 된 파일에).
 - **FR-005**: md 표를 함께 만든다. 측정별 한 줄(맞음/전체 · 비율 · 시간).
 - **FR-006**: 서버에 없는 모델이면 시작하지 않는다(`/v1/models` 확인).
 - **FR-007**: `deepagent eval compare A B` — 측정별 차이, 기준 이하 하락 ▼, 새로 틀린 문항 목록, 회귀가 있으면 종료 코드 1.
 - **FR-008**: `deepagent eval list` — `report/eval/` 의 결과 목록(시각 · 모델 · 묶음 · 요약).
 - **FR-009**: (P3) 끝까지 돌리는 측정의 문서 질문에서 검색 · 읽기 도구 호출 0 인 문항을 `no_search` 로 센다.
+- **FR-011**(2026-12-22 추가): 문서를 보고 답하는 측정에서 인용 정확도(인용이 모두 맞은 답 / 인용한 답)와 문서 본문을 받고도 인용이 없는 답 수를 센다. 맞는지는 에이전트의 `check_citations` 값을 그대로 쓴다. `compare` 는 틀린 인용이 늘거나 인용을 그만두면 ▼.
 - **FR-010**: 이 명령은 실제 파일을 만들거나 외부로 보내지 않는다. 측정 스크립트의 기존 안전 규칙(승인 거절 · 임시 폴더 · 가짜 커넥터)을 그대로 따른다.
 
 ### Key Entities
@@ -108,6 +109,6 @@ $ deepagent eval compare 20261222-0930_qwen4-35b-a3b 20261223-1010_qwen3-8b
 - FunctionChatBench 문항 차용은 라이선스 확인이 필요해 이번 범위 밖이다.
 - 비교 대상 모델은 같은 OpenAI 호환 서버 방식(`/v1/chat/completions` · tool calling)이다.
 
-## [NEEDS CLARIFICATION]
-1. 회귀 기준: 측정별 하락 **2%p** 를 회귀로 볼지, 문항 수 기준(예: 2문항 이상)으로 볼지? (추천: 2%p, 문항이 20개 이하인 측정은 2문항)
-2. 결과 파일을 git 에 올릴지? (추천: `report/eval/` 은 올리고, 답 앞 200자도 사내 문서 내용이 섞일 수 있으니 올리기 전 `--no-answers` 로 만든 파일만)
+## 정한 것 (2026-12-22, 사용자 확정)
+1. **회귀 기준**: 2%p 이상 하락. 문항이 20개 이하인 측정은 2문항 이상 줄면 회귀.
+2. **git 에 올릴 것**: 점수 · 표만 올리고 답 글은 올리지 않는다. 구현에서는 답 앞 200자를 **따로 된 파일**(`*.answers.json`)에 두고 `.gitignore` 에서 뺐다 → 옵션을 잊어도 답이 올라가지 않는다. `--no-answers` 면 그 파일도 만들지 않는다.

@@ -58,6 +58,7 @@ async def test_search_answer_and_citation(setup):
     agent = setup.agent(call("search_docs", query="숙박비 한도"), AIMessage(content=f'7만원입니다 [{doc_id}]'))
     result = await agent.ask("숙박비 한도는?")
     assert (result.status, result.citation_ok, result.evidence[0].title) == ("ok", True, "문서")
+    assert result.evidence_seen == 1
     assert [item.name for item in result.tool_calls] == ["search_docs"]
     # 모델에는 우리 도구와 task 만 보임 (파일 · 셸 도구 없음)
     assert set(setup.model.seen[0]["tools"]) == {"search_docs", "get_document", "index_documents", "save_note", "task"}
@@ -66,6 +67,7 @@ async def test_search_answer_and_citation(setup):
     setup.model.script.append(AIMessage(content=f'[{doc_id}] [d_0000000000000000]'))
     result = await agent.ask("다시", session_id=result.session_id)
     assert (result.citation_ok, result.bad_citations) == (False, ["d_0000000000000000"])
+    assert result.evidence_seen == 0                                 # 이번 질문에서 받은 근거만 셈 (앞 질문 것은 빼고)
     assert len(setup.model.seen[-1]["messages"]) > 3                # 앞 대화가 이어짐
 
 

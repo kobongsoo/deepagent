@@ -537,6 +537,7 @@ class DocAgent:
             if evidence not in known:
                 known.append(evidence)
         result.evidence, result.bad_citations, result.citation_ok = check_citations(answer=result.answer, known=known)
+        result.evidence_seen = len(set(evidence.doc_id for evidence in scope.evidence))     # [bong][2026-12-22] DA-012
         result.run_id = scope.run_id
         result.degraded = scope.degraded
         result.tool_calls = scope.tool_calls

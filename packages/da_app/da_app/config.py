@@ -2,13 +2,16 @@
 # 설정 읽기 — config/config.toml + config.local.toml
 # - 상대경로는 deepagent 폴더(설정 파일이 있는 config/ 의 위) 기준
 # - "env:이름" 은 환경변수 값으로 바꾼다
+# - [bong][2026-12-23] 관리자 정책(policy.toml)이 있으면 맨 마지막에 덮는다 (DA-014)
 #----------------------------------------------------------------------
 import os
 import tomllib
 
 from da_core import ConfigError
 
-__all__ = ["load_config", "check_db_name", "DEFAULT_CONFIG_PATH"]
+from .policy import POLICY_KEY, apply_policy, default_policy_path, known_values, policy_report, read_policy
+
+__all__ = ["load_config", "check_db_name", "DEFAULT_CONFIG_PATH", "EVAL_MODEL_ENV", "EVAL_BASE_URL_ENV"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -17,6 +20,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(o
 DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "config", "config.toml")
 LOCAL_CONFIG_NAME = "config.local.toml"
 ENV_PREFIX = "env:"
+# [bong][2026-12-22] 평가(deepagent eval)가 하위 프로세스에만 넣는 값 => 설정 파일을 고치지 않고 모델만 바꿔 잼 (DA-012)
+EVAL_MODEL_ENV = "DEEPAGENT_EVAL_LLM_MODEL"
+EVAL_BASE_URL_ENV = "DEEPAGENT_EVAL_LLM_BASE_URL"
 FORBIDDEN_DB_PREFIX = "agentic_rag"         # AgenticRAG 운영 DB 를 실수로 덮어쓰지 않게 막는 이름
 
 # 절대경로로 바꿀 값 (절 경로, 키)
@@ -104,12 +110,25 @@ def check_db_name(db_name:str):
         raise ConfigError(f'AgenticRAG DB 는 쓸 수 없음:{db_name} (deepagent 전용 DB 이름을 쓰세요)')
 
 
+# [bong][2026-12-23] 회사 밖 모델 평가를 막은 정책이면, 평가용 환경변수의 회사 밖 주소도 거부 (DA-014 FR-010)
+def _check_eval_address(config:dict):
+    from .mpower_setup import is_internal_address
+
+    report = policy_report(config)
+    if report.eval_allow_external is not False or os.environ.get(EVAL_BASE_URL_ENV, "") == "":
+        return
+    internal_hosts = config.get("mpower", {}).get("internal_hosts", [])
+    if not is_internal_address(url=os.environ[EVAL_BASE_URL_ENV], internal_hosts=internal_hosts):
+        raise ConfigError(f'관리자 정책으로 외부 모델 평가를 막았습니다 (환경변수 {EVAL_BASE_URL_ENV})')
+
+
 #----------------------------------------------------------------------
 # 설정 읽기
 # -option : path = 설정 파일 (default=None → deepagent/config/config.toml)
+# [bong][2026-12-23] -option : policy_path = 관리자 정책 파일 (default=None → 운영체제마다 고정된 곳). 시험만 넘긴다 (DA-014 FR-002)
 # -out: config:dict (잘못되면 ConfigError)
 #----------------------------------------------------------------------
-def load_config(path:str | None=None)->dict:
+def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     if path is None:
         path = DEFAULT_CONFIG_PATH
     if not os.path.isfile(path):
@@ -122,8 +141,22 @@ def load_config(path:str | None=None)->dict:
     if os.path.isfile(local_path):
         config = _deep_merge(config, _read_toml(local_path))
 
+    # [bong][2026-12-22] 평가할 모델 · 주소 덮기 (이 두 키만, DA-012)
+    for env_name, key in [(EVAL_MODEL_ENV, "model"), (EVAL_BASE_URL_ENV, "base_url")]:
+        if os.environ.get(env_name, "") != "":
+            config.setdefault("llm", {})[key] = os.environ[env_name]
+
     # 2) 환경변수 풀기
     config = _resolve_env(config)
+
+    #==============================================================
+    # [bong][2026-12-23] 관리자 정책 (DA-014) => 사용자 값이 모두 정해진 뒤, 값 검사 · 경로 바꾸기 앞에서
+    #==============================================================
+    config.pop(POLICY_KEY, None)                        # 설정 파일에 적어 정책이 있는 척하지 못하게
+    policy = read_policy(default_policy_path() if policy_path is None else policy_path)
+    if policy is not None:
+        config[POLICY_KEY] = apply_policy(config=config, policy=policy, known=known_values(_read_toml(DEFAULT_CONFIG_PATH)))
+        _check_eval_address(config)
 
     # 3) 꼭 있어야 하는 값 확인
     for section_name, key in REQUIRED_KEYS:

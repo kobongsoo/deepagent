@@ -17,7 +17,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["da_app", "da_app.schedule", "da_app.web"]     # [bong][2026-12-21] 하위 패키지 (DA-011 · DA-010)
+packages = ["da_app", "da_app.eval", "da_app.schedule", "da_app.web"]     # [bong][2026-12-22] 하위 패키지 (DA-010 ~ 012)
 
 [tool.setuptools.package-data]
 "da_app.web" = ["static/*"]                                  # [bong][2026-12-21] 웹 화면 파일 (DA-010)

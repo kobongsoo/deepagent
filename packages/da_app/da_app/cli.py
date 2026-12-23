@@ -12,6 +12,8 @@
 #          .venv/bin/deepagent schedule add --every "월 09:00" "이번 주 바뀐 규정을 요약해줘"   (예약, DA-011)
 #          .venv/bin/deepagent schedule list | rm sch_01 | run sch_01
 #          .venv/bin/deepagent web                        (브라우저 화면, 이 컴퓨터에서만, DA-010)
+#          .venv/bin/deepagent eval --suite quick         (모델 평가 묶음 재기, 저장소 폴더에서만, DA-012)
+#          .venv/bin/deepagent eval compare 앞결과 뒤결과 | eval list
 # - 출력 : 답은 stdout, 진행 상황은 stderr
 # - 종료 코드 : 0 정상 · 1 실행 오류 · 2 설정 · 서버 연결 오류 · 3 상한 도달 · 130 사용자가 중단
 #----------------------------------------------------------------------
@@ -32,6 +34,7 @@ from .config import check_db_name, find_old_settings, load_config
 from .doctor import TRACING_VARIABLES, run_doctor
 from .history import (MIN_RUN_PREFIX, STATUS_VALUES, as_json_lines, filter_runs, find_run, format_candidates, format_list,
                       format_run)
+from .policy import STANDARD_BLOCKS, check_output_dir, is_tool_blocked, policy_notices, policy_report, refuse_locked_argument
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -104,6 +107,21 @@ def _make_parser()->argparse.ArgumentParser:
     run_parser = schedule_commands.add_parser("run", parents=[common], help="예약 하나를 지금 실행")
     run_parser.add_argument("schedule_id", help="예약 ID (예: sch_01)")
     run_parser.add_argument("--scheduled", action="store_true", help="OS 스케줄러가 부름 (예정보다 많이 늦으면 건너뜀)")
+    # [bong][2026-12-22] 모델 평가 (DA-012) => 측정 스크립트가 기본 설정 파일을 읽으므로 --config · --db · --groups 는 받지 않음
+    eval_parser = commands.add_parser("eval", help="모델 평가 묶음 재기 · 두 결과 견주기 (저장소 폴더에서만)")
+    eval_parser.add_argument("action", nargs="?", default="run", choices=["run", "compare", "list"], help="run(기본) · compare · list")
+    eval_parser.add_argument("names", nargs="*", default=[], help="compare 할 결과 이름 두 개 (앞부분만 써도 됨)")
+    eval_parser.add_argument("--model", default="", help="잴 모델 (서버가 알려 주는 이름, 끝 이름만 써도 됨. 기본: 설정의 모델)")
+    eval_parser.add_argument("--base-url", default="", help="모델 서버 주소 (기본: 설정의 주소)")
+    eval_parser.add_argument("--suite", default="quick", help="묶음 이름 — 설정 [eval.suites] (기본 quick)")
+    eval_parser.add_argument("--only", default="", help="묶음 대신 이 측정만, 쉼표로 (예: office,first_action)")
+    eval_parser.add_argument("--repeat", type=int, default=1, help="측정마다 되풀이할 수 (기본 1)")
+    eval_parser.add_argument("--label", default="", help="결과에 적어 둘 짧은 메모")
+    eval_parser.add_argument("--no-answers", action="store_true", help="답 앞부분을 적은 파일을 만들지 않음")
+    eval_parser.add_argument("--allow-external", action="store_true", help="사내 밖의 모델 서버도 허락 (문서 글이 밖으로 나감)")
+    eval_parser.add_argument("--json", action="store_true", help="compare · list 를 JSON 으로")
+    eval_parser.add_argument("--quiet", action="store_true", help="진행 상황을 보이지 않음")
+    eval_parser.set_defaults(config=None, db=None, groups=None)
     return parser
 
 
@@ -121,10 +139,12 @@ def _split_groups(text:str)->list[str]:
 # 설정에 명령줄 인자 덮어쓰기
 def _apply_arguments(config:dict, args):
     if args.db is not None:
+        refuse_locked_argument(config=config, full_key="mongo.db", argument="--db")      # [bong][2026-12-23] DA-014
         check_db_name(args.db)
         config["mongo"]["db"] = args.db
     if args.groups is not None:
         section_name = "index" if args.command == "index" else "acl"
+        refuse_locked_argument(config=config, full_key=f'{section_name}.groups', argument="--groups")
         config.setdefault(section_name, {})["groups"] = _split_groups(args.groups)
 
 
@@ -345,7 +365,9 @@ class Commands:
 
     def _make_recorder(self)->JsonlRecorder:
         trace = self.config.get("trace", {})
-        return JsonlRecorder(folder=trace.get("dir", "logs"), save_text=trace.get("save_text", False))
+        report = policy_report(self.config)             # [bong][2026-12-23] 어떤 정책으로 돌았는지 기록에 (DA-014 FR-013)
+        return JsonlRecorder(folder=trace.get("dir", "logs"), save_text=trace.get("save_text", False),
+                             policy_sha=report.sha256 if report is not None else "")
 
     #------------------------------------------------------------------
     # [bong][2026-12-21] schedule run (DA-011) — 읽기 전용 에이전트로 묻고 결과 md 저장
@@ -362,6 +384,8 @@ class Commands:
         if item is None:
             print(f'[error]예약이 없습니다: {self.args.schedule_id}', file=sys.stderr)
             return EXIT_ERROR
+        # [bong][2026-12-23] 등록한 뒤 정책이 생겼을 수 있어 실행할 때도 봄 (DA-014)
+        check_output_dir(report=policy_report(self.config), output_dir=item["output_dir"], label=f'예약 {item["id"]} 의 결과 폴더')
         # 등록한 뒤 설정 · 결과 폴더가 맥 보호 폴더로 바뀌었으면 열지 않고 멈춤 (열면 허락을 기다리며 끝나지 않음)
         found = protected_paths(config=self.config, output_dir=item["output_dir"])
         if len(found) > 0:
@@ -519,6 +543,10 @@ class Commands:
             print('이렇게 쓰세요: /mpower index "프로젝트/폴더 이름" · /mpower status · /mpower forget "프로젝트/폴더 이름" '
                   '(폴더를 빼면 전체)', file=sys.stderr)
             return
+        # [bong][2026-12-23] 색인은 도구가 아니라 명령이라 따로 막음. 보기 · 지우기는 됨 (DA-014)
+        if command == "index" and is_tool_blocked(config=self.config, name="mpower"):
+            print("[error]문서중앙화는 관리자 정책으로 꺼져 있어 색인하지 않습니다", file=sys.stderr)
+            return
         try:
             if command == "index":
                 self._index_mpower(folder)
@@ -656,6 +684,11 @@ class Commands:
     # -out: ok:bool
     #------------------------------------------------------------------
     def _connect_mpower(self)->bool:
+        # [bong][2026-12-23] 쓸 수 있는 문서중앙화 도구가 하나도 없게 정책이 막았으면 연결하지 않음 (DA-014)
+        can_save = "mpower_save" in self.config["tools"]["enabled"]
+        if is_tool_blocked(config=self.config, name="mpower") and not can_save:
+            print("[error]문서중앙화는 관리자 정책으로 꺼져 있습니다", file=sys.stderr)
+            return False
         try:
             places = self._run(self.app.approve_mpower())
         except MpowerError as e:
@@ -668,12 +701,14 @@ class Commands:
 
     def _show_connected(self, places:str)->bool:
         print(f'연결했습니다. 볼 수 있는 곳: {places}', file=sys.stderr)
-        if self.app.mpower.link.can_index():
+        if self.app.mpower.link.can_index() and not is_tool_blocked(config=self.config, name="mpower"):       # [bong][2026-12-23] DA-014
             print("색인한 폴더는 본문에서도 찾습니다.", file=sys.stderr)
             self._sync_mpower()
         if self.app.mpower.link.can_save():                     # [bong][2026-12-20]
             print("내 폴더에 새 문서를 저장할 수 있습니다. 파일마다 브라우저에서 내용을 보여 주고 묻습니다.", file=sys.stderr)
-        if not self._is_mpower_block_on():
+        if is_tool_blocked(config=self.config, name="mpower"):
+            print("[주의] 문서중앙화 읽기 도구는 관리자 정책으로 꺼져 있습니다", file=sys.stderr)
+        elif not self._is_mpower_block_on():
             print("[주의] 문서중앙화 도구가 꺼져 있습니다. 설정 [tools].enabled 에 \"mpower\" 를 더하고 다시 시작하세요", file=sys.stderr)
         return True
 
@@ -712,10 +747,22 @@ class Commands:
                 first_line = description_by_name[spec.name].strip().split("\n")[0]
                 rows.append({"block": loaded.info.name, "tool": spec.name, "side_effect": spec.side_effect,
                              "description": first_line})
+        # [bong][2026-12-23] 관리자 정책이 막은 블록 (DA-014 FR-012) => 정책이 없으면 줄이 늘지 않음
+        report = policy_report(self.config)
+        if report is not None:
+            reasons = {item["name"]: item["reason"] for item in report.removed_tools}
+            for name in STANDARD_BLOCKS:                # 켜지 않은 것도, 켜도 소용없음을 미리 알림
+                if name not in reasons and is_tool_blocked(config=self.config, name=name):
+                    reasons[name] = "관리자가 끈 도구"
+            for name, reason in reasons.items():
+                rows.append({"block": name, "tool": name, "side_effect": "", "description": reason, "locked": True})
         if self.args.json:
             print(json.dumps(rows, ensure_ascii=False, indent=2))
             return EXIT_OK
         for row in rows:
+            if row.get("locked", False):                # [bong][2026-12-23] DA-014
+                print(f'{row["tool"]}  (정책으로 잠김 — {row["description"]})')
+                continue
             print(f'{row["tool"]}  (블록 {row["block"]}, {row["side_effect"]})\n    {row["description"]}')
         return EXIT_OK
 
@@ -735,6 +782,8 @@ class Commands:
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
+        if self.args.port is not None:
+            refuse_locked_argument(config=self.config, full_key="web.port", argument="--port")       # [bong][2026-12-23] DA-014
         host = settings["host"]
         start_port = settings["port"] if self.args.port is None else self.args.port
         port = find_free_port(host=host, start=start_port)
@@ -929,6 +978,9 @@ def main(argv:list[str] | None=None)->int:
         for notice in find_old_settings(config):        # [bong][2026-12-19] DA-007
             notify(f'[알림] {notice}')
         _apply_arguments(config=config, args=args)
+        if args.command in ["chat", "web"]:             # [bong][2026-12-23] 정책으로 빠진 도구 · 폴더 (DA-014 FR-012)
+            for notice in policy_notices(config):
+                notify(f'[알림] {notice}')
         if args.command == "history":                    # [bong][2026-12-21] 기록만 읽으므로 App(서버 · DB)을 만들지 않음 (DA-008)
             return run_history(config=config, args=args)
         if args.command == "sessions":                   # [bong][2026-12-21] 저장 파일만 봄 (DA-001 T016)
@@ -937,6 +989,9 @@ def main(argv:list[str] | None=None)->int:
         if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
             return _schedule_admin(config=config, args=args)
         tracing_before = _disable_tracing(config)
+        if args.command == "eval":                       # [bong][2026-12-22] 측정은 하위 프로세스가 함 (DA-012)
+            from .eval_cli import run_eval
+            return run_eval(config=config, args=args, notify=notify)
         return Commands(config=config, args=args, notify=notify, tracing_before=tracing_before).run()
     except ConfigError as e:
         print(f'[error]설정 오류: {e}', file=sys.stderr)

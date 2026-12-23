@@ -211,6 +211,7 @@ class AgentResult(BaseModel):
     evidence:list[Evidence] = []                # 답이 인용한 문서
     citation_ok:bool | None = None              # 인용이 모두 실제 도구 결과에 있었는지 (인용이 없으면 None)
     bad_citations:list[str] = []                # 도구 결과에 없던 인용
+    evidence_seen:int = 0                       # [bong][2026-12-22] 이 질문에서 도구가 돌려준 근거 문서 수 => 근거를 받고도 인용하지 않은 답을 가리려고 (DA-012)
     degraded:list[str] = []
     tool_calls:list[ToolCallRecord] = []
     model_calls:int = 0

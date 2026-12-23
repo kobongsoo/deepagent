@@ -15,3 +15,7 @@ build/
 
 # [bong][2026-12-19] 회사 문서는 저장소에 담지 않는다 (DA-007 T001)
 /문서/
+
+# [bong][2026-12-22] 평가 결과 중 답 글 (사내 문서 글이 섞일 수 있음, DA-012)
+report/eval/*.answers.json
+report/eval/*.tmp
