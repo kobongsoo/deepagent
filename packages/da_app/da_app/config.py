@@ -19,9 +19,11 @@ __all__ = ["load_config", "check_db_name", "DEFAULT_CONFIG_PATH", "EVAL_MODEL_EN
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "config", "config.toml")
 LOCAL_CONFIG_NAME = "config.local.toml"
+GRADE_TOOL = "grade"            # [bong][2026-12-23] 문서 등급 확인 블록의 이름 [tools.grade] (DA-018)
 ENV_PREFIX = "env:"
 # [bong][2026-12-22] 평가(deepagent eval)가 하위 프로세스에만 넣는 값 => 설정 파일을 고치지 않고 모델만 바꿔 잼 (DA-012)
 EVAL_MODEL_ENV = "DEEPAGENT_EVAL_LLM_MODEL"
+EVAL_MEMORY_ENV = "DEEPAGENT_EVAL_MEMORY"         # [bong][2026-12-23] 평가할 때만 쓸 사용자 지침 파일 (DA-016)
 EVAL_BASE_URL_ENV = "DEEPAGENT_EVAL_LLM_BASE_URL"
 FORBIDDEN_DB_PREFIX = "agentic_rag"         # AgenticRAG 운영 DB 를 실수로 덮어쓰지 않게 막는 이름
 
@@ -123,6 +125,25 @@ def _check_eval_address(config:dict):
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-23] 문서 등급 확인 도구의 설정 맞추기 (DA-018)
+# - 등급 검사([guard.classify])가 꺼져 있으면 켤 도구에서 뺌 => 스위치는 하나, 쓸 수 없는 도구를 모델에 보이지 않음
+# - 파일 읽기 도구(read)가 꺼져 있어도 뺌 => 관리자가 읽기를 막았는데 등급 확인으로 파일을 여는 길이 남지 않게
+# - 읽기 폴더 · 상한은 [tools.read] 값을 베낌 => 관리자 정책이 폴더를 줄인 뒤에 불러야 함
+#----------------------------------------------------------------------
+def _prepare_grade_tool(config:dict):
+    tools = config.get("tools", {})
+    enabled = tools.get("enabled")
+    if not isinstance(enabled, list) or GRADE_TOOL not in enabled:
+        return
+    is_classify_on = config.get("guard", {}).get("classify", {}).get("enabled") is True
+    if not is_classify_on or "read" not in enabled:
+        tools["enabled"] = [name for name in enabled if name != GRADE_TOOL]
+        return
+    read_settings = {key: value for key, value in tools.get("read", {}).items() if key != "block"}
+    tools[GRADE_TOOL] = {**tools.get(GRADE_TOOL, {}), **read_settings}
+
+
+#----------------------------------------------------------------------
 # 설정 읽기
 # -option : path = 설정 파일 (default=None → deepagent/config/config.toml)
 # [bong][2026-12-23] -option : policy_path = 관리자 정책 파일 (default=None → 운영체제마다 고정된 곳). 시험만 넘긴다 (DA-014 FR-002)
@@ -147,6 +168,10 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
             config.setdefault("llm", {})[key] = os.environ[env_name]
 
     # 2) 환경변수 풀기
+    # [bong][2026-12-23] 등급 서버의 키는 환경변수로만 (DA-015 FR-007) => 설정 파일에 적힌 키가 남거나 복사되지 않게. 오류에 키를 보이지 않음
+    grade_api_key = str(config.get("guard", {}).get("classify", {}).get("api_key", ""))
+    if grade_api_key != "" and not grade_api_key.startswith(ENV_PREFIX):
+        raise ConfigError('[guard.classify].api_key 는 파일에 바로 적지 않고 "env:환경변수이름" 으로 적어야 함')
     config = _resolve_env(config)
 
     #==============================================================
@@ -157,6 +182,8 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     if policy is not None:
         config[POLICY_KEY] = apply_policy(config=config, policy=policy, known=known_values(_read_toml(DEFAULT_CONFIG_PATH)))
         _check_eval_address(config)
+
+    _prepare_grade_tool(config)
 
     # 3) 꼭 있어야 하는 값 확인
     for section_name, key in REQUIRED_KEYS:
@@ -175,4 +202,7 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
             section = section.get(name, {})
         if section.get(key):
             section[key] = os.path.normpath(os.path.join(root, section[key]))
+    recipe_dirs = config.get("recipes", {}).get("dirs")             # [bong][2026-12-23] 레시피 폴더는 목록 (DA-013)
+    if isinstance(recipe_dirs, list) and all(isinstance(folder, str) for folder in recipe_dirs):
+        config["recipes"]["dirs"] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in recipe_dirs]
     return config

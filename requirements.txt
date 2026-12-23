@@ -15,6 +15,8 @@ python-docx==1.2.0
 lxml==6.2.1
 starlette==1.10.0       # [bong][2026-12-21] 웹 화면 서버 (DA-010)
 uvicorn==0.55.0         # [bong][2026-12-21] 웹 화면 서버 실행 (DA-010)
+mcp==2.3.0              # [bong][2026-12-23] 검색 도구 MCP 서버 (DA-017)
+pyyaml==6.0.4            # [bong][2026-12-23] 레시피 머리말 (DA-013)
 pytest==9.2.0
 pytest-asyncio==1.5.0
 

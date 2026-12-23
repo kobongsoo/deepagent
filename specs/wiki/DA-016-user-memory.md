@@ -31,8 +31,8 @@ tags:
 | 이름 | 종류 | 있는 곳 |
 |---|---|---|
 | `deepagent memory show · edit · rm · path` | CLI 명령 | `packages/da_app/da_app/cli.py` |
-| `load_memory` · `save_memory` · `find_secret_lines` | 메모리 파일 읽기 · 쓰기 | `packages/da_app/da_app/memory_file.py` |
-| `MEMORY_HEADER` · `settings["memory_text"]` | 지시문 단락 | `packages/da_agent/da_agent/agent.py` |
+| `load_memory` · `create_template` · `find_secret_lines` | 메모리 파일 읽기 · 견본 만들기 | `packages/da_app/da_app/memory_file.py` |
+| `memory_section` · `RunScope.memory_text` | 지시문 단락 | `packages/da_agent/da_agent/memory_prompt.py` · `guard.py` |
 | `write_rag_answer(memory_text=…)` | 답 전용 단계 지시문 | `packages/da_agent/da_agent/rag_answer.py` |
 | `memory_chars` · `memory_hash` | 실행 기록 칸 | `packages/da_adapters/da_adapters/recorder.py` |
 | `[memory]` | 설정 | `config/config.toml` |
@@ -40,7 +40,7 @@ tags:
 # 핵심 결정
 
 * 메모리는 사람이 쓴 짧은 지침만 담는다. 에이전트에게 메모리를 쓰는 도구를 주지 않는다.
-* deepagents `MemoryMiddleware` 는 쓰지 않는다 — 그 안내문이 `edit_file` 저장을 시키고, deepagent 는 디스크를 건드리지 않는 `StateBackend` 를 쓴다. 앱이 파일을 읽어 지시문 끝에 붙인다.
+* deepagents `MemoryMiddleware` 는 쓰지 않는다 — 그 안내문이 `edit_file` 저장을 시키고, deepagent 는 디스크를 건드리지 않는 `StateBackend` 를 쓴다. 앱이 질문마다 파일을 읽어 지시문 끝에 붙인다(대화 중에 고쳐도 다음 질문부터).
 * 주 에이전트와 답 전용 단계(`rag_answer`) 지시문에 넣는다. 하위 에이전트에는 넣지 않는다.
 * 대화 이어가기 저장소(DA-001 US3)와 섞지 않는다. 실행 기록에는 글자 수와 해시만 남긴다.
 * 비밀값처럼 보이는 줄은 넣지 않고 경고한다. eval 은 기본으로 메모리를 끈다.

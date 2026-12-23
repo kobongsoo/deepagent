@@ -115,3 +115,13 @@ deepagent history --source mcp
 | 다른 클라이언트의 과도한 호출로 GPU · 리랭커 서버 부하 | `max_calls_per_minute`, `[tools.rag].max_top_k` 그대로 |
 | `mcp` SDK 판 변경(2.x API) | 판 고정(`mcp==2.3.0`), 서버 감싸기를 `server.py` 한 곳에 모음 |
 | 문서중앙화 커넥터 MCP와 혼동 | 사용설명서 · 카드에 "문서중앙화 문서는 mpower-connector MCP, deepagent 색인은 이 서버"를 표로 적음 |
+
+## 구현 메모 (2026-12-23) — 조사 결과와 계획에서 달라진 것
+
+- **SDK (T001)**: `mcp 2.3.0` 의 저수준 `Server(on_list_tools=…, on_call_tool=…)` 를 썼다. 인자 스키마를 dict 로 그대로 넘길 수 있다(`tool.tool_call_schema.model_json_schema()`). 시험은 SDK 의 `Client` 로 한다. 서버 객체를 바로 넣으면 같은 프로세스에서, `StdioServerParameters` 를 넣으면 다른 프로세스로 붙는다.
+- **stdout (T002)**: SDK 의 `stdio_server()` 가 도는 동안 fd 1 을 stderr 로 돌린다. `sys.stdout` 을 따로 감싸지 않았다(파서 같은 C 라이브러리의 글까지 막힘). 도구가 stdout 에 글을 찍는 시험으로 확인했다.
+- **질문 그대로 검색 (T002)**: `scope.question` 이 비면 건너뛴다. 첫 호출도 받은 검색어로만 찾는다.
+- **블록은 필요한 것만**: `load_blocks(read_only=True)` 로 모두 만들지 않고, 먼저 `block_infos` 로 도구 목록만 본 뒤 내보낼 도구가 든 블록만 만든다.
+- **시작 점검**: `check_index_addresses` 는 문서중앙화용 문구를 내므로 `check_mcp_clients` 안에서 임베딩 · 리랭커 주소를 따로 본다. `allow_external_llm = true` 면 이 점검들을 건너뛴다.
+- **오류 판정**: 블록은 실패를 `오류:` 로 시작하는 글로 돌려준다. 그 글은 `isError` 로 바꾼다. 저장소 오류의 자세한 글(주소가 들 수 있음)은 stderr 에만 낸다.
+- **정한 것(스펙의 물음)**: 관리자 확인 키를 둠 · `read_document` 는 설정으로만 · 그룹마다 서버를 따로 띄움. 모두 스펙의 권장안이다.

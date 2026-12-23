@@ -1,6 +1,6 @@
 # Implementation Plan: DA-015 저장 전 보안 등급 검사 (moai_decide 연계)
 
-- **Spec**: [spec.md](spec.md) · **작성일**: 2026-12-23 · **상태**: Draft
+- **Spec**: [spec.md](spec.md) · **작성일**: 2026-12-23 · **상태**: 구현 끝 (2026-12-23)
 - **기준 커밋**: deepagent `9b6796d` (맥북 로컬) · moai_decide `c66c19b` · **백로그 ID**: DP-013
 
 ## Summary
@@ -147,3 +147,11 @@ decision = self.approver(name, args, reason, note=note)     # note 를 못 받�
 | 기록에 기밀 낱말이 남음 | 근거 낱말은 `save_text` 일 때만, SC-004 grep 측정 |
 | approver 시그니처 변경으로 옛 시험 · 외부 approver 깨짐 | `note` 는 키워드 인자, 못 받는 함수는 빼고 부름(Phase 0-1) |
 | 뒤쪽만 기밀인 긴 문서 | 잘린 사실을 카드에 표시, max_chunks 조정 가능. 서버 쪽 구간 판정(MD-026)은 2단계 |
+
+## 구현하며 달라진 것 (2026-12-23)
+- **`mpower_save` 는 `_decide` 를 지나지 않는다.** 승인을 커넥터의 브라우저 화면에서 묻기 때문이다. → `side_effect="external"` 도구는 `RunGuard.awrap_tool_call` 이 도구를 돌리기 전에 검사해 알림으로 보인다(웹은 접지 않고, `--quiet` 여도 보임).
+- `api_key` 기본값은 `""`. `env:MOAI_API_KEY` 를 기본으로 두면 그 환경변수가 없는 모든 PC 에서 프로그램이 시작되지 않는다. 파일에 바로 적은 키는 `config.py` 가 거절한다.
+- `take_approval` 은 그대로 두고 `take_grade` 를 따로 만들었다. `GradeNote` 의 `probs` · `policy_version` 은 쓰는 곳이 없어 넣지 않았다. 설정 읽기는 `da_app/grade_setup.py`, 등급 → 화면 글은 `da_core/grade.py`.
+- 회사 밖 주소 · 빈 주소는 조용히 끄지 않고 "확인 못 함"과 이유를 보인다(글은 보내지 않음).
+- 시험은 `tests/test_grade_check.py` 한 파일에 모았다.
+- Phase 0-3 실측: 1,500자 1조각 중앙 0.56초, 4조각 2.23초. BUSY 는 0번. 캐시는 0.0초. 동시 보내기와 표 머리줄 되풀이는 시험하지 않았다.

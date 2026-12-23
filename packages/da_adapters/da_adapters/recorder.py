@@ -34,7 +34,10 @@ class JsonlRecorder:
     # -in : question = 질문, result = AgentResult
     #------------------------------------------------------------------
     # [bong][2026-12-21] -option : schedule_id = 예약 실행이면 예약 ID (DA-011 FR-005, 사람이 실행하면 칸 없음)
-    def write(self, question:str, result:AgentResult, schedule_id:str=""):
+    # [bong][2026-12-23] -option : source = 'mcp' 면 다른 AI 클라이언트가 부른 것, client = 그 클라이언트가 알린 이름 (DA-017, 없으면 칸 없음)
+    # [bong][2026-12-23] -option : recipe = {'name', 'sha'} (DA-013, 레시피로 돌렸을 때만 칸이 생김)
+    def write(self, question:str, result:AgentResult, schedule_id:str="", source:str="", client:str="",
+              recipe:dict | None=None):
         now = datetime.now().astimezone()
         row = {"schema": RUN_SCHEMA_VERSION}                       # [bong][2026-12-21] 판 번호를 맨 앞에 (DA-008 FR-002)
         # [bong][2026-12-21] 답 고쳐 쓰기 칸(DA-001 T020b)은 남기지 않음
@@ -43,8 +46,17 @@ class JsonlRecorder:
         row["time"] = now.isoformat(timespec="seconds")
         row["question_chars"] = len(question)
         row["answer_chars"] = len(result.answer)
+        if result.memory_chars == 0:                                # [bong][2026-12-23] 지침을 쓰지 않은 실행은 칸 없음. 지침 글은 어느 때도 남기지 않음 (DA-016)
+            row.pop("memory_chars")
+            row.pop("memory_hash")
         if schedule_id != "":
             row["schedule_id"] = schedule_id
+        if recipe is not None:
+            row["recipe"] = recipe
+        if source != "":
+            row["source"] = source
+        if client != "":
+            row["client"] = client
         if self.policy_sha != "":
             row["policy_sha"] = self.policy_sha
         if self.save_text:
@@ -53,6 +65,7 @@ class JsonlRecorder:
             del row["answer"]
             for tool_call in row["tool_calls"]:
                 tool_call["args"] = sorted(tool_call["args"])       # 값은 빼고 인자 이름만
+                tool_call.pop("grade_keywords", None)               # [bong][2026-12-23] 근거 낱말도 문서의 글 (DA-015)
         try:
             os.makedirs(self.folder, exist_ok=True)
             file_path = os.path.join(self.folder, f'runs-{now:%Y%m%d}.jsonl')

@@ -34,7 +34,7 @@ tags:
 |---|---|---|
 | `deepagent recipe list · show · run` · chat `/recipe run · save` | CLI 명령 | `packages/da_app/da_app/cli.py` · `recipes/` |
 | `SKILL.md` (name · description · allowed-tools) | 레시피 파일 | `config/recipes/<이름>/` · `~/deepagent/레시피/<이름>/` |
-| `allowed_tools` | 에이전트 설정(도구 이름 필터) | `packages/da_agent/da_agent/agent.py` |
+| `make_agent(recipe=…)` · `settings["recipe"]` | 에이전트 설정(도구 이름 필터 · 단계) | `packages/da_agent/da_agent/agent.py` |
 | `RunGuard(allowed=…)` | 목록 밖 호출 거부 | `packages/da_agent/da_agent/guard.py` |
 | `[recipes]` | 설정 | `config/config.toml` |
 
@@ -43,6 +43,9 @@ tags:
 * 레시피 형식은 deepagents · 다른 AI 도구의 SKILL.md 와 같게 한다. 새 형식을 만들지 않는다.
 * 1단계는 사람이 이름으로 부르는 실행만. 모델이 레시피를 스스로 고르는 것은 2단계.
 * 레시피 도구만 모델에 주고(필터), 그래도 목록 밖을 부르면 guard 가 거부한다(이중 안전).
+* 레시피 본문은 시스템 지시에만 넣는다. 사용자 말로 넣으면 레시피에 적힌 폴더가 색인 승인을 건너뛴다.
+* 레시피가 도구를 한 번도 쓰지 않고 답하면 버리고 한 번 되돌린다. 앞 대화만 보고 답과 근거 번호를 지어내는 일이 있었다.
+* 레시피로 돌 때는 답 전용 단계와 답 길이 안내를 끈다. 레시피의 단계를 함께 주는 답 전용 단계도 만들어 재 보았으나 정답률 차이가 없어 기본은 끔이다. 하위 에이전트(`task`)는 레시피에 적었을 때만 준다.
 * 하위 에이전트로 실행하지 않고 메인 에이전트를 레시피 도구로 새로 만든다.
 * 쓰기 도구는 레시피 안에서도 매번 승인. 레시피 저장(/recipe save)도 승인 뒤 새 파일로만.
 

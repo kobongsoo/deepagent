@@ -29,7 +29,7 @@ class CreateToolBlock(ToolBlock):
         self.extensions:list[str] = []
 
     def info(self)->BlockInfo:
-        create_spec = ToolSpec(name="create_document", side_effect="write", for_subagents=False)
+        create_spec = ToolSpec(name="create_document", side_effect="write", for_subagents=False, review_arg="content")     # [bong][2026-12-23] review_arg : DA-015
         return BlockInfo(name="create", description="새 문서를 파일로 저장", tools=[create_spec])
 
     def prompt_rules(self)->str:

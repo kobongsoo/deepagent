@@ -22,7 +22,9 @@ import secrets
 import time
 from typing import Callable
 
-from da_core import AgentResult
+from da_core import AgentResult, grade_lines, is_grade_line
+
+from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 
 from ..app import is_mpower_connection_changed, next_read_connection
 
@@ -55,9 +57,11 @@ def make_routed_notify(fallback:Callable[[str], None])->Callable[[str], None]:
 #----------------------------------------------------------------------
 # 알림 글 → 이벤트 종류
 # -in : text = '[도구] search_docs(query=숙박비)' | '       → search_docs 완료 · 0.8초' | '폴더 목록을 확인하는 중…'
-# -out: kind:str = 'tool_start' | 'tool_end' | 'progress'
+# -out: kind:str = 'tool_start' | 'tool_end' | 'grade' (저장할 글의 등급, DA-015) | 'progress'
 #----------------------------------------------------------------------
 def progress_kind(text:str)->str:
+    if is_grade_line(text):                             # [bong][2026-12-23] 접힌 진행 목록이 아니라 바로 보이게 (DA-015)
+        return "grade"
     stripped = text.strip()
     if stripped.startswith(TOOL_START_MARK):
         return "tool_start"
@@ -149,11 +153,13 @@ class WebHub:
     # -in : recorder = JsonlRecorder (CLI 와 같은 실행 기록, FR-005)
     # -in : connection_of = 지금 문서중앙화 연결 값을 돌려주는 함수 (없으면 '')
     #------------------------------------------------------------------
-    def __init__(self, approval_timeout_sec:float, recorder, connection_of:Callable[[], str]):
+    # [bong][2026-12-23] -option : stream_answer = True 면 답을 만들어지는 대로 보냄 (default=False, DA-019)
+    def __init__(self, approval_timeout_sec:float, recorder, connection_of:Callable[[], str], stream_answer:bool=False):
         assert approval_timeout_sec > 0, f'approval_timeout_sec is wrong'
         self.approval_timeout_sec = approval_timeout_sec
         self.recorder = recorder
         self.connection_of = connection_of
+        self.stream_answer = stream_answer
         self.agent = None                               # DocAgent — approver=self.approve 로 만든 뒤 넣는다
         self.tabs:dict[str, WebTab] = {}
         self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
@@ -165,6 +171,16 @@ class WebHub:
         tab = WebTab(tab_id=tab_id)
         self.tabs[tab_id] = tab
         return tab
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 탭 대화 버리기 (DA-019 [새 대화] 버튼) => 답하던 질문은 멈추고, 메모리에 남은 대화도 지움
+    #------------------------------------------------------------------
+    async def drop_tab(self, tab:WebTab):
+        self.tabs.pop(tab.tab_id, None)
+        if self.stop(tab):
+            await asyncio.gather(tab.run_task, return_exceptions=True)      # 다 멈춘 뒤에 지워야 기록이 다시 생기지 않음
+        if tab.agent_session_id != "":
+            self.agent.forget(tab.agent_session_id)
 
     #------------------------------------------------------------------
     # 질문 시작 (답을 기다리지 않고 바로 돌아옴 => 결과는 이벤트로)
@@ -201,8 +217,11 @@ class WebHub:
 
         # 2) 묻기
         tab.push(kind="start", data={"run": run_id, "question": question})
+        options:dict = {}
+        if self.stream_answer:                          # [bong][2026-12-23] 'answer_delta' = 이어 쓸 글, 'answer_reset' = 보인 글 버리기 (DA-019)
+            options["stream"] = AnswerStream(emit=lambda kind, text: tab.push(kind=f'answer_{kind}', data={"text": text}))
         try:
-            result = await self.agent.ask(question=question, session_id=tab.agent_session_id)
+            result = await self.agent.ask(question=question, session_id=tab.agent_session_id, **options)
         except asyncio.CancelledError:                  # [멈춤] => 이 질문만 멈춤 (CLI Ctrl+C 와 같음)
             tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                        tool_names=[], stopped=True)
@@ -239,7 +258,8 @@ class WebHub:
     # -in : tool_name = 'create_document', args = 도구 인자, reason = 승인이 필요한 이유
     # -out: is_approved:bool = [승인]이면 True. 거절 · 시간 초과 · 탭 끊김 · 탭 밖 호출은 False (FR-004)
     #------------------------------------------------------------------
-    async def approve(self, tool_name:str, args:dict, reason:str)->bool:
+    # [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote | None, DA-015)
+    async def approve(self, tool_name:str, args:dict, reason:str, note=None)->bool:
         tab = CURRENT_TAB.get()
         if tab is None:                                 # 어느 화면에서 물을지 모름 => 거절
             return False
@@ -248,8 +268,11 @@ class WebHub:
                             args=_plain_args(args), timeout_sec=self.approval_timeout_sec)
         self.approvals[approval_id] = approval
         tab.pending[approval_id] = approval
-        tab.push(kind="approval", data={"id": approval_id, "tool": tool_name, "reason": reason, "args": approval.args,
-                                        "timeout_sec": self.approval_timeout_sec})
+        data = {"id": approval_id, "tool": tool_name, "reason": reason, "args": approval.args,
+                "timeout_sec": self.approval_timeout_sec}
+        if note is not None:
+            data["grade"] = {"grade": note.grade, "warn": note.warn, "lines": grade_lines(note)}
+        tab.push(kind="approval", data=data)
         try:
             return await asyncio.wait_for(asyncio.shield(approval.future), timeout=self.approval_timeout_sec)
         except TimeoutError:

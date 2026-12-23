@@ -227,6 +227,27 @@ def test_cli_run_compare_list(eval_config, tmp_path, capsys):
     assert files_fingerprint([DEFAULT_CONFIG_PATH]) == fingerprint
 
 
+# [bong][2026-12-23] 지침 파일을 주고 재기 (DA-016) => 하위 프로세스에 가고 결과에 지문이 남음. 바깥에 남은 값은 쓰지 않음
+def test_cli_memory(eval_config, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEEPAGENT_EVAL_MEMORY", "/바깥에/남은/값")
+    guide = tmp_path / "지침.md"
+    guide.write_text("- 답은 표로", encoding="utf-8")
+    out_dir = str(tmp_path / "out")
+
+    def answer_of(name:str)->str:
+        with open(os.path.join(out_dir, f'{name}.answers.json'), encoding="utf-8") as f:
+            return json.load(f)["a"][0]["answer"]
+    assert main(["eval", "--only", "a", "--label", "없이"]) == 0 and main(["eval", "--only", "a", "--label", "함께", "--memory", str(guide)]) == 0
+    names = {read_run(out_dir, row["name"])[1]["run"]["label"]: row["name"] for row in list_runs(out_dir)}
+    assert "지침.md" not in answer_of(names["없이"]) and "남은" not in answer_of(names["없이"]) and str(guide) in answer_of(names["함께"])
+    assert "memory" not in read_run(out_dir, names["없이"])[1]["run"] and read_run(out_dir, names["함께"])[1]["run"]["memory"].startswith("7자 ")
+    capsys.readouterr()
+    main(["eval", "compare", names["없이"], names["함께"]])
+    assert "사용자 지침이 다름(없음 → 7자" in capsys.readouterr().out
+    guide.write_text("<!-- 예시 -->", encoding="utf-8")
+    assert main(["eval", "--memory", str(guide)]) == 2 and "읽을 지침이 없음" in capsys.readouterr().err
+
+
 def test_cli_refuses_to_start(eval_config, tmp_path, monkeypatch, capsys):
     for argv, message in [(["--model", "없는모델"], "있는 것: 큰모델, 작은모델"), (["--suite", "없음"], "없는 묶음"), (["--repeat", "0"], "--repeat"),
                           (["--base-url", "https://api.example.com/v1"], "--allow-external"), (["compare", "하나"], "두 개"),

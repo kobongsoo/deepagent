@@ -1,7 +1,7 @@
 # Feature Specification: 저장 전 보안 등급 검사 (moai_decide 연계)
 
 - **Feature ID**: DA-015 · **폴더**: `deepagent/specs/DA-015-save-grade-check/`
-- **작성일**: 2026-12-23 · **상태**: Draft
+- **작성일**: 2026-12-23 · **상태**: 1단계 구현 끝 (2026-12-23, US1 ~ US3). SC-001 · 003 ~ 006 충족, **SC-002 는 1,500자 충족 · 6,000자 2.24초로 미달** — 평가 보고서(공개하지 않음). 남은 것: 실제 문서중앙화 저장 · 윈도우 확인
 - **기준 커밋**: deepagent `9b6796d` (맥북 로컬, 커밋 안 된 DA-012 작업 있음) · moai_decide `c66c19b` (cli_decide)
 - **백로그 ID**: DP-013
 - **앞 단계**: [DA-004](../DA-004-document-tools/spec.md)(create_document) · DA-005(공개하지 않음)(mpower_save) · [DA-008](../DA-008-run-history/spec.md)(실행 기록) · [DA-010](../DA-010-local-web-chat/spec.md)(웹 승인 버튼) · **함께 볼 문서**: [plan.md](plan.md) · [tasks.md](tasks.md)
@@ -125,6 +125,8 @@ moai_decide 서버가 꺼져 있으면:
 - 문서중앙화 브라우저 확인 화면에 등급 넣기.
 
 ## [NEEDS CLARIFICATION]
+> 2026-12-23 구현: 사용자 답이 없어 스펙의 기본값으로 만들었다 — 1번 앞 4조각, 2번 경고만(터미널은 원래 Enter 가 아니요), 3번은 설정 주소만 다르므로 코드와 무관. 바꾸려면 `max_chunks` 등 설정으로.
+
 1. 긴 본문 기본 검사 범위: 앞 4조각(약 6,000자, p95 2초 안팎)으로 할지, 20,000자까지 전부(최대 14조각, 최악 6초 안팎) 검사할지?
 2. C 판정일 때 1단계에서 경고만 할지, 터미널에서 "정말 저장할까요?"를 한 번 더 묻게 할지?
 3. moai_decide 서버를 PC마다 따로 두는지, 사내 공용 서버 하나를 모든 deepagent 가 부르는지(동시 4건부터 p95 1.31초 · 초당 약 4건 처리 한계)?

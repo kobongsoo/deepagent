@@ -8,23 +8,38 @@
 # result = await agent.ask(question='숙박비 한도는?')
 # await app.aclose()
 #--------------------------------------------------------------------------------
+import os
 from typing import Callable
 
-from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, VllmEmbedder, VllmReranker,
+from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker, VllmEmbedder, VllmReranker,
                          drop_mpower_databases, find_mpower_databases)
-from da_core import MpowerError, PortError, name_key
+from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
-from .config import check_db_name
+from .config import EVAL_MEMORY_ENV, check_db_name
+from .grade_setup import make_grade_checker
+from .memory_file import load_memory, memory_settings, read_memory_file
 from .mpower_answer import IndexedReader
 from .mpower_reader import ConnectorReader
 from .mpower_setup import check_index_addresses, check_index_ready, check_text_stays_inside, index_mongo_uri
-from .registry import load_blocks
+from .registry import block_infos, load_blocks
 
-__all__ = ["App", "PUBLIC_GROUP", "view_groups", "mpower_connection_key", "is_mpower_connection_changed", "next_read_connection"]
+__all__ = ["App", "PUBLIC_GROUP", "view_groups", "mpower_connection_key", "is_mpower_connection_changed", "next_read_connection", "stream_enabled"]
 
 PUBLIC_GROUP = "all"            # 모두가 볼 수 있는 문서의 그룹
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-23] 답을 만들어지는 대로 보일지 (DA-019) => 터미널 · 웹 화면만 봄
+# -in : config = 설정 ([agent].stream_answer, 적지 않았으면 켬)
+# -out: bool (true · false 가 아니면 ConfigError)
+#----------------------------------------------------------------------
+def stream_enabled(config:dict)->bool:
+    value = config.get("agent", {}).get("stream_answer", True)
+    if not isinstance(value, bool):
+        raise ConfigError(f'[agent].stream_answer 는 true · false 여야 합니다 (지금 값: {value})')
+    return value
 
 
 #----------------------------------------------------------------------
@@ -131,6 +146,14 @@ class App:
         self.mpower_reader = IndexedReader(reader=self.mpower, open_retriever=self.open_mpower_retriever, use_log=use_log,
                                            settings=config["tools"].get("mpower", {}))
 
+        self.grade_checker = make_grade_checker(config)     # [bong][2026-12-23] 저장 전 등급 검사 (꺼져 있으면 None, DA-015)
+        # [bong][2026-12-23] 이미 있는 문서의 등급 확인 도구가 쓸 검사기 => 주소 · 키는 같고 더 길게 봄 (DA-018)
+        grade_tool = config["tools"].get("grade", {})
+        self.document_grade_checker = make_grade_checker(config, max_chunks=grade_tool.get("max_chunks", 20),
+                                                         total_timeout_sec=grade_tool.get("total_timeout_sec", 20))
+        if self.document_grade_checker is None:
+            self.document_grade_checker = UnavailableGradeChecker(reason="등급 검사가 꺼져 있음")
+
         # 2) 블록
         self.indexer = Indexer(parser=self.parser, embedder=self.embedder, store=self.store,
                                extensions=config["index"]["extensions"])
@@ -154,7 +177,8 @@ class App:
                     enabled.append(name)
             tools_config = {**tools_config, "enabled": enabled}            # 설정 사본만 바꿈 (원래 설정은 그대로)
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
-                 "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file}
+                 "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
+                 "grade_checker": self.document_grade_checker}
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
         return load_blocks(tools_config=tools_config, ports=ports, groups=groups, index_groups=index_groups,
@@ -167,17 +191,45 @@ class App:
     # -option : without = 빼고 불러올 블록 이름 ['mpower', 'mpower_save']
     #------------------------------------------------------------------
     # [bong][2026-12-21] -option : checkpointer = 대화 기록 저장소 (이름 붙인 대화, DA-001 T016. 기본은 메모리)
-    def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None, checkpointer=None):
+    # [bong][2026-12-23] -option : use_memory = True 면 사용자 지침 파일을 질문마다 읽음 (DA-016)
+    #           => 기본은 끔 : 평가 스크립트가 이 함수를 부르므로, 재는 사람의 지침이 점수에 섞이지 않게. 사람이 쓰는 명령만 켬
+    # [bong][2026-12-23] -option : recipe = Recipe (DA-013) => 그 레시피에 적힌 도구만 가진 에이전트
+    def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None, checkpointer=None,
+                   use_memory:bool=False, recipe=None):
         from da_agent import DocAgent, make_chat_model      # 불러오는 데 시간이 걸려 질문할 때만 import
+        from da_agent.rag_answer import RAG_TOOLS
 
         llm = self.config["llm"]
         settings = dict(self.config.get("agent", {}))
         if read_only:
             settings["read_only"] = True                        # [bong][2026-12-21] DA-011
+        if recipe is not None:
+            settings["recipe"] = {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools}
+            # 답 전용 단계는 검색 도구만 쓰는 레시피에만 (저장 · 다른 도구를 쓰는 레시피는 에이전트가 끝까지 함)
+            is_search_recipe = set(recipe.allowed_tools) <= RAG_TOOLS
+            uses_writer = settings.get("rag_answer", False) and settings.get("recipe_rag_answer", False) and is_search_recipe
+            # 끊기(cut_draft)는 끔 => 도구를 부르기 전에 말이 긴 레시피에서 남은 단계를 건너뛰지 않게
+            settings.update({"rag_answer": uses_writer, "revise_answer": False, "cut_draft": False})
+            # 쓸 도구가 없는 블록은 만들지 않음
+            without = list(without or [])
+            for name, info in block_infos(self.config["tools"]).items():
+                if not any(spec.name in recipe.allowed_tools for spec in info.tools):
+                    without.append(name)
         blocks = self.load_blocks(without=without, read_only=read_only)
         return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
-                        checkpointer=checkpointer)
+                        checkpointer=checkpointer, grade_checker=self.grade_checker,
+                        read_memory=self._memory_reader(use_memory=use_memory))
+
+    # 지침을 읽는 함수 고르기 (읽지 않을 때는 None)
+    def _memory_reader(self, use_memory:bool):
+        settings = memory_settings(self.config)                     # 설정이 틀렸으면 시작할 때 알림
+        eval_path = os.environ.get(EVAL_MEMORY_ENV, "")
+        if use_memory:
+            return lambda: load_memory(self.config)
+        if eval_path != "":                                         # deepagent eval --memory 파일
+            return lambda: read_memory_file(path=eval_path, max_chars=settings["max_chars"])
+        return None
 
     # [bong][2026-12-19] 커넥터로 연결 (2단계) => 브라우저에서 허용받는다. 여기에는 비밀번호가 오지 않는다
     async def approve_mpower(self)->str:
@@ -312,6 +364,9 @@ class App:
     async def aclose(self):
         await self.mpower.disconnect()                  # 로그아웃하고 세션을 버림
         self.parser.close()
+        if self.grade_checker is not None:
+            await self.grade_checker.aclose()
+        await self.document_grade_checker.aclose()
         await self.embedder.aclose()
         await self.reranker.aclose()
         await self.store.aclose()

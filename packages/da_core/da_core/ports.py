@@ -5,11 +5,11 @@
 #----------------------------------------------------------------------
 from typing import Callable, Protocol
 
-from .contracts import (DocumentText, FileIndexState, FileText, IndexReport, MpowerFolders, MpowerListing,
+from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, IndexReport, MpowerFolders, MpowerListing,
                         MpowerSnapshot, ParsedDoc, SearchHit, SearchResult)
 
 __all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "DocIndexer", "MpowerReader",
-           "MpowerSource", "MpowerGate", "MpowerSaver"]
+           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker"]
 
 
 # 문서 파서 — 파일 → Markdown + 청크
@@ -99,3 +99,8 @@ class MpowerSource(Protocol):
 class MpowerGate(Protocol):
     async def index_folders(self, folder:str="")->MpowerFolders: ...
     async def index_check(self, files:list[tuple[str, str]])->list[tuple[str, str]]: ...       # (폴더, 파일) 중 읽어도 되는 것
+
+
+# [bong][2026-12-23] 저장할 글의 보안 등급 미리 보기 (DA-015) — 실패해도 예외 대신 grade='unknown'
+class GradeChecker(Protocol):
+    async def check(self, text:str, client_ref:str="")->GradeNote: ...

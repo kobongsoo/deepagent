@@ -1,7 +1,7 @@
 # Feature Specification: 검색 · 근거 도구 MCP 서버 (읽기 전용)
 
 - **Feature ID**: DA-017 · **폴더**: `deepagent/specs/DA-017-mcp-search-server/`
-- **작성일**: 2026-12-23 · **상태**: Draft
+- **작성일**: 2026-12-23 · **상태**: 1단계 구현 끝 (2026-12-23, US1 ~ US3 · stdio). SC-001 ~ 005 충족 — 평가 보고서(공개하지 않음). 남은 것: 실제 사내 AI 클라이언트에 붙여 보기, 2단계(US4 HTTP · 토큰)
 - **기준 커밋**: deepagent `9b6796d` (맥북 로컬, 커밋 안 된 DA-012 작업 포함 상태에서 확인)
 - **백로그 ID**: DP-010
 - **앞 단계**: [DA-001](../DA-001-agent-cli-rag/spec.md)(검색 · 근거) · [DA-008](../DA-008-run-history/spec.md)(실행 기록) · **함께 정할 것**: [DA-014](../DA-014-policy-lock/spec.md)(관리자 잠금 정책 — 병행 작성) · **함께 볼 문서**: [plan.md](plan.md) · [tasks.md](tasks.md)

@@ -39,6 +39,12 @@ html, body {
 }
 .brand { font-weight: 700; font-size: 16px; }
 .hint { color: var(--muted); font-size: 13px; }
+.new-chat {
+  padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer;
+  color: var(--accent); background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+}
+.new-chat:hover:not(:disabled) { background: var(--accent-soft); }
+.new-chat:disabled { color: var(--muted); cursor: default; }
 .link-state { margin-left: auto; font-size: 12px; color: var(--muted); }
 .link-state.ok { color: var(--ok); }
 .link-state.bad { color: var(--bad); }
@@ -93,6 +99,10 @@ html, body {
   word-break: break-word;
 }
 .answer.error { border-color: #f1c0c0; background: #fdf3f3; color: var(--bad); }
+/* 만들어지는 중인 답 (DA-019) : 왼쪽 줄로 구분, 멈추면 흐리게 */
+.answer.live { border-left: 3px solid var(--accent); }
+.answer.live .cite { opacity: .6; cursor: default; }
+.answer.live.stopped { border-left-color: var(--warn); color: var(--muted); }
 .answer .line-heading { font-weight: 700; }
 .answer .line-bullet { display: block; padding-left: 1.1em; text-indent: -1.1em; }
 .answer-meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
@@ -137,6 +147,18 @@ html, body {
 .approval-buttons { margin-top: 12px; display: flex; gap: 8px; align-items: center; }
 .approval-result { font-size: 13px; color: var(--muted); }
 .approval.closed { opacity: 0.75; }
+
+/* [bong][2026-12-23] 예상 등급 (DA-015) */
+.grade-badge { margin-left: 8px; padding: 2px 8px; border: 1px solid transparent; border-radius: 999px; font-size: 12px; color: #fff; }
+.grade-C { background: var(--bad); }
+.grade-S { background: var(--warn); }
+.grade-O { background: var(--muted); }
+.grade-unknown, .grade-skipped { background: none; border: 1px dashed var(--muted); color: var(--muted); }
+.grade-line { margin-top: 10px; font-size: 13px; }
+.grade-line + .grade-line { margin-top: 4px; }
+.approval.grade-warn { border-color: var(--bad); }
+.approval.grade-warn .grade-line + .grade-line { color: var(--bad); font-weight: 600; }
+.approval.grade-warn .approval-buttons button:not(.reject) { background: #fff; color: var(--accent); }
 
 /* 입력 */
 .ask {

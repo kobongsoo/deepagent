@@ -8,6 +8,8 @@ import httpx
 
 from .app import App
 from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV
+from .grade_setup import check_grade_server
+from .memory_file import load_memory, memory_path, memory_settings
 from .mpower_setup import check_text_stays_inside
 from .policy import policy_report
 
@@ -73,6 +75,22 @@ async def _check_connector(app:App)->str:
     return await app.mpower.status_text()
 
 
+# [bong][2026-12-23] 저장 전 등급 검사 (DA-015 FR-009)
+async def _check_grade(app:App)->str:
+    return await check_grade_server(config=app.config, checker=app.grade_checker)
+
+
+# [bong][2026-12-23] 사용자 지침 (DA-016 FR-009) => 지침 글은 보이지 않음
+async def _check_memory(app:App)->str:
+    if not memory_settings(app.config)["enabled"]:
+        return "꺼짐 ([memory].enabled = false)"
+    memory = load_memory(app.config)
+    detail = f'{len(memory.text):,}자 적용 · {memory_path(app.config)}' if memory.text != "" else "없음 (deepagent memory edit 로 적음)"
+    for notice in memory.notices:
+        detail += f'\n      주의: {notice}'
+    return detail
+
+
 # 점검 함수들을 차례로 부르고 결과를 모음 (하나가 실패해도 계속)
 async def _run_checks(app:App, checks:list)->list[dict]:
     rows:list = []
@@ -127,7 +145,8 @@ def _value_text(value)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              ("MongoDB", _check_mongo), ("문서 파서", _check_parser), ("도구 블록", _check_tools)]
+              ("MongoDB", _check_mongo), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              ("사용자 지침", _check_memory)]
     if "mpower" in app.config["tools"]["enabled"]:      # 쓰지 않는 사람에게는 보이지 않음
         checks.append(("문서중앙화 커넥터", _check_connector))
     rows = await _run_checks(app=app, checks=checks)

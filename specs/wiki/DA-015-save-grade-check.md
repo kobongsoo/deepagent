@@ -38,12 +38,16 @@ tags:
 | `MoaiGradeChecker` | moai_decide `POST /classify/text` 어댑터 | `packages/da_adapters/da_adapters/moai_grade.py` |
 | `DocAgent._decide` | 승인 직전 검사 · approver 에 `note` 전달 | `packages/da_agent/da_agent/agent.py` |
 | `ToolCallRecord.grade` | 실행 기록 칸 | `packages/da_core/da_core/contracts.py` |
+| `review_grade` | 검사 부르기. 문서중앙화 저장은 `RunGuard.awrap_tool_call` 에서 | `packages/da_agent/da_agent/guard.py` |
+| `make_grade_checker` | 설정 → 검사기 (사내 주소 검사) | `packages/da_app/da_app/grade_setup.py` |
+| `grade_lines` | 결과 → 화면 글 | `packages/da_core/da_core/grade.py` |
 | `[guard.classify]` | 설정 | `config/config.toml` |
 
 # 핵심 결정
 
 * moai_decide 의 규칙 · 모델을 deepagent 에 넣지 않고, 이미 있는 `/classify/text` API 를 HTTP 로 부른다.
 * 서버는 한 번에 앞 1,500자만 판정하므로, 본문을 조각으로 나눠 앞에서부터 `max_chunks` 개만 보내고 가장 높은 등급을 쓴다. 검사 못 한 뒤쪽은 카드에 적는다.
+* `mpower_save` 는 승인을 커넥터 화면에서 물으므로, 도구를 돌리기 전에 검사해 알림으로 보인다.
 * 검사는 보여 주기만 한다. 서버가 꺼지거나 늦으면 "확인 못 함"으로 두고 승인 흐름은 그대로 간다.
 * 1단계는 C 경고만. 저장 위치 등급과 비교해 막는 것(`on_higher = "deny"`)은 폴더 등급 정보가 생긴 뒤 2단계.
 * 본문은 사내 주소의 moai_decide 로만 보낸다. 기록에는 등급 · 확률 · 글자 수만 남긴다.

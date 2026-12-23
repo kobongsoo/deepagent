@@ -9,19 +9,28 @@ import time
 from typing import Callable
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
-from da_core import ToolCallRecord, ToolSpec, current_scope
+from da_core import GradeNote, RunScope, ToolCallRecord, ToolSpec, current_scope, grade_lines
 
 # [bong][2026-12-22] 버려질 첫 답 끊기 (DA-001 T020j)
+from .answer_stream import AgentText, pick_mode      # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import is_draft_cut
-from .rag_answer import is_rag_only
+from .memory_prompt import memory_section
+from .rag_answer import is_rag_only, needs_search
 
-__all__ = ["RunGuard"]
+__all__ = ["RunGuard", "review_grade"]
 
 DRAFT_CUT_CHARS = 60                 # 도구 호출 없이 글이 이보다 길면 답을 쓰는 중으로 봄 (도구를 부르기 전 한마디보다 길게)
+MAIN_AGENT = "main"
 SUBAGENT_TOOL = "task"              # deepagents 가 하위 에이전트를 부르는 도구 이름
+# [bong][2026-12-23] 레시피로 돌 때 도구 결과 뒤에 붙이는 안내 (DA-013) => '그만 찾기' · '5문장 이내' 안내는 레시피의 단계와 부딪혀 붙이지 않음
+RECIPE_NOTICE = ("(시스템 안내: 레시피의 남은 단계를 이어서 하라. 남은 단계가 없으면 답하라. "
+                 "문서에서 가져온 문장 끝에는 검색 결과 머리의 [d_…] 값을 근거 번호로 붙여라.)")
+# [bong][2026-12-23] 레시피인데 도구를 한 번도 쓰지 않고 답하려 할 때 (DA-013) => 앞 대화만 보고 지어낸 답이 나가던 것을 막음 (평가 보고서 8절)
+NO_TOOL_NOTICE = ("(시스템 안내) 아직 도구를 한 번도 쓰지 않았다. 앞 대화나 기억으로 답하지 마라. "
+                  "답을 쓰지 말고 레시피의 첫 단계에 맞는 도구를 지금 호출하라.")
 LAST_CALL_NOTICE = "(시스템 안내) 더는 도구를 쓸 수 없다. 지금까지 얻은 내용만으로 답하고, 모자라면 찾지 못했다고 밝혀라."
 
 
@@ -37,6 +46,27 @@ CUT_CALL_ANSWER = ("내용이 길어 한 번에 다 쓰지 못했습니다. 마�
 #    질문 바로 뒤에 붙이면 크게 줄었다 (첫 행동 측정 20문항: 14 → 19, specs/DA-002 plan 6장)
 TOOL_FIRST_NOTICE = ("(시스템 안내: 도구로 확인할 수 있는 질문이면 답을 쓰지 말고 지금 바로 도구를 호출하라. "
                      "인사 · 잡담 · 너에 대한 질문이거나, 시킨 일에 경로가 빠져 되물어야 할 때만 도구 없이 답하라.)")
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-23] 저장할 글의 등급 보기 (DA-015)
+# => 무슨 일이 있어도 예외를 내지 않는다. 검사가 안 돼도 저장 승인은 평소처럼 진행돼야 함 (FR-004)
+# -in : checker = GradeChecker | None, spec = 도구 규격 (review_arg = 글이 든 인자 이름), args = 도구 인자
+# -out: GradeNote | None = 검사할 도구가 아니거나 검사기가 없으면 None
+#----------------------------------------------------------------------
+async def review_grade(checker, spec:ToolSpec, args:dict, scope:RunScope, notify:Callable[[str], None])->GradeNote | None:
+    if checker is None or spec.review_arg == "":
+        return None
+    notify("       저장할 글의 보안 등급을 확인하는 중…")
+    start_time = time.monotonic()
+    scope.long_running += 1                             # 기다린 시간은 질문의 시간 상한에서 뺌
+    try:
+        return await checker.check(text=str(args.get(spec.review_arg) or ""), client_ref=f'deepagent:{scope.run_id}')
+    except Exception as e:
+        return GradeNote(grade="unknown", reason=f'검사 중 오류 ({type(e).__name__})')
+    finally:
+        scope.long_running -= 1
+        scope.excluded_sec += time.monotonic() - start_time
 
 
 #----------------------------------------------------------------------
@@ -166,6 +196,17 @@ def _with_answer_notice(messages:list)->list:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-23] 마지막이 도구 결과면 뒤에 레시피 안내를 붙인 메시지 목록 (DA-013, 대화 기록에는 남지 않음)
+#----------------------------------------------------------------------
+def _with_recipe_notice(messages:list)->list:
+    is_result_last = len(messages) > 0 and isinstance(messages[-1], ToolMessage)
+    if not is_result_last:
+        return messages
+    last_result = messages[-1].model_copy(update={"content": f'{messages[-1].content}\n\n{RECIPE_NOTICE}'})
+    return list(messages[:-1]) + [last_result]
+
+
+#----------------------------------------------------------------------
 # 도구 호출을 쓰다가 길이 상한에서 끊긴 메시지인지
 #----------------------------------------------------------------------
 def _is_cut_tool_call(message)->bool:
@@ -197,11 +238,14 @@ class RunGuard(AgentMiddleware):
     # -in : specs = {도구 이름: ToolSpec}
     # -in : notify = 진행 알림 함수, model_slots = 모델 동시 호출 제한
     # -option : cut_draft = True 면 답 전용 단계로 갈 질문의 첫 답을 끊음 (T020j, default=False)
+    # -option : allowed = [bong][2026-12-23] 레시피로 돌 때 쓸 수 있는 도구 이름들 (None 이면 제한 없음), recipe_name = 그 이름 (DA-013)
+    # -option : settings = [bong][2026-12-23] [agent] 설정 => 만들어지는 글을 보여도 되는지 고름 (DA-019)
     # -option : reserve = 남겨 둘 모델 호출 수 (default=0) => 하위 에이전트는 주 에이전트가 답할 몫을 남긴다
     #------------------------------------------------------------------
     def __init__(self, agent_name:str, max_model_calls:int, max_tool_calls:int, specs:dict[str, ToolSpec],
                  notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
-                 cut_draft:bool=False):
+                 cut_draft:bool=False, grade_checker=None, allowed:set[str] | None=None, recipe_name:str="",
+                 settings:dict | None=None):
         super().__init__()
         self.agent_name = agent_name
         self.max_model_calls = max_model_calls - reserve
@@ -210,6 +254,10 @@ class RunGuard(AgentMiddleware):
         self.notify = notify
         self.model_slots = model_slots
         self.cut_draft = cut_draft
+        self.allowed = allowed
+        self.recipe_name = recipe_name
+        self.settings = settings if settings is not None else {}
+        self.grade_checker = grade_checker              # [bong][2026-12-23] 저장 전 등급 검사기 (없으면 None, DA-015)
 
     #------------------------------------------------------------------
     # 모델 호출마다 => 마지막 한 번은 도구를 빼고 불러, 빈손으로 끝나지 않고 답하게 한다
@@ -220,6 +268,14 @@ class RunGuard(AgentMiddleware):
             scope.limit_reason = f'모델 호출 상한 {self.max_model_calls}회'
             return AIMessage(content="호출 상한에 걸려 여기서 멈췄습니다.")
 
+        #==============================================================
+        # [bong][2026-12-23] 사용자 지침을 지시문 끝에 (DA-016) => 질문마다 새로 읽은 글이라, 대화 도중에 고쳐도 다음 질문부터 적용됨
+        # => 하위 에이전트에는 넣지 않음 (지침은 대개 답 형식이고, 답은 주 에이전트가 씀)
+        #==============================================================
+        if scope.memory_text != "" and self.agent_name == MAIN_AGENT:
+            prompt = (request.system_prompt or "") + memory_section(scope.memory_text)
+            request = request.override(system_message=SystemMessage(content=prompt))
+
         scope.model_calls += 1
         is_last_call = scope.model_calls >= self.max_model_calls
         if is_last_call:
@@ -229,8 +285,11 @@ class RunGuard(AgentMiddleware):
         elif len(request.tools) > 0:
             messages = _with_tool_notice(request.messages)
             tool_names = [getattr(tool, "name", "") for tool in request.tools]
-            messages = _with_write_notice(messages=messages, tool_names=tool_names)
-            messages = _with_answer_notice(messages)            # [bong][2026-12-21] 답 짧게 · 그만 찾기 (DA-001 T020a)
+            if self.allowed is not None:                        # [bong][2026-12-23] DA-013
+                messages = _with_recipe_notice(messages)
+            else:
+                messages = _with_write_notice(messages=messages, tool_names=tool_names)
+                messages = _with_answer_notice(messages)        # [bong][2026-12-21] 답 짧게 · 그만 찾기 (DA-001 T020a)
             request = request.override(messages=messages)
 
         # [bong][2026-12-22] 검색만 한 질문은 답 전용 단계가 답을 새로 씀 => 에이전트가 답을 쓰기 시작하면 끊음 (DA-001 T020j)
@@ -241,8 +300,16 @@ class RunGuard(AgentMiddleware):
             settings = {**request.model_settings, "cut_text_chars": DRAFT_CUT_CHARS}
             request = request.override(model_settings=settings)
 
+        # [bong][2026-12-23] 최종 답이 될 글이면 만들어지는 대로 보임 (DA-019)
+        shown_request = self._with_stream(request=request, scope=scope, is_search_done=is_search_done)
         async with self.model_slots:
-            response = await handler(request)
+            response = await handler(shown_request)
+        if scope.answer_stream is not None and self.agent_name == MAIN_AGENT:
+            has_call = any(len(getattr(message, "tool_calls", [])) > 0 for message in response.result)
+            if has_call:                                # 도구를 부르기 전의 말이었음
+                scope.answer_stream.drop()
+        if not is_last_call and self._is_answer_without_tool(response=response, scope=scope):
+            response = await self._ask_for_tool(first_response=response, request=request, handler=handler, scope=scope)
         if any(is_draft_cut(message) for message in response.result):
             scope.finish_draft = self._make_finisher(request=full_request, handler=handler)
 
@@ -260,15 +327,77 @@ class RunGuard(AgentMiddleware):
         return response
 
     #------------------------------------------------------------------
+    # [bong][2026-12-23] 만들어지는 글을 화면으로 보내게 한 요청 (DA-019) => 보일 글이 아니면 요청 그대로
+    #------------------------------------------------------------------
+    def _with_stream(self, request, scope, is_search_done:bool):
+        if scope.answer_stream is None or self.agent_name != MAIN_AGENT:
+            return request
+        mode = pick_mode(settings=self.settings, scope=scope, is_search_done=is_search_done, is_recipe=self.allowed is not None)
+        if mode == "hide":
+            return request
+
+        #==============================================================
+        # 도구 없이 쓰는 답 => 답이 끝난 뒤 할 판정(문서를 찾아볼 질문인지)을 앞당겨 나란히 부름
+        # => '아니요' 가 와야 보임. 결과는 _route_and_write 가 그대로 쓰므로 모델을 더 부르지 않음
+        #==============================================================
+        def is_not_document_question()->bool:
+            if scope.search_check is None:
+                scope.search_check = asyncio.create_task(needs_search(model=request.model, question=scope.question,
+                                                                      messages=request.messages))
+            check = scope.search_check
+            if not check.done() or check.cancelled() or check.exception() is not None:
+                return False
+            should_search, _ = check.result()
+            return not should_search
+
+        may_show = is_not_document_question if mode == "check" else None
+        agent_text = AgentText(stream=scope.answer_stream, may_show=may_show)
+        return request.override(model_settings={**request.model_settings, "on_text": agent_text.on_text})
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 레시피로 도는데 도구를 한 번도 쓰지 않고 답했는지 (DA-013)
+    # => 거부 · 거절된 호출도 '썼다' 로 침 (못 했다고 답하는 것은 맞는 답이라 되돌리지 않음)
+    #------------------------------------------------------------------
+    def _is_answer_without_tool(self, response, scope)->bool:
+        is_recipe = self.allowed is not None and self.agent_name == MAIN_AGENT
+        if not is_recipe or len(scope.tool_calls) > 0:
+            return False
+        for message in response.result:
+            if len(getattr(message, "tool_calls", [])) > 0 or _is_cut_tool_call(message):
+                return False
+        return True
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 답을 버리고 도구를 부르라고 한 번만 되돌림 (DA-013) => 버린 답과 안내는 대화 기록에 남지 않음
+    # -out: 새 응답. 그래도 도구를 부르지 않으면 장부에 적어 답 끝에 알리게 함
+    #------------------------------------------------------------------
+    async def _ask_for_tool(self, first_response, request, handler, scope):
+        self.notify("[알림] 도구를 쓰지 않고 답하려 해서, 레시피 단계대로 하라고 되돌렸습니다")
+        for message in first_response.result:               # 버린 답에 쓴 토큰도 셈
+            usage = getattr(message, "usage_metadata", None) or {}
+            scope.tokens_in += usage.get("input_tokens", 0)
+            scope.tokens_out += usage.get("output_tokens", 0)
+        scope.model_calls += 1
+        messages = list(request.messages) + [HumanMessage(content=NO_TOOL_NOTICE)]
+        async with self.model_slots:
+            response = await handler(request.override(messages=messages))
+        scope.is_answer_without_tool = self._is_answer_without_tool(response=response, scope=scope)
+        return response
+
+    #------------------------------------------------------------------
     # [bong][2026-12-22] 끊은 답을 마저 쓰는 함수 만들기 (DA-001 T020j) => 답 전용 단계가 답을 못 썼을 때만 부른다
     # -in : request = 끊지 않는 원래 요청, handler = 모델을 부르는 함수
     # -out: finish:async 함수 → 메시지 (이번에는 도구를 부르려 하면 도구를 빼고 한 번 더)
     #------------------------------------------------------------------
     def _make_finisher(self, request, handler):
-        async def finish():
+        # [bong][2026-12-23] -option : stream = AnswerStream 이면 마저 쓰는 글을 보임 (이 글이 최종 답일 때만 넘김, DA-019)
+        async def finish(stream=None):
             scope = current_scope()
             message = None
             for one_request in (request, request.override(tools=[])):
+                if stream is not None:
+                    agent_text = AgentText(stream=stream)
+                    one_request = one_request.override(model_settings={**one_request.model_settings, "on_text": agent_text.on_text})
                 scope.model_calls += 1
                 async with self.model_slots:
                     response = await handler(one_request)
@@ -299,9 +428,29 @@ class RunGuard(AgentMiddleware):
                                    name=name, tool_call_id=tool_call["id"], status="error")
             scope.tool_call_count += 1
 
+        #==============================================================
+        # [bong][2026-12-23] 레시피에 없는 도구는 실행하지 않음 (DA-013 FR-005)
+        # => 모델에는 레시피의 도구만 보이지만, 이름을 지어내거나 앞 대화를 보고 부르는 일까지 막음
+        #==============================================================
+        if self.allowed is not None and name not in self.allowed:
+            refused_text = f'레시피 {self.recipe_name} 에서 쓸 수 없는 도구: {name}'
+            self.notify(f'[거부] {refused_text}')
+            scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="not_in_recipe"))
+            return ToolMessage(content=refused_text, name=name, tool_call_id=tool_call["id"], status="error")
+
         # 2) 실행
         self.notify(f'[도구] {name}({_short_args(args)})')
         spec = self.specs.get(name)
+        #==============================================================
+        # [bong][2026-12-23] 저장 전 등급 (DA-015) => 승인을 물은 도구는 그때 본 등급을 꺼냄
+        # => 문서중앙화 저장은 여기서 승인을 묻지 않고 도구가 브라우저 확인 화면을 띄우므로, 띄우기 전에 검사해 알림
+        #==============================================================
+        grade = scope.take_grade(name=name, args=args)
+        if grade is None and spec is not None and spec.side_effect == "external":
+            grade = await review_grade(checker=self.grade_checker, spec=spec, args=args, scope=scope, notify=self.notify)
+            if grade is not None:
+                for line in grade_lines(grade):
+                    self.notify(f'       {line}')
         is_outside_budget = spec is not None and spec.outside_time_budget
         start_time = time.monotonic()
         if is_outside_budget:
@@ -319,6 +468,9 @@ class RunGuard(AgentMiddleware):
                 scope.long_running -= 1
                 scope.excluded_sec += elapsed_sec
 
+        if grade is None:                               # [bong][2026-12-23] 도구가 스스로 확인한 등급 (check_grade, DA-018)
+            grade = scope.take_grade(name=name, args=args)
+
         # 3) 장부에 적기
         is_ok = True
         result_chars = 0
@@ -329,7 +481,9 @@ class RunGuard(AgentMiddleware):
             if not is_ok:
                 self.notify(f'       {content_text[:200]}')
         approval = scope.take_approval(name=name, args=args)        # [bong][2026-12-21] 허락받고 돈 호출이면 'approved' (DA-008)
-        scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=is_ok,
-                                               elapsed_sec=round(elapsed_sec, 2), result_chars=result_chars, approval=approval))
+        record = ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=is_ok, elapsed_sec=round(elapsed_sec, 2),
+                                result_chars=result_chars, approval=approval)
+        record.set_grade(grade)                                     # [bong][2026-12-23] DA-015
+        scope.tool_calls.append(record)
         self.notify(f'       → {name} {"완료" if is_ok else "실패"} · {elapsed_sec:.1f}초')
         return result

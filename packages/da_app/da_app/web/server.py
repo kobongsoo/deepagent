@@ -130,6 +130,16 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         return JSONResponse({"session": tab.tab_id})
 
     #------------------------------------------------------------------
+    # [bong][2026-12-23] DELETE /api/sessions/{s} — [새 대화]를 누른 뒤 앞 대화 버리기 (DA-019) => 204
+    #------------------------------------------------------------------
+    async def drop_session(request:Request):
+        tab = hub.tabs.get(request.path_params["session"])
+        if tab is None:
+            return JSONResponse({"error": "대화가 없습니다"}, status_code=404)
+        await hub.drop_tab(tab)
+        return Response(status_code=204)
+
+    #------------------------------------------------------------------
     # POST /api/sessions/{s}/ask — 질문 {'question': '…'} => 202 {'run': 'r_…'}
     #------------------------------------------------------------------
     async def ask(request:Request):
@@ -218,6 +228,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/sessions", new_session, methods=["POST"]),
+        Route("/api/sessions/{session}", drop_session, methods=["DELETE"]),
         Route("/api/sessions/{session}/ask", ask, methods=["POST"]),
         Route("/api/sessions/{session}/events", events, methods=["GET"]),
         Route("/api/sessions/{session}/stop", stop, methods=["POST"]),

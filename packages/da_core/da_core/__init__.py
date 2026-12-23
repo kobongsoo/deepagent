@@ -3,6 +3,7 @@
 #----------------------------------------------------------------------
 from .contracts import *
 from .errors import *
+from .grade import *                # [bong][2026-12-23] 저장 전 등급 검사 결과 → 화면 글 (DA-015)
 from .pathutil import *
 from .ports import *
 from .runscope import *

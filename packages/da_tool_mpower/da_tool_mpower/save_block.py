@@ -21,7 +21,8 @@ class MpowerSaveBlock(ToolBlock):
 
     def info(self)->BlockInfo:
         # outside_time_budget : 사용자가 내용을 읽고 정하는 시간은 질문의 시간 상한에 넣지 않음
-        save_spec = ToolSpec(name="mpower_save", side_effect="external", for_subagents=False, outside_time_budget=True)
+        save_spec = ToolSpec(name="mpower_save", side_effect="external", for_subagents=False, outside_time_budget=True,
+                             review_arg="content")          # [bong][2026-12-23] DA-015
         return BlockInfo(name="mpower_save", description="문서중앙화의 내 폴더에 새 문서 저장", ports=["mpower_saver", "file_writer"],
                          tools=[save_spec])
 

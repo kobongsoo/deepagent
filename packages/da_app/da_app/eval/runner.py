@@ -13,7 +13,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from ..config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV
+from ..config import EVAL_BASE_URL_ENV, EVAL_MEMORY_ENV, EVAL_MODEL_ENV
 from .adapters import adapt, summarize
 from .store import percent, write_run
 from .suites import Measure, script_path
@@ -119,13 +119,13 @@ def _run_measure(measure:Measure, script_dir:str, env:dict, log_path:str, repeat
 # -out: result:dict (run.status = ok | error | partial)
 #----------------------------------------------------------------------
 def run_measures(measures:list[Measure], run:dict, script_dir:str, out_dir:str, run_name:str, log_path:str, notify,
-                 model:str="", base_url:str="", repeat:int=1, keep_answers:bool=True)->dict:
+                 model:str="", base_url:str="", repeat:int=1, keep_answers:bool=True, memory_path:str="")->dict:      # [bong][2026-12-23] memory_path = 읽게 할 지침 파일 (DA-016)
     assert repeat >= 1, f'repeat is wrong'
 
     # 1) 하위 프로세스에만 줄 환경변수
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"                       # 진행 줄이 바로 로그에 남게
-    for name, value in [(EVAL_MODEL_ENV, model), (EVAL_BASE_URL_ENV, base_url)]:
+    for name, value in [(EVAL_MODEL_ENV, model), (EVAL_BASE_URL_ENV, base_url), (EVAL_MEMORY_ENV, memory_path)]:
         env.pop(name, None)
         if value != "":
             env[name] = value

@@ -46,6 +46,17 @@ def call_approval(tool_call:dict)->str:
     return "unknown"
 
 
+# [bong][2026-12-23] 저장 전에 본 등급 -out: ' · 등급 S(0.82)' | ' · 등급 확인 못 함' | '' (검사하지 않은 호출, DA-015)
+def _grade_text(call:dict)->str:
+    grade = call.get("grade", "")
+    if grade in ["C", "S", "O"]:
+        confidence = call.get("grade_confidence")
+        confidence_text = f'({confidence:.2f})' if isinstance(confidence, (int, float)) else ""
+        return f' · 등급 {grade}{confidence_text}'
+    texts = {"unknown": " · 등급 확인 못 함", "skipped": " · 등급 검사 안 함"}
+    return texts.get(grade, "")
+
+
 def _tool_calls(row:dict)->list[dict]:
     calls = row.get("tool_calls")
     if not isinstance(calls, list):
@@ -108,7 +119,7 @@ def find_run(rows:list[dict], prefix:str)->tuple[dict | None, list[dict]]:
 #----------------------------------------------------------------------
 # [bong][2026-12-21] -option : schedule = 'sch_01' 이면 그 예약의 실행만 (DA-011)
 def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejected:bool=False, limit:int=20,
-                schedule:str="")->list[dict]:
+                schedule:str="", source:str="")->list[dict]:      # [bong][2026-12-23] source = 'mcp' 면 그 출처의 실행만 (DA-017)
     picked:list = []
     for row in rows:
         time_text = str(row.get("time", ""))
@@ -124,6 +135,8 @@ def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejec
         if rejected and not _is_rejected(row):
             continue
         if schedule != "" and row.get("schedule_id") != schedule:
+            continue
+        if source != "" and row.get("source") != source:
             continue
         picked.append(row)
 
@@ -156,10 +169,19 @@ def format_run(row:dict, uses:list[dict])->str:
     schedule_text = ""
     if row.get("schedule_id"):
         schedule_text = f' · 예약 {row["schedule_id"]}'         # [bong][2026-12-21] DA-011
+    recipe_text = ""
+    if isinstance(row.get("recipe"), dict):
+        recipe_text = f' · 레시피 {row["recipe"].get("name", "?")} {row["recipe"].get("sha", "")}'      # [bong][2026-12-23] DA-013
+    source_text = ""
+    if row.get("source"):
+        source_text = f' · 출처 {row["source"]} {row.get("client", "")}'.rstrip()      # [bong][2026-12-23] DA-017
     policy_text = ""
     if row.get("policy_sha"):
         policy_text = f' · 관리자 정책 {str(row["policy_sha"])[:12]}'          # [bong][2026-12-23] DA-014
-    lines.append(f'run_id {row.get("run_id", "?")} · 기록 판 {run_schema(row)}{schedule_text}{policy_text}')
+    memory_text = ""
+    if row.get("memory_chars"):
+        memory_text = f' · 사용자 지침 {row["memory_chars"]}자 {row.get("memory_hash", "")}'      # [bong][2026-12-23] DA-016
+    lines.append(f'run_id {row.get("run_id", "?")} · 기록 판 {run_schema(row)}{schedule_text}{recipe_text}{source_text}{policy_text}{memory_text}')
     if row.get("error"):
         lines.append(f'오류: {row["error"]}')
 
@@ -173,11 +195,14 @@ def format_run(row:dict, uses:list[dict])->str:
         approval = call_approval(call)
         if approval in REJECTED_VALUES:
             mark = f'✗ {APPROVAL_TEXTS[approval]}'
+        elif call.get("reason") == "not_in_recipe":     # [bong][2026-12-23] 돌지 않은 호출 (DA-013)
+            mark = "✗ 레시피에 없는 도구라 실행 안 함"
         else:
             mark = "✓" if call.get("ok", True) else "✗ 실패"
             mark += f' {_seconds(call.get("elapsed_sec"))}'
             if APPROVAL_TEXTS[approval] != "":
                 mark += f' · {APPROVAL_TEXTS[approval]}'
+        mark += _grade_text(call)                       # [bong][2026-12-23] DA-015
         args = call.get("args", [])
         arg_names = list(args) if isinstance(args, (list, dict)) else []       # 값은 save_text 일 때만 있음 => 이름만 보임
         arg_text = f' ({", ".join(str(name) for name in arg_names)})' if len(arg_names) > 0 else ""
@@ -230,6 +255,8 @@ def format_list(rows:list[dict])->str:
             approval = call_approval(call)
             if approval in REJECTED_VALUES:
                 name += "✗거절"
+            elif call.get("reason") == "not_in_recipe":
+                name += "✗레시피밖"
             elif not call.get("ok", True):
                 name += "✗"
             names.append(name)

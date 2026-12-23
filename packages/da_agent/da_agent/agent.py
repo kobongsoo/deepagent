@@ -30,13 +30,15 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from openai import APIConnectionError      # langchain-openai 가 함께 설치함 (시간 초과 오류도 이것의 하위 종류)
 
-from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec      # [bong][2026-12-21] 거절도 기록 (DA-008)
+from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
+from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
 from .citation import check_citations
-from .guard import RunGuard
+from .guard import SUBAGENT_TOOL, RunGuard, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
+from .memory_prompt import is_memory_guide
 from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, is_rag_only, needs_search,
                          previous_question, write_rag_answer)
 from .revise import NOT_FOUND_WORDS, collect_evidence_text, revise_answer, should_revise
@@ -63,6 +65,16 @@ BASE_PROMPT = """너는 회사 업무를 돕는 에이전트다.
 
 # [bong][2026-12-21] 읽기 전용 실행에서 붙이는 규칙 (DA-011) => 저장을 시켜도 지어내지 않고 내용만 답하게
 READ_ONLY_RULE = """- 이번 실행은 사람이 지켜보지 않는 예약 실행이라 파일 저장 · 외부 저장 도구가 없다. 저장하거나 만들라는 요청이 있으면 저장하지 않았다고 한 줄 밝히고, 내용만 답한다."""
+
+# [bong][2026-12-23] 레시피로 돌 때 지시문 끝에 붙이는 절 (DA-013 FR-007)
+RECIPE_RULE = """
+# 레시피: {name}
+사용자가 이 레시피를 실행했다. 아래 단계를 차례로 한다. 단계에 없는 일은 하지 않는다. 위의 규칙과 어긋나는 단계는 위의 규칙을 따른다.
+오늘 날짜: {today}
+{steps}"""
+
+# [bong][2026-12-23] 되돌려도 도구를 쓰지 않은 레시피 답 끝에 붙이는 말 (DA-013)
+NO_TOOL_ANSWER_NOTICE = "[주의] 이 답은 도구로 확인하지 않고 쓴 것이라 근거가 없습니다. 그대로 쓰지 말고 다시 물어봐 주세요."
 
 RESEARCHER_NAME = "researcher"
 RESEARCHER_DESCRIPTION = "여러 문서를 깊게 조사해 정리해야 할 때만 쓴다. 단순 질문에는 쓰지 않는다."
@@ -120,14 +132,22 @@ class DocAgent:
     #           [bong][2026-12-21] bool 을 기다리는 코루틴을 돌려줘도 됨 (웹 화면 버튼, DA-010)
     # -option : concurrency = 모델 동시 호출 수 (default=2)
     # -option : checkpointer = 대화 기록 저장소 (default=None → 메모리에만). [bong][2026-12-21] 이름 붙인 대화는 SQLite (DA-001 T016)
+    # -option : grade_checker = [bong][2026-12-23] 저장할 글의 등급 검사기 (default=None → 검사 안 함, DA-015)
+    #           => 검사했으면 approver 에 note=GradeNote 를 더해 부름 (note 를 받지 못하는 approver 면 빼고)
+    # -option : read_memory = [bong][2026-12-23] 사용자 지침을 읽는 함수 () → UserMemory (default=None → 지침 없음, DA-016). 질문마다 부름
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
-                 approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None):
+                 approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None,
+                 grade_checker=None, read_memory=None):
         assert model is not None, f'model is empty'
         self.model_url = str(getattr(model, "openai_api_base", ""))      # 오류 안내에 보일 서버 주소
         self.settings = settings
         self.notify = notify
         self.approver = approver
+        self.grade_checker = grade_checker
+        self.read_memory = read_memory
+        self.shown_notices:list = []                    # 이미 알린 지침 알림 => 같은 알림을 질문마다 되풀이하지 않음
+        self.approver_takes_note = approver is not None and "note" in inspect.signature(approver).parameters
         self.approval_by_call:dict[str, str] = {}       # 도구 호출 id → 승인이 필요한 이유 ('' 이면 바로 실행)
         self.reason_by_action:dict[str, str] = {}       # 도구 이름 + 인자 → 이유 (승인 화면에 보일 글 찾기용)
         self.memory = checkpointer if checkpointer is not None else InMemorySaver()     # 대화 기록 (기본은 메모리에만)
@@ -144,16 +164,26 @@ class DocAgent:
         tools:list = []
         subagent_tools:list = []
         specs:dict = {}
+        self.specs = specs                              # [bong][2026-12-23] 승인을 물을 때 검사할 인자를 찾음 (DA-015)
         rules:list = []
         interrupt_on:dict = {}
         # [bong][2026-12-21] 읽기 전용 실행(예약 실행) => 쓰기 · 외부 저장 도구는 모델에 아예 주지 않음 (DA-011 FR-002)
         # => approver 없음 거절만 두면 모델이 헛되이 부르고 거절 문구가 답에 섞인다
         is_read_only = bool(self.settings.get("read_only", False))
+        #==============================================================
+        # [bong][2026-12-23] 레시피로 돌 때는 적힌 도구만 (DA-013 FR-004). 읽기 전용과 함께면 둘 다 지키는 것만
+        # -in : settings["recipe"] = {'name', 'steps', 'allowed_tools'}
+        #==============================================================
+        recipe = self.settings.get("recipe")
+        allowed = set(recipe["allowed_tools"]) if recipe is not None else None
         for loaded in blocks:
+            used_count = len(tools)
             spec_by_name = {spec.name: spec for spec in loaded.info.tools}       # 도구 이름 → 규격
             for built_tool in loaded.tools:
                 spec:ToolSpec = spec_by_name[built_tool.name]
                 if is_read_only and spec.side_effect != "read":
+                    continue
+                if allowed is not None and spec.name not in allowed:
                     continue
                 specs[spec.name] = spec
                 tools.append(built_tool)
@@ -162,7 +192,8 @@ class DocAgent:
                 if spec.side_effect != "read":
                     interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"],
                                                "when": self._make_approval_check(loaded.block)}
-            if loaded.block.prompt_rules():
+            has_no_tool = allowed is not None and len(tools) == used_count      # 쓸 도구가 없는 블록의 규칙은 넣지 않음
+            if loaded.block.prompt_rules() and not has_no_tool:
                 rules.append(loaded.block.prompt_rules())
 
         # 2) 내장 도구 숨기기 · 범용 하위 에이전트 끄기 (이 모델에만 적용)
@@ -183,7 +214,9 @@ class DocAgent:
             cut_draft = agent_name == "main" and self.settings.get("rag_answer", False) and self.settings.get("cut_draft", False)
             guard = RunGuard(agent_name=agent_name, max_model_calls=max_model_calls, max_tool_calls=max_tool_calls,
                              specs=specs, notify=self.notify, model_slots=model_slots, reserve=reserve,
-                             cut_draft=cut_draft)
+                             cut_draft=cut_draft, grade_checker=self.grade_checker, allowed=allowed,
+                             recipe_name=recipe["name"] if recipe is not None else "",
+                             settings=self.settings)
             summarizer = SummarizationMiddleware(
                 model=model, backend=backend,
                 trigger=("tokens", int(self.settings.get("summarize_at_tokens", 24000))),
@@ -193,6 +226,8 @@ class DocAgent:
         # 4) 하위 에이전트
         subagents:list = []
         use_researcher = RESEARCHER_NAME in self.settings.get("subagents", []) and len(subagent_tools) > 0
+        if allowed is not None and SUBAGENT_TOOL not in allowed:       # [bong][2026-12-23] 하위 에이전트도 레시피에 적었을 때만 (DA-013)
+            use_researcher = False
         if use_researcher:
             subagents.append({"name": RESEARCHER_NAME, "description": RESEARCHER_DESCRIPTION,
                               "system_prompt": RESEARCHER_PROMPT, "tools": subagent_tools,
@@ -200,6 +235,8 @@ class DocAgent:
 
         if is_read_only:                                # [bong][2026-12-21] DA-011
             rules.append(READ_ONLY_RULE)
+        if recipe is not None:                          # 다른 규칙 뒤에
+            rules.append(RECIPE_RULE.format(name=recipe["name"], today=time.strftime("%Y-%m-%d"), steps=recipe["steps"]))
         system_prompt = "\n".join([BASE_PROMPT] + rules)
         return create_deep_agent(model=model, tools=tools, system_prompt=system_prompt, subagents=subagents,
                                  middleware=make_middleware("main", reserve=0), backend=backend,
@@ -231,22 +268,33 @@ class DocAgent:
     # 질문 하나 처리
     # -in : question = '숙박비 한도는?'
     # -option : session_id = 같은 값이면 앞 대화를 이어감 (default='' → 새 대화)
+    # [bong][2026-12-23] -option : topic = 사용자가 실제로 물은 말 (레시피의 '덧붙인 말', DA-013). default=None → question
+    #           => 검색을 채울 때 "레시피를 실행해 줘" 로 찾지 않게
+    # [bong][2026-12-23] -option : stream = AnswerStream 이면 최종 답이 될 글을 만들어지는 대로 보임 (DA-019). default=None → 끝난 뒤 결과로만
+    #           => 끝나면 stream.shown 은 result.answer 와 같음 (오류면 '')
     # -out: AgentResult (실패해도 예외 대신 status='error')
     #------------------------------------------------------------------
-    async def ask(self, question:str, session_id:str="")->AgentResult:
+    async def ask(self, question:str, session_id:str="", topic:str | None=None, stream:AnswerStream | None=None)->AgentResult:
         assert question, f'question is empty'
         if session_id == "":
             session_id = uuid.uuid4().hex
         result = AgentResult(session_id=session_id, run_id=uuid.uuid4().hex)
-        scope = RunScope(question=question)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
+        memory = self._load_memory()                        # [bong][2026-12-23] DA-016
+        result.memory_chars, result.memory_hash = len(memory.text), memory.digest
+        scope = RunScope(question=question if topic is None else topic, memory_text=memory.text)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
+        scope.answer_stream = stream
         scope_token = RUN_SCOPE.set(scope)
         start_time = time.monotonic()
+        state:dict | None = None
         try:
             state = await self._run_until_done(question=question, session_id=session_id, scope=scope)
             result.answer = self._last_answer(state)
             if result.answer == "":
                 result.status = "error"
                 result.error = "모델이 빈 답을 보냄"
+            elif scope.is_answer_without_tool:              # [bong][2026-12-23] 근거 없는 답임을 알림 (DA-013)
+                await self._replace_answer(answer=f'{result.answer}\n\n{NO_TOOL_ANSWER_NOTICE}', messages=state["messages"],
+                                           session_id=session_id, result=result)
             # [bong][2026-12-22] 문서 검색만 했으면 답 전용 단계로 (DA-001 T020h · T020i)
             elif scope.limit_reason == "" and await self._write_from_docs(
                     state=state, question=question, session_id=session_id, result=result, scope=scope,
@@ -254,11 +302,15 @@ class DocAgent:
                 scope.finish_draft = None                   # 새 답으로 바뀜 => 끊은 답은 버리고, 답 고쳐 쓰기도 하지 않음
             elif scope.finish_draft is not None:            # [bong][2026-12-22] 새 답을 못 썼으면 끊은 답을 마저 씀 (T020j)
                 await self._finish_draft(messages=state["messages"], session_id=session_id, result=result, scope=scope,
-                                         start_time=start_time)
+                                         start_time=start_time, stream=stream)
             # [bong][2026-12-21] 켜 두었으면 이미 찾은 근거로 답을 한 번 더 고쳐 씀 (DA-001 T020b, 기본 끔)
             elif self.settings.get("revise_answer", False) and scope.limit_reason == "":
                 await self._revise(state=state, question=question, session_id=session_id, result=result,
                                    scope=scope, start_time=start_time)
+        except asyncio.CancelledError:                      # [bong][2026-12-23] 사용자가 멈춤 (DA-019)
+            if state is not None:
+                await self._forget_stopped_answer(messages=state["messages"], session_id=session_id)
+            raise
         except TimeoutError:
             scope.limit_reason = f'시간 상한 {self.settings.get("time_budget_sec", 180)}초'
             result.answer = "시간 상한에 걸려 답을 끝내지 못했습니다. 질문을 나눠서 다시 물어봐 주세요."
@@ -270,11 +322,55 @@ class DocAgent:
             result.status = "error"
             result.error = f'{type(e).__name__}: {e}'
         finally:
+            self._close_search_check(scope)
             RUN_SCOPE.reset(scope_token)
 
         self._fill_result(result=result, scope=scope)
+        if stream is not None:                              # [bong][2026-12-23] 화면의 글을 결과와 같게 (DA-019 FR-004)
+            stream.show(result.answer if result.status != "error" else "")
         result.elapsed_sec = round(time.monotonic() - start_time, 1)
         return result
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 답을 고르는 중에 멈췄을 때 대화 기록의 초안 지우기 (DA-019 FR-006)
+    # => 그대로 두면 끊은 첫 답이나 사용자가 다 보지 못한 답이 다음 질문의 앞 대화로 들어감
+    #------------------------------------------------------------------
+    async def _forget_stopped_answer(self, messages:list, session_id:str):
+        try:
+            await self._replace_answer(answer=UNFINISHED_ANSWER, messages=messages, session_id=session_id, result=AgentResult())
+        except Exception as e:                              # 지우지 못해도 멈추기는 그대로 끝나야 함
+            self.notify(f'[알림] 멈춘 답을 대화에서 지우지 못했습니다: {type(e).__name__}')
+
+    # [bong][2026-12-23] 앞당겨 부른 판정을 쓰지 않았으면 정리 (DA-019) => 끝났으면 쓴 토큰은 셈
+    def _close_search_check(self, scope:RunScope):
+        check = scope.search_check
+        scope.search_check = None
+        if check is None:
+            return
+        if not check.done():
+            check.cancel()
+        elif not check.cancelled() and check.exception() is None:
+            _, usage = check.result()
+            scope.model_calls += 1
+            scope.tokens_in += usage["input"]
+            scope.tokens_out += usage["output"]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 이번 질문에 쓸 사용자 지침 (DA-016) => 읽다 실패해도 질문은 지침 없이 계속함
+    # -out: UserMemory
+    #------------------------------------------------------------------
+    def _load_memory(self)->UserMemory:
+        if self.read_memory is None:
+            return UserMemory()
+        try:
+            memory = self.read_memory()
+        except Exception as e:
+            memory = UserMemory(notices=[f'사용자 지침을 읽지 못했습니다 ({type(e).__name__})'])
+        for notice in memory.notices:
+            if notice not in self.shown_notices:
+                self.notify(f'[알림] {notice}')
+        self.shown_notices = memory.notices
+        return memory
 
     #------------------------------------------------------------------
     # 그래프를 돌리고, 승인이 필요하면 물은 뒤 이어서 돌림
@@ -309,16 +405,23 @@ class DocAgent:
             return {"type": "reject", "message": "사용자 승인을 받을 수 없는 실행이라 하지 않았습니다. 다시 시도하지 마세요."}
         reason = self.reason_by_action.get(_action_key(name, args), "")
         # 여기서 잠깐 멈춰 사용자 입력을 기다린다 => 그래프가 멈춰 있는 때라 다른 일을 막지 않음
-        decision = self.approver(name, args, reason)
+        # [bong][2026-12-23] 저장할 글의 등급을 먼저 보고 승인 화면에 함께 보임 (DA-015) => 실패해도 승인은 그대로 물음
+        note = None
+        if name in self.specs:
+            note = await review_grade(checker=self.grade_checker, spec=self.specs[name], args=args, scope=scope, notify=self.notify)
+        extra = {"note": note} if note is not None and self.approver_takes_note else {}
+        decision = self.approver(name, args, reason, **extra)
         # [bong][2026-12-21] 웹 화면은 버튼을 누를 때까지 기다리는 코루틴을 돌려준다 (DA-010 T005)
         # => 동기 함수(터미널)를 그대로 받으면서, 기다리는 동안 서버의 다른 요청이 멈추지 않게 await
         if inspect.isawaitable(decision):
             decision = await decision
         is_approved = decision is True                  # True 만 허락 (None · 그 밖의 값은 거절)
         if is_approved:
-            scope.note_approved(name=name, args=args)
+            scope.note_approved(name=name, args=args, grade=note)
             return {"type": "approve"}
-        scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval="rejected_user"))
+        record = ToolCallRecord(name=name, args=args, ok=False, approval="rejected_user")
+        record.set_grade(note)
+        scope.tool_calls.append(record)
         return {"type": "reject", "message": "사용자가 거절했습니다. 다시 시도하지 말고 하지 않았다고 알리세요."}
 
     #------------------------------------------------------------------
@@ -361,13 +464,15 @@ class DocAgent:
     # [bong][2026-12-22] 끊은 답을 마저 써서 결과와 대화 기록에 넣기 (DA-001 T020j)
     # => 시간이 모자라거나 서버 오류면 예외를 그대로 올림 : 끊긴 글이 답으로 나가지 않고 상한 · 오류로 알려지게
     #------------------------------------------------------------------
-    async def _finish_draft(self, messages:list, session_id:str, result:AgentResult, scope:RunScope, start_time:float):
+    # [bong][2026-12-23] -option : stream = 이 글이 최종 답일 때만 넘김 (답 전용 단계의 답과 견주는 중이면 None, DA-019)
+    async def _finish_draft(self, messages:list, session_id:str, result:AgentResult, scope:RunScope, start_time:float,
+                            stream:AnswerStream | None=None):
         # 1) 실패해도 끊긴 글이 답이나 대화 기록에 남지 않게 먼저 지움
         await self._replace_answer(answer=UNFINISHED_ANSWER, messages=messages, session_id=session_id, result=result)
         result.answer = ""
         # 2) 마저 쓰기
         left_sec = max(self._left_sec(scope=scope, start_time=start_time), 0)
-        message = await asyncio.wait_for(scope.finish_draft(), timeout=left_sec)
+        message = await asyncio.wait_for(scope.finish_draft(stream=stream), timeout=left_sec)
         answer = _message_text(message).strip()
         if answer == "" or len(message.tool_calls) > 0:     # 끝까지 답을 못 씀
             answer = NOT_FOUND_ANSWER
@@ -391,6 +496,8 @@ class DocAgent:
                 self._route_and_write(messages=state["messages"], question=question, session_id=session_id,
                                       result=result, scope=scope, start_time=start_time), timeout=left_sec)
         except Exception as e:                  # 시간 초과 · 서버 오류 => 에이전트의 답을 그대로 씀
+            if scope.answer_stream is not None:     # [bong][2026-12-23] 쓰다 만 글은 답이 아님 (DA-019)
+                scope.answer_stream.drop()
             self.notify(f'[info] 문서로 답 다시 쓰기를 건너뜀: {type(e).__name__}')
             return False
 
@@ -401,6 +508,18 @@ class DocAgent:
             scope.tokens_in += usage["input"]
             scope.tokens_out += usage["output"]
 
+        #==============================================================
+        # [bong][2026-12-23] 레시피면 묻는 말은 '덧붙인 말' 이고, 답 모양은 레시피의 단계를 따름 (DA-013)
+        # => 덧붙인 말이 없으면 무엇에 답할지 단계에만 있으므로 에이전트의 답을 그대로 둠
+        #==============================================================
+        recipe = self.settings.get("recipe")
+        recipe_steps:str = ""
+        if recipe is not None:
+            if scope.question.strip() == "":
+                return False
+            question = scope.question
+            recipe_steps = recipe["steps"]
+
         # 1) 어느 길인지 — 실제로 쓴 도구를 보고 정함
         tool_names = [record.name for record in scope.tool_calls]
         route = "rag"
@@ -408,7 +527,13 @@ class DocAgent:
         if len(tool_names) == 0:
             if not self.settings.get("search_first", False):
                 return False
-            should_search, usage = await needs_search(model=self.model, question=question, messages=messages)
+            if is_memory_guide(answer=result.answer, memory_text=scope.memory_text):      # [bong][2026-12-23] DA-016
+                return False
+            if scope.search_check is not None:      # [bong][2026-12-23] 답을 흘리느라 앞당겨 부른 판정 (DA-019)
+                check, scope.search_check = scope.search_check, None
+                should_search, usage = await check
+            else:
+                should_search, usage = await needs_search(model=self.model, question=question, messages=messages)
             count(usage)
             if not should_search:
                 return False
@@ -429,8 +554,15 @@ class DocAgent:
 
         # 3) 답 쓰기
         self.notify("찾은 문서로 답을 쓰는 중…")
-        answer, usage = await write_rag_answer(model=self.model, question=question, hits=hits, messages=messages)
+        stream = scope.answer_stream                # [bong][2026-12-23] DA-019
+        answer, usage = await write_rag_answer(model=self.model, question=question, hits=hits, messages=messages,
+                                               memory_text=scope.memory_text, recipe_steps=recipe_steps, stream=stream)
         count(usage)
+
+        def drop_unless_final(answer:str, answer_ok:bool | None):      # 최종 답이 되지 못할 글이 보였으면 버림 (DA-019)
+            is_final = answer_ok is True and not is_not_found(answer)
+            if stream is not None and not is_final:
+                stream.drop()
 
         # 4) 새 답을 쓸지 — 근거로 답을 못 썼는데 에이전트가 인용을 달아 답했으면 그 답을 둠
         known = list(self.evidence_by_session.get(session_id, [])) + list(scope.evidence)
@@ -439,6 +571,20 @@ class DocAgent:
                                      start_time=start_time)
         _, _, draft_ok = check_citations(answer=result.answer, known=known)
         _, _, answer_ok = check_citations(answer=answer, known=known)
+        drop_unless_final(answer=answer, answer_ok=answer_ok)
+
+        #==============================================================
+        # [bong][2026-12-23] 사용자 지침 때문에 근거 번호가 빠졌을 수 있음 => 지침을 빼고 한 번 더 씀 (DA-016)
+        # => "번호를 붙이지 마" 라는 지침으로 문서에 맞는 답이 버려지고, 지침만 보고 쓴 초안(틀린 숫자)이 남는 일이 실제로 있었음
+        #==============================================================
+        is_uncited = answer_ok is not True and not is_not_found(answer)
+        if scope.memory_text != "" and is_uncited:
+            answer, usage = await write_rag_answer(model=self.model, question=question, hits=hits, messages=messages,
+                                                   recipe_steps=recipe_steps, stream=stream)
+            count(usage)
+            _, _, answer_ok = check_citations(answer=answer, known=known)
+            drop_unless_final(answer=answer, answer_ok=answer_ok)
+
         if is_not_found(answer):
             if draft_ok is True:
                 return False
@@ -509,6 +655,13 @@ class DocAgent:
         # 4) 바꿔 넣기 (결과 · 대화 기록)
         await self._replace_answer(answer=revised, messages=messages, session_id=session_id, result=result)
         result.revised = True
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 다른 에이전트의 대화를 이어 쓰기 (DA-013) => chat 에서 레시피를 한 번 돌리고 원래 에이전트로 돌아와도 대화가 이어짐
+    # => 만들 때 checkpointer 로 other.memory 를 넘기고, 본 근거(인용 검사용)도 여기서 함께 씀
+    #------------------------------------------------------------------
+    def share_evidence(self, other:"DocAgent"):
+        self.evidence_by_session = other.evidence_by_session
 
     # [bong][2026-12-19] 대화 하나를 잊기 => 문서중앙화 연결을 끊으면 대화에 남은 문서 글도 버리려고 (DA-006 2.5)
     def forget(self, session_id:str):

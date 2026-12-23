@@ -8,6 +8,9 @@
 #          .venv/bin/deepagent sessions [rm 출장]          (저장된 대화 보기 · 지우기)
 #          .venv/bin/deepagent ask --connect "내 문서함에 뭐 있어?"   (문서중앙화에 연결해 묻기)
 #          .venv/bin/deepagent status | tools | doctor
+#          .venv/bin/deepagent mcp serve                  (다른 AI 클라이언트에 검색 도구 내주기, DA-017)
+#          .venv/bin/deepagent recipe run 규정근거확인 "건강지원"   (적힌 도구 · 단계로만, DA-013)
+#          .venv/bin/deepagent memory [show | edit | rm | path]   (질문마다 읽을 내 지침, DA-016)
 #          .venv/bin/deepagent history [--run 3f2a]       (지난 실행 다시 보기, DA-008)
 #          .venv/bin/deepagent schedule add --every "월 09:00" "이번 주 바뀐 규정을 요약해줘"   (예약, DA-011)
 #          .venv/bin/deepagent schedule list | rm sch_01 | run sch_01
@@ -20,6 +23,7 @@
 import argparse
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import signal
@@ -27,14 +31,16 @@ import sys
 from datetime import datetime, timezone
 
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
-from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, remove_hidden_characters
+from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, grade_lines, is_grade_line, remove_hidden_characters
 
-from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection
+from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection, stream_enabled
 from .config import check_db_name, find_old_settings, load_config
 from .doctor import TRACING_VARIABLES, run_doctor
 from .history import (MIN_RUN_PREFIX, STATUS_VALUES, as_json_lines, filter_runs, find_run, format_candidates, format_list,
                       format_run)
 from .policy import STANDARD_BLOCKS, check_output_dir, is_tool_blocked, policy_notices, policy_report, refuse_locked_argument
+from .recipe_cli import EXIT_RECIPE, format_recipes, recipe_line, run_recipe_files, save_last_as_recipe      # [bong][2026-12-23] DA-013
+from .recipes import RecipeError, check_tools, find_recipe, recipe_question
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -76,6 +82,26 @@ def _make_parser()->argparse.ArgumentParser:
     sessions_parser = commands.add_parser("sessions", parents=[common], help="저장된 대화 보기 · 지우기")
     sessions_parser.add_argument("action", nargs="?", default="list", choices=["list", "rm"], help="list(기본) · rm")
     sessions_parser.add_argument("name", nargs="?", default="", help="rm 할 대화 이름")
+    # [bong][2026-12-23] 다른 AI 클라이언트에 검색 도구 내주기 (DA-017)
+    mcp_parser = commands.add_parser("mcp", help="다른 AI 클라이언트가 쓸 검색 · 근거 도구 서버 (MCP)")
+    mcp_commands = mcp_parser.add_subparsers(dest="mcp_command", required=True)
+    mcp_commands.add_parser("serve", parents=[common], help="stdio 로 서버를 켬 (클라이언트가 띄우는 명령)")
+    # [bong][2026-12-23] 업무 레시피 (DA-013) => 적힌 도구만 가지고 적힌 단계를 돌림
+    recipe_parser = commands.add_parser("recipe", help="적어 둔 업무 레시피 목록 · 보기 · 실행")
+    recipe_commands = recipe_parser.add_subparsers(dest="recipe_command", required=True)
+    recipe_commands.add_parser("list", parents=[common], help="레시피 목록")
+    recipe_show_parser = recipe_commands.add_parser("show", parents=[common], help="레시피 파일 보기")
+    recipe_show_parser.add_argument("name", help="레시피 이름")
+    recipe_run_parser = recipe_commands.add_parser("run", parents=[common], help="레시피 실행")
+    recipe_run_parser.add_argument("name", help="레시피 이름")
+    recipe_run_parser.add_argument("extra", nargs="?", default="", help='덧붙일 말 (예: "건강지원")')
+    recipe_run_parser.add_argument("--connect", action="store_true", help="문서중앙화에 연결한 뒤 실행")
+    recipe_run_parser.add_argument("--no-memory", action="store_true", help="이번만 내 지침(deepagent memory)을 읽지 않음")
+    # [bong][2026-12-23] 사용자 지침 (DA-016) => 파일만 봄
+    memory_parser = commands.add_parser("memory", parents=[common], help="질문마다 읽을 내 지침 보기 · 고치기 · 지우기")
+    memory_parser.add_argument("action", nargs="?", default="show", choices=["show", "edit", "rm", "path"], help="show(기본) · edit · rm · path")
+    for one_parser in [ask_parser, chat_parser]:
+        one_parser.add_argument("--no-memory", action="store_true", help="이번만 내 지침(deepagent memory)을 읽지 않음")
     commands.add_parser("status", parents=[common], help="색인된 문서 보기")
     commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
     commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
@@ -83,6 +109,7 @@ def _make_parser()->argparse.ArgumentParser:
     # [bong][2026-12-21] 브라우저 화면 (DA-010) => 127.0.0.1 에서만, 실행마다 새 토큰
     web_parser = commands.add_parser("web", parents=[common], help="브라우저 화면으로 묻고 답하기 (이 컴퓨터에서만)")
     web_parser.add_argument("--port", type=int, default=None, help="이번만 쓸 포트 (기본: [web].port, 쓰는 중이면 다음 빈 포트)")
+    web_parser.add_argument("--no-memory", action="store_true", help="이번만 내 지침(deepagent memory)을 읽지 않음")
     web_parser.add_argument("--no-browser", action="store_true", help="브라우저를 열지 않고 주소만 보여 줌")
 
     # [bong][2026-12-21] 지난 실행 다시 보기 (DA-008) => 기록 파일만 읽음 (서버 · DB 에 붙지 않음)
@@ -93,6 +120,7 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
+    history_parser.add_argument("--source", default="", choices=["", "mcp"], help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
     # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
@@ -117,6 +145,7 @@ def _make_parser()->argparse.ArgumentParser:
     eval_parser.add_argument("--only", default="", help="묶음 대신 이 측정만, 쉼표로 (예: office,first_action)")
     eval_parser.add_argument("--repeat", type=int, default=1, help="측정마다 되풀이할 수 (기본 1)")
     eval_parser.add_argument("--label", default="", help="결과에 적어 둘 짧은 메모")
+    eval_parser.add_argument("--memory", default="", help="이 지침 파일을 읽게 하고 잼 (기본: 지침 없이. 내 지침은 저절로 쓰이지 않음)")
     eval_parser.add_argument("--no-answers", action="store_true", help="답 앞부분을 적은 파일을 만들지 않음")
     eval_parser.add_argument("--allow-external", action="store_true", help="사내 밖의 모델 서버도 허락 (문서 글이 밖으로 나감)")
     eval_parser.add_argument("--json", action="store_true", help="compare · list 를 JSON 으로")
@@ -191,10 +220,14 @@ def _approval_lines(args:dict)->list[str]:
 # 승인 묻기 (터미널에서만)
 # -out: ok:bool = 'y' 라고 답하면 True
 #----------------------------------------------------------------------
-def _ask_approval(tool_name:str, args:dict, reason:str)->bool:
+# [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote, 검사하지 않았으면 None, DA-015)
+def _ask_approval(tool_name:str, args:dict, reason:str, note=None)->bool:
     print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
     for line in _approval_lines(args):
         print(line, file=sys.stderr)
+    if note is not None:                                # 긴 글 뒤, 묻는 줄 바로 위 => 지나치지 않게
+        for line in grade_lines(note):
+            print(f'  {line}', file=sys.stderr)
     return _read_yes("  실행할까요? [y/N] ")
 
 
@@ -216,14 +249,17 @@ def _read_yes(prompt:str)->bool:
 #----------------------------------------------------------------------
 # 답 출력
 #----------------------------------------------------------------------
-def _print_answer(result:AgentResult, as_json:bool):
+# [bong][2026-12-23] -option : printer = AnswerPrinter 면 답은 이미 찍혀 있음 (DA-019)
+def _print_answer(result:AgentResult, as_json:bool, printer=None):
     if as_json:
         print(json.dumps(result.model_dump(), ensure_ascii=False, indent=2))
         return
     if result.status == "error":
         print(f'[error]{result.error}', file=sys.stderr)
         return
-    print(result.answer)
+    is_printed = printer is not None and printer.finish(result.answer)
+    if not is_printed:
+        print(result.answer)
 
     # 인용한 문서 목록 (같은 문서의 여러 절은 모아서)
     if len(result.evidence) > 0:
@@ -267,6 +303,14 @@ def _exit_code(result:AgentResult)->int:
 #######################################################################################################
 # 명령 실행
 #######################################################################################################
+# 실행 기록기 (Commands 와 mcp serve 가 함께 씀)
+def _make_recorder(config:dict)->JsonlRecorder:
+    trace = config.get("trace", {})
+    report = policy_report(config)                      # [bong][2026-12-23] 어떤 정책으로 돌았는지 기록에 (DA-014 FR-013)
+    return JsonlRecorder(folder=trace.get("dir", "logs"), save_text=trace.get("save_text", False),
+                         policy_sha=report.sha256 if report is not None else "")
+
+
 class Commands:
 
     # -in : config = 설정, args = 명령줄 인자, notify = 진행 알림, tracing_before = 켜져 있던 추적 환경변수
@@ -319,14 +363,33 @@ class Commands:
     # ask · chat
     #------------------------------------------------------------------
     # [bong][2026-12-21] -option : checkpointer = 이름 붙인 대화의 저장소 (DA-001 T016)
-    def _make_agent(self, checkpointer=None):
+    # [bong][2026-12-23] -option : recipe = Recipe 면 그 레시피의 도구만 (DA-013)
+    def _make_agent(self, checkpointer=None, recipe=None):
         approver = None
         if sys.stdin.isatty():                          # 물어볼 수 있는 터미널일 때만 (아니면 승인이 필요한 일은 거절)
             approver = _ask_approval
 
         async def build():
-            return self.app.make_agent(approver=approver, checkpointer=checkpointer)
+            return self.app.make_agent(approver=approver, checkpointer=checkpointer, use_memory=not self.args.no_memory, recipe=recipe)
         return self._run(build())
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 질문하기 (DA-019) => 터미널이면 답을 만들어지는 대로 찍음
+    # -in : agent = DocAgent, options = agent.ask 에 넘길 값 (question, session_id, topic)
+    # -out: (result:AgentResult, printer:AnswerPrinter | None) => 그대로 _print_answer 에 넘김
+    #------------------------------------------------------------------
+    def _ask_agent(self, agent, **options)->tuple:
+        is_for_person = sys.stdout.isatty() and not self.args.json      # 파이프 · 파일 · JSON 은 지금처럼 끝난 뒤 한 번에
+        if not is_for_person or not stream_enabled(self.config):
+            return self._run(agent.ask(**options)), None
+
+        from .answer_print import AnswerPrinter
+        printer = AnswerPrinter(output=sys.stdout)
+        try:
+            return self._run(agent.ask(**options, stream=printer.stream)), printer
+        except KeyboardInterrupt:
+            printer.stopped()
+            raise
 
     #==============================================================
     # [bong][2026-12-21] 이름 붙인 대화 (DA-001 US3 · T016)
@@ -364,10 +427,7 @@ class Commands:
                                add_turn=add_turn))
 
     def _make_recorder(self)->JsonlRecorder:
-        trace = self.config.get("trace", {})
-        report = policy_report(self.config)             # [bong][2026-12-23] 어떤 정책으로 돌았는지 기록에 (DA-014 FR-013)
-        return JsonlRecorder(folder=trace.get("dir", "logs"), save_text=trace.get("save_text", False),
-                             policy_sha=report.sha256 if report is not None else "")
+        return _make_recorder(self.config)
 
     #------------------------------------------------------------------
     # [bong][2026-12-21] schedule run (DA-011) — 읽기 전용 에이전트로 묻고 결과 md 저장
@@ -392,7 +452,7 @@ class Commands:
             print(f'[error]맥의 예약 실행은 보호 폴더를 열 수 없습니다: {" / ".join(found)}', file=sys.stderr)
             return EXIT_ERROR
         try:
-            outcome = self._run(run_schedule(make_agent=self.app.make_agent, item=item, store=store,
+            outcome = self._run(run_schedule(make_agent=functools.partial(self.app.make_agent, use_memory=True), item=item, store=store,
                                              recorder=self._make_recorder(), now=clock.now().astimezone(),
                                              scheduled=self.args.scheduled,
                                              skip_if_late_min=settings["skip_if_late_min"], notify=self.notify))
@@ -419,7 +479,7 @@ class Commands:
             if store is not None:
                 session_id = self._resume_named_session(agent=agent, store=store, name=name)
             connection = self._mpower_connection()
-            result = self._run(agent.ask(question=self.args.question, session_id=session_id))
+            result, printer = self._ask_agent(agent, question=self.args.question, session_id=session_id)
             if store is not None:
                 tool_names = [tool_call.name for tool_call in result.tool_calls]
                 read_connection = next_read_connection(read_connection="", connection=connection, tool_names=tool_names)
@@ -429,8 +489,53 @@ class Commands:
             if store is not None:
                 self._run(store.close())
         self._make_recorder().write(question=self.args.question, result=result)
-        _print_answer(result=result, as_json=self.args.json)
+        _print_answer(result=result, as_json=self.args.json, printer=printer)
         return _exit_code(result)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] recipe run (DA-013)
+    #------------------------------------------------------------------
+    def recipe(self)->int:
+        recipe = self._open_recipe(self.args.name)
+        if self.args.connect and not self._connect_mpower():
+            return EXIT_CONNECTION
+        agent = self._make_agent(recipe=recipe)
+        result, printer = self._ask_agent(agent, question=recipe_question(recipe=recipe, extra=self.args.extra), topic=self.args.extra)
+        self._make_recorder().write(question=self.args.extra, result=result, recipe={"name": recipe.name, "sha": recipe.sha})
+        _print_answer(result=result, as_json=self.args.json, printer=printer)
+        return _exit_code(result)
+
+    # 레시피를 찾아 도구까지 확인하고, 무엇을 돌리는지 알림 (안 되면 RecipeError)
+    def _open_recipe(self, name:str):
+        recipe = find_recipe(config=self.config, name=name)
+        check_tools(config=self.config, recipe=recipe)
+        self.notify(recipe_line(recipe))
+        for notice in recipe.notices:
+            self.notify(f'[주의] {notice}')
+        return recipe
+
+    #------------------------------------------------------------------
+    # chat 의 /recipe list · run 이름 [덧붙일 말] · save 이름
+    # -in : text = '/recipe run 규정근거확인 건강지원', last = 방금 질문 (질문, 도구 호출들) | None
+    # -out: (recipe, extra) — run 이면 돌릴 레시피, 여기서 끝난 명령이면 (None, '')
+    #------------------------------------------------------------------
+    def _run_recipe_command(self, text:str, last:tuple | None)->tuple:
+        words = text.split(maxsplit=3)
+        action = words[1].lower() if len(words) > 1 else ""
+        name = words[2] if len(words) > 2 else ""
+        extra = words[3] if len(words) > 3 else ""
+        try:
+            if action == "list" and name == "":
+                print(format_recipes(self.config), file=sys.stderr)
+            elif action == "run" and name != "":
+                return self._open_recipe(name), extra
+            elif action == "save" and name != "" and extra == "":
+                save_last_as_recipe(config=self.config, name=name, last=last, read_yes=_read_yes)
+            else:
+                print("이렇게 쓰세요: /recipe list · /recipe run 이름 [덧붙일 말] · /recipe save 이름 (이름에 빈칸은 안 됨)", file=sys.stderr)
+        except RecipeError as e:
+            print(f'[error]{e}', file=sys.stderr)
+        return None, ""
 
     def chat(self)->int:
         import readline                                 # noqa: F401 — 입력 줄에서 화살표 · 지난 입력을 쓰게 해 줌
@@ -453,6 +558,7 @@ class Commands:
         session_id:str = ""
         if store is not None:
             session_id = self._resume_named_session(agent=agent, store=store, name=name)
+        last:tuple | None = None                        # [bong][2026-12-23] 방금 질문 (질문, 도구 호출들) => /recipe save 에 씀 (DA-013)
         read_connection:str = ""                        # 이 대화에서 문서중앙화 글을 읽은 연결 (없으면 '')
         print("대화를 시작합니다. 끝내려면 '종료' 또는 Ctrl+D", file=sys.stderr)
         while True:
@@ -465,7 +571,15 @@ class Commands:
                 continue
             if question.lower() in EXIT_WORDS:
                 return EXIT_OK
-            if question.startswith("/"):                # [bong][2026-12-19] 명령은 모델에 보내지 않는다 (DA-005)
+            #==============================================================
+            # [bong][2026-12-23] 레시피 (DA-013) => 이번 한 번만 레시피의 도구만 가진 에이전트가 답하고, 대화는 이어짐
+            #==============================================================
+            recipe, extra = None, ""
+            if question.split()[0].lower() == "/recipe":
+                recipe, extra = self._run_recipe_command(text=question, last=last)
+                if recipe is None:
+                    continue
+            elif question.startswith("/"):              # [bong][2026-12-19] 명령은 모델에 보내지 않는다 (DA-005)
                 if self._run_slash_command(question):
                     continue
 
@@ -483,9 +597,16 @@ class Commands:
                 read_connection = ""
                 print("문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다.", file=sys.stderr)
             try:
-                result = self._run(agent.ask(question=question, session_id=session_id))
+                if recipe is not None:
+                    recipe_agent = self._make_agent(checkpointer=agent.memory, recipe=recipe)
+                    recipe_agent.share_evidence(agent)
+                    result, printer = self._ask_agent(recipe_agent, question=recipe_question(recipe=recipe, extra=extra),
+                                                      session_id=session_id, topic=extra)
+                else:
+                    result, printer = self._ask_agent(agent, question=question, session_id=session_id)
             except KeyboardInterrupt:                   # 답하는 중의 Ctrl+C 는 이 질문만 멈춤
                 print("\n[중단] 이 질문을 멈췄습니다", file=sys.stderr)
+                last = None                             # 앞 질문이 '방금 질문' 으로 저장되지 않게
                 # 멈추기 전에 글을 읽었을 수 있음
                 read_connection = next_read_connection(read_connection=read_connection, connection=connection,
                                                        tool_names=[], stopped=True)
@@ -500,8 +621,13 @@ class Commands:
             if store is not None:
                 self._save_named_session(agent=agent, store=store, name=name, session_id=session_id,
                                          mpower_read=read_connection != "")
-            recorder.write(question=question, result=result)
-            _print_answer(result=result, as_json=self.args.json)
+            if recipe is not None:
+                recorder.write(question=extra, result=result, recipe={"name": recipe.name, "sha": recipe.sha})
+                last = None
+            else:
+                recorder.write(question=question, result=result)
+                last = (question, result.tool_calls)
+            _print_answer(result=result, as_json=self.args.json, printer=printer)
 
     # 지금 문서중앙화 연결을 가리키는 값 (연결이 없으면 '')
     def _mpower_connection(self)->str:
@@ -790,11 +916,11 @@ class Commands:
         token = secrets.token_urlsafe(24)               # 실행마다 새로 (파일에 쓰지 않음)
         url = f'http://{host}:{port}/?t={token}'
         hub = WebHub(approval_timeout_sec=settings["approval_timeout_sec"], recorder=self._make_recorder(),
-                     connection_of=self._mpower_connection)
+                     connection_of=self._mpower_connection, stream_answer=stream_enabled(self.config))
 
         async def serve()->int:
             # 2) 에이전트 · 앱 만들기 (DB 연결이 이 루프에 묶여 있어 같은 루프에서)
-            hub.agent = self.app.make_agent(approver=hub.approve)
+            hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory)
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence)
@@ -906,7 +1032,7 @@ def run_history(config:dict, args)->int:
     # 3-2) 목록 (새것부터)
     #==============================================================
     picked = filter_runs(rows=rows, since=args.since, tool=args.tool, status=args.status, rejected=args.rejected,
-                         limit=args.limit, schedule=args.schedule)
+                         limit=args.limit, schedule=args.schedule, source=args.source)
     if args.json:
         if len(picked) > 0:
             print(as_json_lines(picked))
@@ -965,7 +1091,7 @@ def main(argv:list[str] | None=None)->int:
     args = _make_parser().parse_args(argv)
 
     def notify(text:str):
-        if not args.quiet:
+        if not args.quiet or is_grade_line(text):       # [bong][2026-12-23] 저장할 글의 등급은 --quiet 여도 보임 (DA-015)
             print(text, file=sys.stderr, flush=True)
 
     # [bong][2026-12-21] 웹 화면은 진행 알림을 질문한 탭으로 보냄 (탭 밖의 알림만 터미널로, DA-010)
@@ -985,10 +1111,18 @@ def main(argv:list[str] | None=None)->int:
             return run_history(config=config, args=args)
         if args.command == "sessions":                   # [bong][2026-12-21] 저장 파일만 봄 (DA-001 T016)
             return run_sessions(config=config, args=args)
+        if args.command == "memory":                     # [bong][2026-12-23] 지침 파일만 봄 (DA-016)
+            from .memory_cli import run_memory
+            return run_memory(config=config, args=args, read_yes=_read_yes)
         is_schedule_admin = args.command == "schedule" and args.schedule_command != "run"
         if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
             return _schedule_admin(config=config, args=args)
         tracing_before = _disable_tracing(config)
+        if args.command == "recipe" and args.recipe_command != "run":      # [bong][2026-12-23] 파일만 봄 (DA-013)
+            return run_recipe_files(config=config, args=args)
+        if args.command == "mcp":                        # [bong][2026-12-23] DA-017
+            from .mcp_cli import run_mcp
+            return run_mcp(config=config, recorder=_make_recorder(config), notify=notify)
         if args.command == "eval":                       # [bong][2026-12-22] 측정은 하위 프로세스가 함 (DA-012)
             from .eval_cli import run_eval
             return run_eval(config=config, args=args, notify=notify)
@@ -996,6 +1130,9 @@ def main(argv:list[str] | None=None)->int:
     except ConfigError as e:
         print(f'[error]설정 오류: {e}', file=sys.stderr)
         return EXIT_CONNECTION
+    except RecipeError as e:                            # [bong][2026-12-23] DA-013
+        print(f'[error]{e}', file=sys.stderr)
+        return EXIT_RECIPE
     except PortError as e:
         print(f'[error]서버 연결 오류: {e}', file=sys.stderr)
         return EXIT_CONNECTION

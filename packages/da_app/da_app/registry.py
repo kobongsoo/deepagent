@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock
 
-__all__ = ["LoadedBlock", "load_blocks"]
+__all__ = ["LoadedBlock", "load_blocks", "block_infos"]
 
 
 # 불러온 블록 하나
@@ -32,6 +32,20 @@ def _import_block(name:str, location:str)->ToolBlock:
     except (ImportError, AttributeError) as e:
         raise ConfigError(f'블록을 불러올 수 없음:[tools.{name}] {location} — {e}') from e
     return block_class()
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-23] 켜진 블록이 알리는 도구 목록만 보기 (도구는 만들지 않음, DA-017)
+# -out: {'rag': BlockInfo, …}
+#----------------------------------------------------------------------
+def block_infos(tools_config:dict)->dict[str, BlockInfo]:
+    infos:dict = {}
+    for name in tools_config["enabled"]:
+        settings = tools_config.get(name)
+        if settings is None or "block" not in settings:
+            raise ConfigError(f'[tools.{name}].block 이 없음')
+        infos[name] = _import_block(name=name, location=settings["block"]).info()
+    return infos
 
 
 #----------------------------------------------------------------------

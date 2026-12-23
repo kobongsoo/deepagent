@@ -41,7 +41,8 @@ TOP_KEYS = ["version", "name", "fixed"] + list(SECTION_KEYS)
 
 # 기본 블록 이름 → 클래스 이름 => 금지한 블록을 다른 이름으로 등록해 켜는 일을 막는 데 씀 (config.toml 과 같은지 시험이 확인)
 STANDARD_BLOCKS = {"rag": "RagToolBlock", "index": "IndexToolBlock", "shell": "ShellToolBlock", "read": "ReadToolBlock",
-                   "create": "CreateToolBlock", "mpower": "MpowerToolBlock", "mpower_save": "MpowerSaveBlock"}
+                   "create": "CreateToolBlock", "mpower": "MpowerToolBlock", "mpower_save": "MpowerSaveBlock",
+                   "grade": "GradeToolBlock"}          # [bong][2026-12-23] DA-018
 SECRET_WORDS = ["uri", "key", "secret", "password", "token"]     # 이런 말이 든 키의 값은 화면에 보이지 않음 (비밀번호가 들 수 있음)
 
 

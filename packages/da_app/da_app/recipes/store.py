@@ -1,0 +1,213 @@
+#----------------------------------------------------------------------
+# 레시피 파일 읽기 (DA-013) — <레시피 폴더>/<이름>/SKILL.md
+# - deepagents · 다른 AI 도구의 SKILL.md 와 같은 모양 : YAML 머리말(name · description · allowed-tools) + 단계 글
+# - allowed-tools 가 없거나 비면 레시피가 아니다 => 모든 도구를 허락하는 것으로 넘어가지 않게
+#
+# 호출 예시
+# recipe = find_recipe(config=config, name='규정근거확인')      # 없거나 깨졌으면 RecipeError
+#----------------------------------------------------------------------
+import hashlib
+import os
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+import yaml                                             # pip install pyyaml
+
+from da_core import remove_hidden_characters
+
+from ..memory_file import find_secret_lines
+from ..policy import is_tool_blocked
+from ..registry import block_infos
+
+__all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "parse_recipe",
+           "recipe_question", "recipe_settings", "write_tools"]
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+RECIPE_FILE_NAME = "SKILL.md"
+MAX_STEPS_CHARS = 4000                  # 단계 글의 상한 (지시문에 들어가므로)
+NAME_PATTERN = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,63}")
+FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
+SUBAGENT_TOOL = "task"                  # 하위 에이전트를 부르는 도구 (블록이 아니라 deepagents 가 붙임)
+
+
+# 레시피를 쓸 수 없음 (없음 · 깨짐 · 꺼진 도구) => 종료 코드 2
+class RecipeError(Exception):
+    pass
+
+
+@dataclass
+class Recipe:
+    name:str
+    path:str
+    description:str = ""
+    allowed_tools:list[str] = field(default_factory=list)
+    steps:str = ""
+    sha:str = ""                        # 파일 지문 앞 12자 => 어느 판으로 돌렸는지 기록에 남김
+    notices:list[str] = field(default_factory=list)
+    error:str = ""                      # 읽지 못한 까닭 ('' 이면 정상)
+
+
+# 설정 절 (값의 모양이 틀리면 RecipeError). dirs 의 상대경로 · ~ 는 load_config 가 풀어 둠
+def recipe_settings(config:dict)->dict:
+    section = {"dirs": [], "max_bytes": 16384, **config.get("recipes", {})}
+    if not isinstance(section["dirs"], list) or any(not isinstance(folder, str) or folder == "" for folder in section["dirs"]):
+        raise RecipeError(f'[recipes].dirs 는 폴더 목록이어야 함:{section["dirs"]!r}')
+    if type(section["max_bytes"]) is not int or section["max_bytes"] < 1:
+        raise RecipeError(f'[recipes].max_bytes 는 1 이상의 정수여야 함:{section["max_bytes"]!r}')
+    return section
+
+
+#----------------------------------------------------------------------
+# 이름 검사 => 폴더 이름이 되므로 '/' · '..' · 숨김 이름은 안 됨
+# -in : name = '규정근거확인'  → -out: 맥의 풀어 쓴 한글(NFD)을 모은 이름
+#----------------------------------------------------------------------
+def check_recipe_name(name:str)->str:
+    clean_name = unicodedata.normalize("NFC", name.strip())
+    if NAME_PATTERN.fullmatch(clean_name) is None:
+        raise RecipeError(f'레시피 이름은 한글 · 영문 · 숫자 · - · _ 로 64자까지 됩니다: {name!r}')
+    return clean_name
+
+
+# 머리말의 allowed-tools → 도구 이름들 (쉼표 · 빈칸으로 나눈 글 또는 목록)
+def _parse_tools(value)->list[str]:
+    names:list = []
+    if isinstance(value, str):
+        names = re.split(r"[\s,]+", value)
+    elif isinstance(value, list):
+        if any(not isinstance(item, str) for item in value):
+            raise RecipeError("allowed-tools 목록에 글이 아닌 값이 있음")
+        names = [item.strip() for item in value]
+    return list(dict.fromkeys(name for name in names if name != ""))        # 두 번 적은 이름은 한 번만
+
+
+#----------------------------------------------------------------------
+# 파일 내용 → 레시피
+# -in : name = 폴더 이름, data = 파일 내용, path = 파일 경로
+# -out: Recipe (모양이 틀리면 RecipeError)
+#----------------------------------------------------------------------
+def parse_recipe(name:str, data:bytes, path:str)->Recipe:
+    # 1) 머리말과 단계 나누기
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise RecipeError("UTF-8 글이 아님") from None
+    matched = FRONTMATTER.match(text)
+    if matched is None:
+        raise RecipeError("머리말(--- 사이의 name · description · allowed-tools)이 없음")
+    try:
+        head = yaml.safe_load(matched.group(1))
+    except (yaml.YAMLError, ValueError):                # ValueError : 2026-99-99 같은 없는 날짜
+        raise RecipeError("머리말을 읽을 수 없음 (YAML 문법)") from None
+    if not isinstance(head, dict):
+        raise RecipeError("머리말이 '이름: 값' 모양이 아님")
+
+    # 2) 꼭 있어야 하는 값
+    head_name = unicodedata.normalize("NFC", str(head.get("name") or "").strip())
+    if head_name != name:
+        raise RecipeError(f'머리말의 name({head_name!r})이 폴더 이름과 다름')
+    description = " ".join(remove_hidden_characters(str(head.get("description") or "")).split())
+    if description == "":
+        raise RecipeError("description 이 없음")
+    allowed_tools = _parse_tools(head.get("allowed-tools"))
+    if len(allowed_tools) == 0:
+        raise RecipeError("allowed-tools 가 없거나 비어 있음 (쓸 도구를 적어야 함)")
+    steps = remove_hidden_characters(matched.group(2)).strip()
+    if steps == "":
+        raise RecipeError("단계 글이 없음")
+    if len(steps) > MAX_STEPS_CHARS:
+        raise RecipeError(f'단계 글이 {len(steps):,}자 (상한 {MAX_STEPS_CHARS:,}자)')
+
+    # 3) 알릴 것 => 레시피는 남과 나눠 쓰는 파일이라 비밀값이 있으면 안 됨
+    notices:list = []
+    if len(find_secret_lines(text.split("\n"))) > 0 or "env:" in text:
+        notices.append("비밀값처럼 보이는 글이 있습니다. 레시피에는 비밀번호 · 키를 적지 마세요")
+    return Recipe(name=name, path=path, description=description, allowed_tools=allowed_tools, steps=steps,
+                  sha=hashlib.sha256(data).hexdigest()[:12], notices=notices)
+
+
+# 파일 하나 읽기 (못 읽으면 error 에 까닭을 적은 Recipe)
+def _read_recipe(name:str, path:str, max_bytes:int)->Recipe:
+    try:
+        check_recipe_name(name)
+        if not os.path.isfile(path):                    # 파이프 · 폴더를 열다 멈추지 않게
+            raise RecipeError("보통 파일이 아님")
+        with open(path, "rb") as f:
+            data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise RecipeError(f'파일이 {max_bytes:,}바이트보다 큼')
+        return parse_recipe(name=name, data=data, path=path)
+    except RecipeError as e:
+        return Recipe(name=name, path=path, error=str(e))
+    except OSError as e:
+        return Recipe(name=name, path=path, error=f'열 수 없음 ({e.strerror})')
+
+
+#----------------------------------------------------------------------
+# 모든 레시피 (깨진 것도) 이름 순서로
+# => 같은 이름이면 뒤 폴더가 이긴다. 뒤 폴더의 것이 깨졌어도 앞 폴더의 것으로 슬쩍 바꾸지 않는다
+#----------------------------------------------------------------------
+def list_recipes(config:dict)->list[Recipe]:
+    settings = recipe_settings(config)
+    found:dict = {}
+    for folder in settings["dirs"]:
+        if not os.path.isdir(folder):
+            continue
+        for entry in sorted(os.listdir(folder)):
+            path = os.path.join(folder, entry, RECIPE_FILE_NAME)
+            if entry.startswith(".") or not os.path.lexists(path):
+                continue
+            name = unicodedata.normalize("NFC", entry)
+            found[name] = _read_recipe(name=name, path=path, max_bytes=settings["max_bytes"])
+    return [found[name] for name in sorted(found)]
+
+
+# 이름으로 찾기 (없거나 깨졌으면 RecipeError)
+def find_recipe(config:dict, name:str)->Recipe:
+    clean_name = check_recipe_name(name)
+    for recipe in list_recipes(config):
+        if recipe.name == clean_name:
+            if recipe.error != "":
+                raise RecipeError(f'레시피 {clean_name} 을(를) 읽지 못했습니다: {recipe.error} ({recipe.path})')
+            return recipe
+    raise RecipeError(f'레시피가 없습니다: {clean_name} — deepagent recipe list 로 이름을 확인하세요')
+
+
+#----------------------------------------------------------------------
+# 레시피의 도구가 모두 켜져 있는지 (아니면 RecipeError) => 도구 하나가 빠진 채 반만 하지 않게 시작 전에 봄
+#----------------------------------------------------------------------
+def check_tools(config:dict, recipe:Recipe):
+    known = _tool_effects(config)
+    for name in recipe.allowed_tools:
+        if name in known:
+            continue
+        if is_tool_blocked(config=config, name=name):
+            raise RecipeError(f'레시피 도구 {name} 가 관리자 정책으로 꺼져 있음')
+        raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [tools].enabled 확인 (도구 이름은 deepagent tools)')
+
+
+# 지금 켜진 도구 {'search_docs': 'read', …}
+def _tool_effects(config:dict)->dict[str, str]:
+    effects:dict = {}
+    for info in block_infos(config["tools"]).values():
+        for spec in info.tools:
+            effects[spec.name] = spec.side_effect
+    if len(config.get("agent", {}).get("subagents", [])) > 0:
+        effects[SUBAGENT_TOOL] = "read"
+    return effects
+
+
+# 레시피의 도구 가운데 저장하는 것 (목록에 보일 것)
+def write_tools(config:dict, recipe:Recipe)->list[str]:
+    effects = _tool_effects(config)
+    return [name for name in recipe.allowed_tools if effects.get(name, "read") != "read"]
+
+
+# 모델에 보낼 사용자 말 => 단계 글은 넣지 않음 (넣으면 레시피에 적힌 폴더가 '사용자가 말한 폴더' 가 되어 색인 승인을 건너뜀)
+def recipe_question(recipe:Recipe, extra:str)->str:
+    question = f"'{recipe.name}' 레시피를 단계대로 실행해 줘."
+    if extra.strip() != "":
+        question += f'\n덧붙인 말: {extra.strip()}'
+    return question

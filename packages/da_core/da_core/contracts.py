@@ -4,11 +4,11 @@
 #----------------------------------------------------------------------
 from typing import Literal
 
-from pydantic import BaseModel, Field      # pip install pydantic
+from pydantic import BaseModel, Field, model_serializer      # pip install pydantic
 
 __all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "DocumentText", "Evidence",
            "IndexFailure", "IndexReport", "MpowerState",
-           "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
+           "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
 
 
 #######################################################################################################
@@ -168,11 +168,29 @@ class MpowerFolders(BaseModel):
 #######################################################################################################
 # 도구 블록 · 실행 결과
 #######################################################################################################
+# [bong][2026-12-23] 저장 전 등급 검사 한 번의 결과 (DA-015)
+class GradeNote(BaseModel):
+    grade:Literal["C", "S", "O", "unknown", "skipped"]      # unknown : 확인 못 함 / skipped : 검사할 글이 없음
+    confidence:float = 0.0
+    keywords:list[str] = []                     # 근거 낱말 (기록에는 save_text 일 때만)
+    checked_chars:int = 0                       # 실제로 판정한 글자 수
+    total_chars:int = 0
+    chunks_sent:int = 0
+    elapsed_ms:int = 0
+    reason:str = ""                             # 확인 못 했거나 일부만 본 이유
+    warn:bool = False                           # 경고할 등급인지 (설정 warn_grades)
+
+    # 등급은 나왔지만 글을 다 보지 못했는지
+    def is_partial(self)->bool:
+        return self.grade in ["C", "S", "O"] and self.checked_chars < self.total_chars
+
+
 class ToolSpec(BaseModel):
     name:str                                                        # 도구 이름 'search_docs'
     side_effect:Literal["read", "write", "external"] = "read"       # write · external 은 승인 대상
     outside_time_budget:bool = False                                # True 면 질문 시간 상한에 넣지 않음 (긴 색인)
     for_subagents:bool = True                                       # 하위 에이전트에도 줄지
+    review_arg:str = ""                                             # [bong][2026-12-23] 저장하기 전에 등급을 검사할 글이 든 인자 이름 ('' 이면 검사 안 함, DA-015)
 
 
 class BlockInfo(BaseModel):
@@ -200,6 +218,39 @@ class ToolCallRecord(BaseModel):
     elapsed_sec:float = 0.0
     result_chars:int = 0
     approval:Literal["none", "approved", "rejected_user", "rejected_no_approver", "unknown"] = "none"     # [bong][2026-12-21] DA-008
+    # [bong][2026-12-23] 저장 전 등급 검사 (DA-015) => 검사하지 않은 호출이면 아래 네 칸은 기록에 나오지 않음
+    grade:str = ""                              # 'C' | 'S' | 'O' | 'unknown' | 'skipped'
+    grade_confidence:float = 0.0
+    grade_checked_chars:int = 0
+    grade_keywords:list[str] = []               # [trace].save_text = true 일 때만 기록
+    reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음)
+
+    # 검사 결과 옮겨 적기 (None 이면 그대로)
+    def set_grade(self, note:GradeNote | None):
+        if note is None:
+            return
+        self.grade = note.grade
+        self.grade_confidence = round(note.confidence, 4)
+        self.grade_checked_chars = note.checked_chars
+        self.grade_keywords = list(note.keywords)
+
+    @model_serializer(mode="wrap")
+    def _hide_empty_grade(self, handler):
+        row = handler(self)
+        if self.grade == "":
+            for name in ["grade", "grade_confidence", "grade_checked_chars", "grade_keywords"]:
+                row.pop(name, None)
+        if self.reason == "":
+            row.pop("reason", None)
+        return row
+
+
+# [bong][2026-12-23] 사용자가 직접 적어 둔 지침 (DA-016)
+class UserMemory(BaseModel):
+    text:str = ""                               # 지시문에 넣을 글 ('' 이면 넣지 않음)
+    digest:str = ""                             # 글의 지문 앞 12자 => 어느 판의 지침으로 답했는지
+    dropped_lines:list[int] = []                # 비밀값처럼 보여 뺀 줄 번호
+    notices:list[str] = []                      # 사용자에게 알릴 것 (잘림 · 못 읽음 · 뺀 줄)
 
 
 class AgentResult(BaseModel):
@@ -222,3 +273,5 @@ class AgentResult(BaseModel):
     route:Literal["agent", "rag", "rag_after_check"] = "agent"  # [bong][2026-12-22] 답을 쓴 곳 : 에이전트 | 답 전용 단계 | 도구 없이 답하려던 것을 찾아본 뒤 답 전용 단계 (DA-001 T020h)
     session_id:str = ""
     run_id:str = ""
+    memory_chars:int = 0                        # [bong][2026-12-23] 지시문에 넣은 사용자 지침의 글자 수 · 지문 (DA-016)
+    memory_hash:str = ""

@@ -25,7 +25,8 @@ def test_config_errors_exit_2(capsys):
 def test_tools_command_json(capsys):
     assert cli.main(["tools", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert [row["tool"] for row in rows] == ["search_docs", "get_document", "index_documents"] + BASH_TOOLS + [
+    names = [row["tool"] for row in rows if row["tool"] != "check_grade"]    # [bong][2026-12-23] 등급 검사를 켠 컴퓨터에만 있음 (DA-018)
+    assert names == ["search_docs", "get_document", "index_documents"] + BASH_TOOLS + [
         "read_document", "create_document"]                          # [bong][2026-12-19] DA-004
     assert rows[2]["side_effect"] == "write"
 

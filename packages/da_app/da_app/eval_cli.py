@@ -17,6 +17,7 @@ from da_core import ConfigError
 from .config import DEFAULT_CONFIG_PATH, LOCAL_CONFIG_NAME, PROJECT_ROOT
 from .eval import (DEFAULT_REGRESS_PT, DEFAULT_SUITE, compare_runs, files_fingerprint, format_compare, git_state, list_runs, percent,
                    pick_measures, read_run, reserve_run_name, run_measures, script_path, short_model_name)
+from .memory_file import memory_settings, read_memory_file
 from .mpower_setup import is_internal_address
 from .policy import policy_report, refuse_locked_argument
 
@@ -108,6 +109,16 @@ def _measure(config:dict, args, notify)->int:
         raise ConfigError(f'관리자 정책으로 외부 모델 평가를 막았습니다 ([eval].allow_external = false, 주소: {base_url})')
     if not is_inside and not args.allow_external:
         raise ConfigError(f'이 컴퓨터나 사내 주소가 아님: {base_url} — 사내 문서 글이 밖으로 나갑니다. 그래도 재려면 --allow-external')
+    # [bong][2026-12-23] 지침을 읽게 하고 재기 (DA-016) => 읽을 것이 없으면 지침 없이 잰 것을 지침 결과로 오해하므로 시작하지 않음
+    memory_path = os.path.abspath(os.path.expanduser(args.memory)) if args.memory else ""
+    memory_text = ""
+    if memory_path != "":
+        memory = read_memory_file(path=memory_path, max_chars=memory_settings(config)["max_chars"])
+        for notice in memory.notices:
+            notify(f'[알림] {notice}')
+        if memory.text == "":
+            raise ConfigError(f'--memory 파일에 읽을 지침이 없음: {memory_path}')
+        memory_text = f'{len(memory.text)}자 {memory.digest}'
     model = resolve_model(available=_available_models(base_url=base_url, api_key=llm.get("api_key", "")), wanted=args.model or llm["model"])
     index_text = _check_search(config)
 
@@ -120,6 +131,8 @@ def _measure(config:dict, args, notify)->int:
     run = {"model": short_model_name(model), "base_url": base_url, "commit": commit, "dirty": is_dirty, "config": fingerprint,
            "index": index_text, "suite": ",".join(names) if args.only else args.suite, "label": args.label,
            "started": started.isoformat(timespec="seconds"), "repeat": args.repeat}
+    if memory_text != "":
+        run["memory"] = memory_text
 
     # 3) 재기
     out_dir = _out_dir(eval_config)
@@ -131,7 +144,7 @@ def _measure(config:dict, args, notify)->int:
     notify(f'자세한 진행: {log_path}')
     result = run_measures(measures=measures, run=run, script_dir=SCRIPT_DIR, out_dir=out_dir, run_name=run_name, log_path=log_path,
                           notify=notify, model=model if args.model or args.base_url else "", base_url=args.base_url,
-                          repeat=args.repeat, keep_answers=not args.no_answers)
+                          repeat=args.repeat, keep_answers=not args.no_answers, memory_path=memory_path)
 
     # 4) 알리기
     if files_fingerprint(config_paths) != fingerprint:

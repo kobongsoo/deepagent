@@ -10,6 +10,7 @@
 # if located.error == '' and len(located.candidates) == 0: print(located.path)
 #--------------------------------------------------------------------------------
 import os
+import re
 import stat
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ __all__ = ["LocatedFile", "FileFinder"]
 #----------------------------------------------------------------------
 QUOTES = "\"'`“”‘’"
 FIND_TIMEOUT_SEC = 5.0              # 이름으로 찾는 시간 상한
+MIN_SIMILAR_CHARS = 2           # [bong][2026-12-23] 비슷한 이름을 찾을 때 이보다 짧은 말은 찾지 않음 (DA-018)
 
 
 # 찾은 결과 => error 가 있으면 실패, candidates 가 있으면 사용자가 골라야 함, 둘 다 없으면 path 를 읽으면 됨
@@ -32,6 +34,14 @@ class LocatedFile:
     canonical:str = ""              # 비교 · 번호에 쓸 경로 (NFC)
     candidates:list[str] = field(default_factory=list)
     error:str = ""
+
+
+# [bong][2026-12-23] 파일 이름에서 앞 번호 · 뒤 날짜 · 빈칸을 뺀 것 (DA-018)  '16.주차 운영안내_22.01.25' → '주차운영안내'
+def core_name(stem:str)->str:
+    text = nfc(stem).casefold().strip()
+    text = re.sub(r"^\d{1,4}[.)_\-\s]+", "", text)
+    text = re.sub(r"[_\-\s(]*(?:\d{2,4}[.\-_]\d{1,2}[.\-_]\d{1,2}|\d{6}|\d{8})\)?$", "", text)
+    return re.sub(r"\s+", "", text)
 
 
 class FileFinder:
@@ -132,6 +142,41 @@ class FileFinder:
         if len(matches) > 1:
             return LocatedFile(candidates=sorted(matches))
         return self._check_file(list(matches.values())[0])
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 이름이 꼭 같지는 않은 파일 찾기 => 등급 확인에서만 씀 (DA-018)
+    # -in : name = '주차운영안내'
+    # -out: (core_paths, similar_paths)
+    #       core_paths = 앞 번호 · 뒤 날짜를 빼면 이름이 같은 파일 ['…/16.주차운영안내_22.01.25.doc'], similar_paths = 이름에 그 말이 든 나머지
+    #------------------------------------------------------------------
+    def find_similar(self, name:str)->tuple[list[str], list[str]]:
+        stem, extension = os.path.splitext(name.strip())
+        wanted = core_name(stem if extension.lower() in self.extensions else name)
+        core_paths:set = set()
+        similar_paths:set = set()
+        if len(wanted) < MIN_SIMILAR_CHARS:             # '가' 같은 말은 거의 모든 파일에 들어 있음
+            return [], []
+        deadline = time.monotonic() + FIND_TIMEOUT_SEC
+        for read_root in self.read_roots:
+            for folder, folder_names, file_names in os.walk(read_root):
+                if time.monotonic() > deadline:         # 다 못 봤으면 하나뿐인지 알 수 없음
+                    return [], sorted(core_paths | similar_paths)
+                folder_names[:] = [item for item in folder_names if not item.startswith(".")]
+                for file_name in file_names:
+                    file_stem, file_extension = os.path.splitext(file_name)
+                    if file_extension.lower() not in self.extensions:
+                        continue
+                    file_core = core_name(file_stem)
+                    if wanted not in file_core:
+                        continue
+                    canonical = canonical_path(os.path.join(folder, file_name))
+                    if not self._is_allowed(canonical):
+                        continue
+                    if file_core == wanted:
+                        core_paths.add(canonical)
+                    else:
+                        similar_paths.add(canonical)
+        return sorted(core_paths), sorted(similar_paths)
 
     #------------------------------------------------------------------
     # 찾은 경로를 검사해 읽을 파일로 확정 => 여기서 푼 실제 경로를 그대로 열어야 함

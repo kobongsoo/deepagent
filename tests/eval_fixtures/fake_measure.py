@@ -16,6 +16,8 @@ args = parser.parse_args()
 
 # 환경변수로 받은 모델 · 주소를 답에 적음 => 하위 프로세스에 제대로 갔는지 시험이 봄
 seen = f'{os.environ.get("DEEPAGENT_EVAL_LLM_MODEL", "-")} {os.environ.get("DEEPAGENT_EVAL_LLM_BASE_URL", "-")}'
+if os.environ.get("DEEPAGENT_EVAL_MEMORY"):               # [bong][2026-12-23] 지침 파일 (DA-016)
+    seen += f' 지침:{os.environ["DEEPAGENT_EVAL_MEMORY"]} '
 print("측정 시작", flush=True)
 if args.mode == "fail":
     print("서버가 끊김")

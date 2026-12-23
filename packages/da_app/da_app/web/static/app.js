@@ -16,12 +16,14 @@ const STATUS_NAMES = { ok: "완료", degraded: "일부 기능 없이 완료", li
 let sessionId = "";             // 이 탭의 대화 id
 let currentTurn = null;         // 지금 답을 기다리는 질문 하나의 화면 조각
 let isBusy = false;             // 답하는 중인지
+let eventSource = null;         // 지금 대화의 이벤트 연결 (DA-019)
 
 const logBox = document.getElementById("log");
 const form = document.getElementById("ask-form");
 const questionBox = document.getElementById("question");
 const sendButton = document.getElementById("send");
 const stopButton = document.getElementById("stop");
+const newChatButton = document.getElementById("new-chat");
 const linkState = document.getElementById("link-state");
 const evidenceBody = document.getElementById("evidence-body");
 const evidenceClose = document.getElementById("evidence-close");
@@ -63,6 +65,7 @@ function setBusy(busy) {
   isBusy = busy;
   sendButton.disabled = busy;
   stopButton.disabled = !busy;
+  newChatButton.disabled = busy;      // 답하는 중에 잘못 눌러 대화를 잃지 않게 (먼저 [멈춤])
 }
 
 function setLink(text, kind) {
@@ -92,7 +95,7 @@ function newTurn(question) {
   turn.appendChild(body);
   logBox.appendChild(turn);
   scrollDown();
-  return { element: turn, summary: summary, list: list, body: body, toolCount: 0 };
+  return { element: turn, summary: summary, list: list, body: body, toolCount: 0, live: null, liveText: "" };
 }
 
 // 질문 없이 온 이벤트(연결 바뀜 안내 등)를 담을 조각
@@ -194,8 +197,39 @@ function renderAnswerText(container, text) {
   }
 }
 
+//----------------------------------------------------------------------
+// [bong][2026-12-23] 만들어지는 답 (DA-019)
+// - 아직 인용 검사 전이라 근거 번호는 누를 수 없게 둔다. 다 끝나면 이 칸을 지우고 showAnswer 가 최종 답을 넣는다
+//----------------------------------------------------------------------
+function growAnswer(text) {
+  const turn = ensureTurn();
+  const wasAtBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;   // 위로 올려 읽는 중이면 끌어내리지 않음
+  if (turn.live === null) {
+    turn.live = make("div", "answer live");
+    turn.live.setAttribute("aria-live", "off");        // 화면 읽기 프로그램이 글자마다 읽지 않게 (최종 답은 읽음)
+    turn.body.appendChild(turn.live);
+  }
+  turn.liveText += text;
+  turn.live.replaceChildren();
+  renderAnswerText(turn.live, turn.liveText);
+  for (const button of turn.live.querySelectorAll(".cite")) {
+    button.disabled = true;
+    button.title = "답이 끝나면 누를 수 있습니다";
+  }
+  if (wasAtBottom) scrollDown();
+}
+
+// 보이던 글이 답이 아니게 됨 · 최종 답으로 바뀜 => 칸을 지움
+function dropLiveAnswer() {
+  const turn = ensureTurn();
+  if (turn.live !== null) turn.live.remove();
+  turn.live = null;
+  turn.liveText = "";
+}
+
 function showAnswer(data, isError) {
   const turn = ensureTurn();
+  dropLiveAnswer();
   const answer = make("div", isError ? "answer error" : "answer");
   if (isError) {
     answer.textContent = data.is_connection_error ? "생성 모델 서버에 연결할 수 없습니다. 모델 서버가 켜져 있는지 확인해 주세요.\n" + data.error
@@ -233,7 +267,8 @@ function showApproval(data) {
   const turn = ensureTurn();
   const card = make("div", "approval");
   card.id = "approval-" + data.id;
-  card.appendChild(make("div", "approval-title", "승인 필요 — " + data.tool));
+  const title = make("div", "approval-title", "승인 필요 — " + data.tool);
+  card.appendChild(title);
   if (data.reason) card.appendChild(make("div", "approval-reason", data.reason));
 
   // 짧은 인자는 한 줄, 줄바꿈이 든 긴 글은 따로
@@ -254,6 +289,14 @@ function showApproval(data) {
   for (const [name, text] of longTexts) {
     card.appendChild(make("div", "approval-arg-name", name + " (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
     card.appendChild(make("pre", "", text));
+  }
+
+  // [bong][2026-12-23] 저장할 글의 예상 등급 (DA-015) : 제목 옆 배지 + 버튼 바로 위 설명. 경고할 등급이면 승인 버튼을 강조하지 않음
+  if (data.grade) {
+    const names = { unknown: "등급 확인 못 함", skipped: "등급 검사 안 함" };
+    title.appendChild(make("span", "grade-badge grade-" + data.grade.grade, names[data.grade.grade] || "예상 등급 " + data.grade.grade));
+    for (const line of data.grade.lines) card.appendChild(make("div", "grade-line", line));
+    if (data.grade.warn) card.classList.add("grade-warn");
   }
 
   const buttons = make("div", "approval-buttons");
@@ -321,18 +364,22 @@ async function showEvidence(docId, button) {
   if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
 }
 
-evidenceClose.addEventListener("click", function () {
+function closeEvidence() {
   evidenceBody.replaceChildren(make("p", "muted", "답의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다."));
   evidenceClose.hidden = true;
   for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
-});
+}
+
+evidenceClose.addEventListener("click", closeEvidence);
 
 
 //----------------------------------------------------------------------
 // 이벤트 받기 (SSE)
 //----------------------------------------------------------------------
 function listen() {
+  if (eventSource !== null) eventSource.close();       // [새 대화] => 앞 대화의 이벤트는 더 받지 않음
   const source = new EventSource("/api/sessions/" + encodeURIComponent(sessionId) + "/events?t=" + encodeURIComponent(TOKEN));
+  eventSource = source;
   source.onopen = function () { setLink("연결됨", "ok"); };
   source.onerror = function () { setLink("연결 끊김 — 다시 붙는 중 (서버를 다시 켰으면 새로 고침)", "bad"); };
 
@@ -343,12 +390,26 @@ function listen() {
   on("tool_start", function (data) { addProgress("tool_start", data.text); });
   on("tool_end", function (data) { addProgress("tool_end", data.text); });
   on("progress", function (data) { addProgress("progress", data.text); });
+  // [bong][2026-12-23] 문서중앙화 저장은 여기에 승인 카드가 없음 => 등급을 접지 않고 바로 보임 (DA-015)
+  on("grade", function (data) {
+    ensureTurn().body.appendChild(make("div", "notice", data.text.trim()));
+    scrollDown();
+  });
+  on("answer_delta", function (data) { growAnswer(data.text); });
+  on("answer_reset", dropLiveAnswer);
   on("approval", showApproval);
   on("approval_closed", closeApproval);
   on("answer", function (data) { showAnswer(data, false); finishTurn(); });
   on("failed", function (data) { showAnswer(data, true); finishTurn(); });     // 'error' 는 연결 오류 이름이라 서버는 failed 로 보냄
   on("stopped", function (data) {
-    ensureTurn().body.appendChild(make("div", "notice", "[중단] " + data.text));
+    const turn = ensureTurn();
+    let note = "[중단] " + data.text;
+    if (turn.live !== null) {                          // 쓰다 만 글은 남기되 답이 아님을 알림
+      turn.live.classList.add("stopped");
+      note += " — 위 글은 쓰다 만 것이라 답으로 남지 않습니다";
+    }
+    turn.summary.textContent = "멈춤";
+    turn.body.appendChild(make("div", "notice", note));
     finishTurn();
   });
 }
@@ -413,5 +474,25 @@ async function start() {
   listen();
   questionBox.focus();
 }
+
+//----------------------------------------------------------------------
+// [bong][2026-12-23] [새 대화] (DA-019) — 새 대화를 먼저 만들고, 되면 앞 대화를 지움
+//----------------------------------------------------------------------
+const welcomeBox = logBox.querySelector(".welcome");   // 첫 안내 => 새 대화에서 다시 보임
+
+async function startNewChat() {
+  if (isBusy || sessionId === "") return;
+  const oldSessionId = sessionId;
+  newChatButton.disabled = true;
+  await start();
+  newChatButton.disabled = false;
+  if (sessionId === oldSessionId) return;              // 만들지 못함 => 앞 대화를 그대로 둠 (이유는 위쪽에 보임)
+  currentTurn = null;
+  logBox.replaceChildren(welcomeBox);
+  closeEvidence();
+  api("DELETE", "/api/sessions/" + encodeURIComponent(oldSessionId));
+}
+
+newChatButton.addEventListener("click", startNewChat);
 
 start();

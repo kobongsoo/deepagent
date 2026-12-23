@@ -175,7 +175,7 @@ def test_locked_value_cannot_change_by_argument(setup, capsys, key, value, argv)
 
 
 def _eval_args(**changes):
-    values = dict(repeat=1, suite="quick", only="office", model="", base_url="", allow_external=True, label="", no_answers=True)
+    values = dict(repeat=1, suite="quick", only="office", model="", base_url="", allow_external=True, label="", no_answers=True, memory="")
     values.update(changes)
     return SimpleNamespace(**values)
 

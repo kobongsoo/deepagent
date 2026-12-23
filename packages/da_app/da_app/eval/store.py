@@ -154,6 +154,8 @@ def format_markdown(run_name:str, result:dict)->str:
              f'- 모델: {run["model"]} · 서버: {run["base_url"]}',
              f'- 코드: {run["commit"]}{dirty_text} · 색인: {run.get("index", "")}',
              f'- 묶음: {run["suite"]} · 시작 {run["started"]} · 끝 {run.get("ended", "")} · 상태 {run["status"]}']
+    if run.get("memory"):                               # [bong][2026-12-23] DA-016
+        lines.append(f'- 사용자 지침: {run["memory"]}')
     if run.get("label"):
         lines.append(f'- 메모: {run["label"]}')
     lines += ["", "| 측정 | 맞음 | 비율 | 시간 | 비고 |", "|---|---|---|---|---|"]

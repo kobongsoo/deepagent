@@ -28,7 +28,7 @@ DEFAULT_EXTENSIONS = [".pdf", ".doc", ".docx", ".hwp", ".hwpx", ".ppt", ".pptx",
 
 
 # 파일 내용 지문 (색인의 content_hash 와 같은 방식)
-def _file_hash(path:str)->str:
+def file_hash(path:str)->str:
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -77,8 +77,8 @@ class ReadToolBlock(ToolBlock):
         # 언제 쓰는지는 아래 도구 설명에만 적는다
         return ""
 
-    def build_tools(self, context:BlockContext)->list:
-        # 1) 설정
+    # [bong][2026-12-23] 설정 읽기를 따로 뗌 => 등급 확인 도구도 같은 폴더 · 권한으로 (DA-018)
+    def _setup(self, context:BlockContext):
         settings = context.settings
         found, missing = resolve_read_roots(settings.get("read_roots"), section="tools.read")
         for path in missing:
@@ -91,6 +91,10 @@ class ReadToolBlock(ToolBlock):
         self.timeout_sec = float(settings.get("timeout_sec", 60))
         self.max_ocr_pages = int(settings.get("max_ocr_pages", 10))
         self.document_chars = int(settings.get("document_chars", 8000))
+
+    def build_tools(self, context:BlockContext)->list:
+        # 1) 설정
+        self._setup(context)
 
         # 2) 도구 — docstring 은 모델이 읽는 설명
         @tool
@@ -109,6 +113,17 @@ class ReadToolBlock(ToolBlock):
     # 파일 정하기 → 권한 확인 → 글 뽑기 → 모델이 읽을 글로
     #------------------------------------------------------------------
     async def _read(self, path_text:str, offset:int)->str:
+        opened = await self._open(path_text=path_text, offset=offset)
+        if isinstance(opened, str):
+            return opened
+        located, file_text, index_state = opened
+        return self._format(located=located, file_text=file_text, index_state=index_state, offset=offset)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-23] 파일을 열어 글까지 얻기 (DA-018 에서 함께 쓰려고 _read 에서 뗌)
+    # -out: (LocatedFile, FileText, FileIndexState), 열지 못했거나 후보가 여럿이면 모델에 돌려줄 글(str)
+    #------------------------------------------------------------------
+    async def _open(self, path_text:str, offset:int)->tuple | str:
         # 1) 읽을 파일 정하기
         located = await asyncio.to_thread(self._locate, path_text)
         if located.error != "":
@@ -118,7 +133,7 @@ class ReadToolBlock(ToolBlock):
 
         # 2) 권한 확인 (이어 읽을 때도 매번)
         try:
-            content_hash = await asyncio.to_thread(_file_hash, located.path)
+            content_hash = await asyncio.to_thread(file_hash, located.path)
         except OSError as e:
             return f'오류: 파일을 열 수 없습니다: {e.strerror}'
         index_state = await self.doc_search.check_file(path=located.canonical, content_hash=content_hash, groups=self.groups)
@@ -143,7 +158,7 @@ class ReadToolBlock(ToolBlock):
             return "오류: 문서에서 글을 찾지 못했습니다. 추측해서 답하지 마세요."
         if offset >= len(file_text.text):
             return f'오류: 더 읽을 글이 없습니다. 전체 {len(file_text.text)}자입니다.'
-        return self._format(located=located, file_text=file_text, index_state=index_state, offset=offset)
+        return located, file_text, index_state
 
     # 앞에서 받은 'f_…' 번호면 그 파일로, 아니면 말한 글에서 찾기
     def _locate(self, path_text:str)->LocatedFile:
@@ -163,7 +178,7 @@ class ReadToolBlock(ToolBlock):
 
         file_text = await self.parser.read_text(path=located.path, timeout_sec=self.timeout_sec,
                                                 max_ocr_pages=self.max_ocr_pages)
-        hash_after = await asyncio.to_thread(_file_hash, located.path)
+        hash_after = await asyncio.to_thread(file_hash, located.path)
         if hash_after != content_hash:
             raise PortError("parser", "읽는 도중에 파일이 바뀌었습니다. 다시 읽으세요.")
 

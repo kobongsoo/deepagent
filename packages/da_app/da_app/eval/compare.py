@@ -56,6 +56,8 @@ def compare_runs(before:dict, after:dict, regress_pt:float=DEFAULT_REGRESS_PT)->
         warnings.append("커밋 안 된 변경이 있던 실행이 있음 — 커밋이 같아도 코드가 달랐을 수 있음")
     if run_a.get("config") != run_b.get("config"):
         warnings.append("설정 파일이 다름 — 모델 차이만은 아님")
+    if run_a.get("memory", "") != run_b.get("memory", ""):          # [bong][2026-12-23] DA-016
+        warnings.append(f'사용자 지침이 다름({run_a.get("memory") or "없음"} → {run_b.get("memory") or "없음"})')
     if run_a.get("index") != run_b.get("index"):
         warnings.append(f'색인한 문서가 다름({run_a.get("index")} → {run_b.get("index")})')
 

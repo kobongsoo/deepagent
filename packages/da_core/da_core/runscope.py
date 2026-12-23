@@ -3,13 +3,14 @@
 # - 도구 · 상한 검사 · 인용 검사가 같은 장부를 본다 (하위 에이전트 포함)
 # - ContextVar 라서 질문마다 따로이고, 안에서 새로 만든 asyncio 작업에도 이어진다
 #----------------------------------------------------------------------
+import asyncio
 import json
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .contracts import Evidence, SearchHit, ToolCallRecord
+from .contracts import Evidence, GradeNote, SearchHit, ToolCallRecord
 
 __all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key"]
 
@@ -25,6 +26,7 @@ class RunScope:
     tokens_in:int = 0
     tokens_out:int = 0
     limit_reason:str = ""                                           # 상한에 걸렸으면 이유
+    is_answer_without_tool:bool = False         # [bong][2026-12-23] 레시피인데 되돌려도 도구를 쓰지 않고 답함 (DA-013)
     excluded_sec:float = 0.0                                        # 시간 상한에서 뺄 시간 (긴 색인)
     long_running:int = 0                                            # 지금 돌고 있는 '시간 상한 밖' 도구 수
 
@@ -41,6 +43,15 @@ class RunScope:
 
     # [bong][2026-12-22] 쓰다가 끊은 답을 마저 쓰는 함수 (DA-001 T020j) => None 이면 끊은 답이 없음
     finish_draft:Callable | None = None
+
+    # [bong][2026-12-23] 이 질문에 넣을 사용자 지침 (없으면 '', DA-016)
+    memory_text:str = ""
+
+    #==============================================================
+    # [bong][2026-12-23] 답변 스트리밍 (DA-019)
+    #==============================================================
+    answer_stream:object | None = None                              # 만들어지는 답을 받을 곳 (None 이면 흘리지 않음)
+    search_check:asyncio.Task | None = None                         # 앞당겨 부른 '문서를 찾아볼 질문인지' 판정 => 답을 고를 때 그대로 씀
 
     # 찾은 조각 적기 (같은 조각 · 같은 본문은 한 번만)
     def add_hits(self, hits:list[SearchHit]):
@@ -62,9 +73,23 @@ class RunScope:
     # => 승인을 묻는 곳에는 도구 호출 번호가 없어 '도구 이름 + 인자' 를 열쇠로 쓰고, 같은 호출이 두 번이면 차례로 꺼냄
     approved_calls:dict[str, int] = field(default_factory=dict)
 
-    def note_approved(self, name:str, args:dict):
+    # [bong][2026-12-23] 승인을 물을 때 본 등급도 같은 열쇠로 둠 => 도구가 돌 때 꺼내 기록 (DA-015)
+    approved_grades:dict[str, list[GradeNote]] = field(default_factory=dict)
+
+    def note_approved(self, name:str, args:dict, grade:GradeNote | None=None):
         key = approval_key(name=name, args=args)
         self.approved_calls[key] = self.approved_calls.get(key, 0) + 1
+        if grade is not None:
+            self.approved_grades.setdefault(key, []).append(grade)
+
+    # [bong][2026-12-23] 등급을 확인하는 도구가 본 등급 => 도구가 끝난 뒤 가드가 꺼내 기록 (DA-018)
+    def note_grade(self, name:str, args:dict, grade:GradeNote):
+        self.approved_grades.setdefault(approval_key(name=name, args=args), []).append(grade)
+
+    # 승인을 물을 때 본 등급 (없으면 None, 한 번 꺼내면 지움)
+    def take_grade(self, name:str, args:dict)->GradeNote | None:
+        grades = self.approved_grades.get(approval_key(name=name, args=args), [])
+        return grades.pop(0) if len(grades) > 0 else None
 
     # 이 호출이 허락받은 것이면 'approved' (한 번 꺼내면 줄어듦), 아니면 'none'
     def take_approval(self, name:str, args:dict)->str:
