@@ -130,6 +130,7 @@ def test_repeat_uses_middle_run(tmp_path, monkeypatch):
 
 
 # Ctrl+C => 끝난 측정은 남고 하위 프로세스는 남지 않음 (따로 띄운 프로세스에 신호를 보냄)
+@pytest.mark.skipif(sys.platform == "win32", reason="윈도우에서는 다른 프로세스에 Ctrl+C 를 이렇게 보낼 수 없음")
 def test_interrupt_keeps_finished(tmp_path):
     # 셸의 뒤쪽 작업(&)으로 시험을 돌리면 Ctrl+C 를 무시하는 상태가 하위 프로세스에 물려짐 => 처음 상태로 되돌리고 시작
     code = (f'import signal; signal.signal(signal.SIGINT, signal.default_int_handler)\n'

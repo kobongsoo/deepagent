@@ -14,6 +14,8 @@ from da_core import ConfigError
 
 from .config import PROJECT_ROOT
 from .policy import check_output_dir, policy_report
+from .recipe_cli import recipe_line                        # [bong][2026-12-24] 레시피 예약 (DA-013 2단계)
+from .recipes import RecipeError, open_read_only_recipe
 from .schedule import (MPOWER_BLOCKS, ScheduleStore, SchedulerError, parse_every, pick_scheduler)
 
 __all__ = ["schedule_add", "schedule_list", "schedule_rm", "make_store", "schedule_settings", "schedule_argv",
@@ -103,8 +105,12 @@ def make_store(config:dict)->ScheduleStore:
 #----------------------------------------------------------------------
 def schedule_argv(schedule_id:str, config_path:str="")->list[str]:
     program = os.path.abspath(sys.argv[0])
+    # [bong][2026-12-23] 윈도우는 창이 뜨지 않는 파이썬으로 (없으면 아래처럼)
+    windowless = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "pythonw.exe")
     is_entry_script = os.path.basename(program).startswith("deepagent") and os.path.isfile(program)
-    if is_entry_script:
+    if sys.platform == "win32" and os.path.isfile(windowless):
+        argv = [windowless, "-m", "da_app"]
+    elif is_entry_script:
         argv = [program]                                  # .venv/bin/deepagent
     else:
         argv = [os.path.abspath(sys.executable), "-m", "da_app"]           # python -m da_app 으로 실행했을 때
@@ -122,11 +128,12 @@ def _log_path(config:dict, schedule_id:str)->str:
 #----------------------------------------------------------------------
 # schedule add
 # -in : args.every = '월 09:00', args.question = 질문, read_yes = 예 · 아니요 묻는 함수
+# [bong][2026-12-24] -option : args.recipe = '규정근거확인' 이면 그 레시피로 돌리고, question 은 덧붙일 말 (없어도 됨, DA-013)
 #----------------------------------------------------------------------
 def schedule_add(config:dict, args, read_yes, scheduler=None, is_terminal=None)->int:
     # 1) 입력 검사
     question = args.question.strip()
-    if question == "":
+    if question == "" and args.recipe == "":
         print("[error]질문이 비어 있음", file=sys.stderr)
         return EXIT_ERROR
     try:
@@ -140,14 +147,28 @@ def schedule_add(config:dict, args, read_yes, scheduler=None, is_terminal=None)-
         print("[error]예약 등록은 터미널에서만 합니다 (결과 폴더를 보고 직접 승인해야 함)", file=sys.stderr)
         return EXIT_ERROR
 
+    recipe = None
+    if args.recipe != "":
+        try:
+            recipe = open_read_only_recipe(config=config, name=args.recipe)
+        except RecipeError as e:
+            print(f'[error]{e}', file=sys.stderr)
+            return EXIT_ERROR
+
     # 2) 등록 승인 (결과 폴더 함께)
     settings = schedule_settings(config)
     check_output_dir(report=policy_report(config), output_dir=settings["output_dir"], label="[schedule].output_dir")     # [bong][2026-12-23] DA-014
     if scheduler is None:
         scheduler = pick_scheduler()
     store = ScheduleStore(settings["file"])
-    print(f'\n[예약 등록] {every.text()} · 질문: {question}', file=sys.stderr)
-    print(f'  결과 파일: {settings["output_dir"]}/ 에 실행마다 새 md 파일을 만듭니다', file=sys.stderr)
+    if recipe is None:
+        print(f'\n[예약 등록] {every.text()} · 질문: {question}', file=sys.stderr)
+    else:
+        print(f'\n[예약 등록] {every.text()} · 레시피 {recipe.name} · 덧붙인 말: {question or "(없음)"}', file=sys.stderr)
+        print("  " + recipe_line(recipe), file=sys.stderr)
+        for notice in recipe.notices:
+            print(f'  [주의] {notice}', file=sys.stderr)
+    print(f'  결과 파일: {settings["output_dir"]}{os.sep} 에 실행마다 새 md 파일을 만듭니다', file=sys.stderr)
     print(f'  실행 방식: {scheduler.name} 에 등록 · 읽기 도구만 씀 (파일 저장 · {"/".join(MPOWER_BLOCKS)} 도구 없음)', file=sys.stderr)
     print("  PC 가 켜져 있을 때만 돕니다. 꺼져 있던 시각의 실행은 건너뜁니다.", file=sys.stderr)
     if not read_yes("  등록할까요? [y/N] "):
@@ -155,7 +176,8 @@ def schedule_add(config:dict, args, read_yes, scheduler=None, is_terminal=None)-
         return EXIT_OK
 
     # 3) 예약 파일에 적고 OS 에 등록 => 등록이 실패하면 예약 파일에서도 지움
-    item = store.add(question=question, every=every.text(), output_dir=settings["output_dir"], os_name=scheduler.name)
+    item = store.add(question=question, every=every.text(), output_dir=settings["output_dir"], os_name=scheduler.name,
+                     recipe=None if recipe is None else {"name": recipe.name, "sha": recipe.sha})
     argv = schedule_argv(schedule_id=item["id"], config_path=args.config or "")
     try:
         scheduler.install(schedule_id=item["id"], every=every, argv=argv, workdir=PROJECT_ROOT,
@@ -192,6 +214,8 @@ def schedule_list(config:dict, args, scheduler=None)->int:
         return EXIT_OK
     for row in rows:
         question = row["question"].replace("\n", " ")
+        if row.get("recipe") is not None:                   # [bong][2026-12-24] DA-013
+            question = f'[레시피 {row["recipe"]["name"]}] {question}'.rstrip()
         if len(question) > QUESTION_PREVIEW_CHARS:
             question = question[:QUESTION_PREVIEW_CHARS] + "…"
         last = row.get("last")

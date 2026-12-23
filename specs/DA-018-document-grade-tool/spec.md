@@ -1,7 +1,7 @@
 # Feature Specification: 문서 보안 등급 확인 도구 (moai_decide 연계)
 
 - **Feature ID**: DA-018 · **폴더**: `deepagent/specs/DA-018-document-grade-tool/`
-- **작성일**: 2026-12-23 · **상태**: 구현 · 측정 끝 (12-23, 커밋 전)
+- **작성일**: 2026-12-23 · **상태**: 구현 · 측정 끝 (12-23)
 - **기준 커밋**: deepagent `f335645` (맥북 로컬, 커밋 안 된 DA-013 작업 있음)
 - **백로그 ID**: 없음 (사용자 요청)
 - **앞 단계**: [DA-015](../DA-015-save-grade-check/spec.md)(저장 전 등급 검사 · 등급 서버 연결) · [DA-004](../DA-004-document-tools/spec.md)(파일 바로 읽기 · 권한 확인) · **함께 볼 문서**: [plan.md](plan.md) · [tasks.md](tasks.md)

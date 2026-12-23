@@ -5,7 +5,7 @@
 #----------------------------------------------------------------------
 from langchain_core.tools import tool      # pip install langchain-core
 
-from da_core import BlockContext, BlockInfo, IndexReport, ToolBlock, ToolSpec, canonical_path, find_existing_path
+from da_core import BlockContext, BlockInfo, IndexReport, ToolBlock, ToolSpec, canonical_path, find_existing_path, is_network_path, network_place, nfc
 
 from .user_paths import is_path_from_user
 
@@ -62,7 +62,14 @@ class IndexToolBlock(ToolBlock):
     # 승인이 필요한 이유 => 사용자가 말한 경로이고 파일이 많지 않으면 바로 실행
     #------------------------------------------------------------------
     def approval_reason(self, tool_name:str, args:dict, user_texts:list[str])->str:
-        path = find_existing_path(str(args.get("path") or ""))
+        # [bong][2026-12-23] 윈도우 네트워크 주소는 사용자가 그 서버를 말했을 때만 열어 봄 (아니면 열기 전에 물음)
+        written = str(args.get("path") or "")
+        if is_network_path(written):
+            place = network_place(written)
+            is_said = place != "" and any(place in nfc(text).replace("/", "\\").casefold() for text in user_texts)
+            if not is_said:
+                return f'직접 말하지 않은 네트워크 폴더입니다: {written}'
+        path = find_existing_path(written)
         if path is None:
             return ""                       # 없는 경로는 도구가 오류로 알리고 끝남 => 물을 필요 없음
         if not is_path_from_user(path=canonical_path(path), user_texts=user_texts):

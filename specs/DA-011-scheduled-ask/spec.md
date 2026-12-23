@@ -1,7 +1,7 @@
 # Feature Specification: 예약 · 반복 질의 실행
 
 - **Feature ID**: DA-011 · **폴더**: `deepagent/specs/DA-011-scheduled-ask/`
-- **작성일**: 2026-12-21 · **상태**: 1단계 구현(2026-12-21, 커밋 전) — US1 · US2 맥 launchd 실기 · 리눅스 cron 확인. US3 윈도우는 어댑터 · 시험만(실기 전). 결과 폴더 기본값은 맥 보호 폴더 때문에 `~/deepagent/예약결과` 로 바꿈 (plan 구현 메모)
+- **작성일**: 2026-12-21 · **상태**: 1단계 구현(2026-12-21) — US1 · US2 맥 launchd 실기 · 리눅스 cron 확인. US3 윈도우 실기 확인(2026-12-24, 보고서(공개하지 않음)). 레시피로 예약하기(`--recipe`)는 DA-013 2단계로 더함. 결과 폴더 기본값은 맥 보호 폴더 때문에 `~/deepagent/예약결과` 로 바꿈 (plan 구현 메모)
 - **기준 커밋**: deepagent `69cb15f` (맥북 로컬, 2026-12-21 확인. 처음 작성은 GitHub 공개판 `9d3c5b3` 기준이며 인용한 코드 위치는 같음)
 - **백로그 ID**: DP-005
 - **앞 단계**: [DA-001](../DA-001-agent-cli-rag/spec.md) · [DA-004](../DA-004-document-tools/spec.md) · [DA-008](../DA-008-run-history/spec.md)(권장 선행) · **함께 볼 문서**: [plan.md](plan.md) · [tasks.md](tasks.md)

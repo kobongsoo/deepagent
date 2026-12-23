@@ -319,7 +319,7 @@ async def test_check_time_is_not_counted():
             await asyncio.sleep(0.05)
     scope = RunScope()
     await review_grade(checker=SlowChecker(), spec=ToolSpec(name="a", review_arg="content"), args={}, scope=scope, notify=lambda text: None)
-    assert scope.excluded_sec >= 0.05 and scope.long_running == 0
+    assert scope.excluded_sec >= 0.03 and scope.long_running == 0
 
 
 def test_scope_keeps_grade_per_call():

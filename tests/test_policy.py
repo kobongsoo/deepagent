@@ -19,6 +19,7 @@ from da_app.mpower_setup import check_text_stays_inside
 from da_app.policy import (STANDARD_BLOCKS, check_output_dir, default_policy_path, known_values, policy_notices, policy_report,
                            read_policy)
 from da_core import AgentResult, ConfigError, MpowerError
+from fakes import make_link, plain
 
 
 #----------------------------------------------------------------------
@@ -90,9 +91,9 @@ def test_policy_path_is_fixed(monkeypatch):
         monkeypatch.setenv(name, "/tmp/가짜")
     assert default_policy_path() == before
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert default_policy_path() == "/Library/Application Support/deepagent/policy.toml"
+    assert plain(default_policy_path()) == "/Library/Application Support/deepagent/policy.toml"
     monkeypatch.setattr(sys, "platform", "linux")
-    assert default_policy_path() == "/etc/deepagent/policy.toml"
+    assert plain(default_policy_path()) == "/etc/deepagent/policy.toml"
 
 
 def test_example_policy_and_block_names_match_config(setup):
@@ -241,7 +242,7 @@ def test_read_roots_stay_within(setup, tmp_path):
     (allowed / "하위").mkdir(parents=True)
     outside.mkdir()
     (tmp_path / "허용2").mkdir()                                        # 이름 앞부분만 같은 폴더
-    os.symlink(outside, allowed / "링크")
+    assert make_link(str(outside), str(allowed / "링크"))
     roots = [str(allowed / "하위"), str(outside), str(allowed / "링크"), str(allowed / ".." / "다른곳"), str(tmp_path / "허용2")]
     local = f'[tools.read]\nread_roots = {json.dumps(roots, ensure_ascii=False)}\n[tools.shell]\nread_roots = {json.dumps([str(outside)], ensure_ascii=False)}\n'
     config = load_config(setup(local=local, policy=f'[read_roots]\nwithin = [{json.dumps(str(allowed), ensure_ascii=False)}]\n'))
@@ -291,7 +292,7 @@ def test_every_agent_limit(setup):
 # 예약 실행도 정책을 받음 : 등록해 둔 결과 폴더가 나중에 생긴 정책 밖이면 실행하지 않음
 def test_schedule_run_respects_output_limit(setup, tmp_path, monkeypatch, capsys):
     from da_app.schedule import ScheduleStore
-    local = f'[schedule]\nfile = "{tmp_path}/s.json"\noutput_dir = "/tmp/da014-결과"\n[tools.create]\noutput_dir = "/tmp/da014-저장"\n'
+    local = f'[schedule]\nfile = "{plain(str(tmp_path))}/s.json"\noutput_dir = "/tmp/da014-결과"\n[tools.create]\noutput_dir = "/tmp/da014-저장"\n'
     ScheduleStore(f'{tmp_path}/s.json').add(question="q", every="매일 09:00", output_dir="/tmp/da014-결과", os_name="cron")
     monkeypatch.setattr("da_app.schedule_cli.protected_paths", lambda **_: [])
     path = setup(local=local, policy='[output]\nwithin = ["/tmp/da014-저장"]\n')
@@ -302,12 +303,12 @@ def test_schedule_run_respects_output_limit(setup, tmp_path, monkeypatch, capsys
 # 등록할 때도 정책 밖 결과 폴더는 묻기 전에 거부
 def test_schedule_add_respects_output_limit(setup, tmp_path, monkeypatch):
     from da_app.schedule_cli import schedule_add
-    local = f'[schedule]\nfile = "{tmp_path}/s.json"\noutput_dir = "/tmp/da014-결과"\n[tools.create]\noutput_dir = "/tmp/da014-저장"\n'
+    local = f'[schedule]\nfile = "{plain(str(tmp_path))}/s.json"\noutput_dir = "/tmp/da014-결과"\n[tools.create]\noutput_dir = "/tmp/da014-저장"\n'
     monkeypatch.setattr("da_app.schedule_cli.protected_paths", lambda **_: [])
     config = load_config(setup(local=local, policy='[output]\nwithin = ["/tmp/da014-저장"]\n'))
     asked:list = []
     with pytest.raises(ConfigError, match="저장 폴더 밖"):
-        schedule_add(config=config, args=SimpleNamespace(question="q", every="매일 09:00", config=None), read_yes=lambda text: asked.append(text),
+        schedule_add(config=config, args=SimpleNamespace(recipe="", question="q", every="매일 09:00", config=None), read_yes=lambda text: asked.append(text),
                      scheduler=SimpleNamespace(name="cron"), is_terminal=True)
     assert asked == []
 
@@ -361,6 +362,8 @@ def test_doctor_row_shows_everything(setup, tmp_path):
     sha = read_policy(str(setup.policy_path)).sha256
     for text in [str(setup.policy_path), f'sha256:{sha[:12]}', "시험 정책", "잠긴 항목 4", "무시한 사용자 값 2", "mpower.allow_external_llm true → false",
                  "agent.max_tool_calls 30 → 15", "mpower_save (관리자가 끈 도구)", "/tmp ([tools.read])", "일반 사용자가 고칠 수 있습니다"]:
+        if sys.platform == "win32" and text.startswith("일반 사용자"):     # 파일 주인 확인은 맥 · 리눅스만
+            continue
         assert text in row["detail"], text
     data = json.loads(json.dumps(row, ensure_ascii=False))["policy"]    # --json 으로도 나감
     assert data["sha256"] == sha and data["overridden"][0]["user"] is True

@@ -135,10 +135,11 @@ class DocAgent:
     # -option : grade_checker = [bong][2026-12-23] 저장할 글의 등급 검사기 (default=None → 검사 안 함, DA-015)
     #           => 검사했으면 approver 에 note=GradeNote 를 더해 부름 (note 를 받지 못하는 approver 면 빼고)
     # -option : read_memory = [bong][2026-12-23] 사용자 지침을 읽는 함수 () → UserMemory (default=None → 지침 없음, DA-016). 질문마다 부름
+    # -option : model_slots = [bong][2026-12-24] 다른 에이전트와 함께 쓸 동시 호출 자리 (default=None → 새로). 웹의 레시피가 상한을 넘지 않게 (DA-013)
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
                  approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None,
-                 grade_checker=None, read_memory=None):
+                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None):
         assert model is not None, f'model is empty'
         self.model_url = str(getattr(model, "openai_api_base", ""))      # 오류 안내에 보일 서버 주소
         self.settings = settings
@@ -154,12 +155,13 @@ class DocAgent:
         self.model = model                              # [bong][2026-12-21] 답 고쳐 쓰기에도 같은 모델을 씀 (DA-001 T020b)
         self.evidence_by_session:dict[str, list] = {}   # 대화마다 지금까지 본 근거 => 앞 질문의 문서를 인용해도 됨
         self.blocks = [loaded.block for loaded in blocks]      # [bong][2026-12-22] 답 전용 단계의 근거를 받을 블록 (T020h)
-        self.graph = self._build(model=model, blocks=blocks, concurrency=concurrency)
+        self.model_slots = model_slots if model_slots is not None else asyncio.Semaphore(concurrency)      # 모델 동시 호출 자리
+        self.graph = self._build(model=model, blocks=blocks)
 
     #------------------------------------------------------------------
     # deepagents 그래프 만들기
     #------------------------------------------------------------------
-    def _build(self, model, blocks:list, concurrency:int):
+    def _build(self, model, blocks:list):
         # 1) 블록에서 도구 · 규칙 · 승인 대상 모으기
         tools:list = []
         subagent_tools:list = []
@@ -205,7 +207,6 @@ class DocAgent:
 
         # 3) 감시 · 대화 요약
         backend = StateBackend()                            # 파일은 메모리 안에만 (실제 디스크를 건드리지 않음)
-        model_slots = asyncio.Semaphore(concurrency)
         max_model_calls = int(self.settings.get("max_model_calls", 12))
         max_tool_calls = int(self.settings.get("max_tool_calls", 10))
 
@@ -213,7 +214,7 @@ class DocAgent:
             # [bong][2026-12-22] 버려질 첫 답 끊기 => 답 전용 단계가 켜져 있고, 사용자에게 답하는 주 에이전트일 때만 (T020j)
             cut_draft = agent_name == "main" and self.settings.get("rag_answer", False) and self.settings.get("cut_draft", False)
             guard = RunGuard(agent_name=agent_name, max_model_calls=max_model_calls, max_tool_calls=max_tool_calls,
-                             specs=specs, notify=self.notify, model_slots=model_slots, reserve=reserve,
+                             specs=specs, notify=self.notify, model_slots=self.model_slots, reserve=reserve,
                              cut_draft=cut_draft, grade_checker=self.grade_checker, allowed=allowed,
                              recipe_name=recipe["name"] if recipe is not None else "",
                              settings=self.settings)

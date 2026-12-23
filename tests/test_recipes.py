@@ -128,7 +128,8 @@ def test_check_tools(tmp_path):
     recipe = find_recipe(config=config_for(tmp_path), name="확인")
     with pytest.raises(RecipeError, match="bash 가 꺼져 있음"):
         check_tools(config=config_for(tmp_path), recipe=recipe)
-    check_tools(config=config_for(tmp_path, enabled=("rag", "shell")), recipe=recipe)
+    if os.name != "nt":                                     # 윈도우는 격리할 수 있는 컴퓨터에서만 bash 가 켜짐
+        check_tools(config=config_for(tmp_path, enabled=("rag", "shell")), recipe=recipe)
     research = find_recipe(config=config_for(tmp_path), name="조사")
     check_tools(config=config_for(tmp_path, subagents=["researcher"]), recipe=research)
     with pytest.raises(RecipeError, match="task 가 꺼져 있음"):

@@ -4,7 +4,7 @@
 - **기준 커밋**: deepagent `dde0c46` · **백로그 ID**: DP-007 · **작성일**: 2026-12-22
 - **MVP**: Phase 1~3(US1) — 레시피 읽기 · `recipe run` · 허용 도구 필터 · 목록 밖 거부. US1 만으로 독립 검증 가능(SC-001 · SC-002 · SC-004 · SC-005).
 - **의존**: Phase 2 → 모든 스토리. US2 는 Phase 2 의 store 만 필요(US1 과 병렬 가능). US3 는 US1 뒤.
-- **2단계(이번 범위 밖)**: SkillsMiddleware 로 모델이 레시피를 고르게 하기, 예약 실행(DA-011)과 묶기, 웹 화면(DA-010)에서 레시피 실행, 관리자 정책으로 레시피 폴더 잠금.
+- **2단계**: 예약 실행(DA-011) · 웹 화면(DA-010)은 Phase 7. 남긴 것: SkillsMiddleware 로 모델이 레시피를 고르게 하기, 관리자 정책으로 레시피 폴더 잠금.
 - **표기**: `[P]` 병렬 가능(다른 파일), `[USn]` 사용자 스토리. 시험을 구현보다 먼저.
 
 ## Phase 1: Setup
@@ -41,3 +41,11 @@
 - [x] T021 [P] 사용설명서 레시피 절(파일 쓰는 법 · 예시 · 안전 규칙) — report/CLI_사용설명서_20261219.md
 - [x] T022 [P] 평가 보고서 — report/업무레시피_평가보고서_20261223.md
 - [x] T023 전체 시험 회귀(SC-005) · spec.md 머리말 상태 갱신 — specs/DA-013-work-recipes/spec.md
+
+## Phase 7: 2단계 — 예약 · 웹 화면 (2026-12-24)
+- [x] T024 시험 먼저: 저장 · 색인 · 문서중앙화 도구가 든 레시피는 예약 거부, 돌 때마다 다시 검사, 바뀐 파일 표시 — tests/test_schedule.py
+- [x] T025 `schedule add --recipe` · `open_read_only_recipe` · 결과 md 의 레시피 줄 — packages/da_app/da_app/recipes/store.py · schedule_cli.py · schedule/
+- [x] T026 시험 먼저: 레시피 목록 · 한 번 돌고 보통 질문으로 · 못 쓰는 레시피 거부 · 토큰 — tests/test_web.py
+- [x] T027 `WebRecipes` · `GET /api/recipes` · 고르는 칸 — packages/da_app/da_app/web/
+- [x] T028 실제 확인(웹 · 윈도우 예약) · 보고서 11절 · 사용설명서 4.16 · 4.17 — report/업무레시피_평가보고서_20261223.md
+- [ ] T029 (남음) 모델이 레시피를 스스로 고르기 — 골라야 할 때만 고르는지 · 정답률이 떨어지지 않는지 먼저 잼

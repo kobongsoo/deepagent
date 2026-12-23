@@ -71,14 +71,17 @@ class ScheduleStore:
     #------------------------------------------------------------------
     # 예약 더하기 => 번호는 지운 번호를 다시 쓰지 않음 (옛 결과 파일 이름과 섞이지 않게)
     # -in : question = 질문, every = Every.text() 글, output_dir = 결과 폴더, os_name = 'launchd' | 'cron' | 'schtasks'
+    # [bong][2026-12-24] -option : recipe = {'name', 'sha'} 면 그 레시피로 돌림. 이때 question 은 덧붙일 말 ('' 도 됨, DA-013)
     # -out: item:dict = 만든 예약
     #------------------------------------------------------------------
-    def add(self, question:str, every:str, output_dir:str, os_name:str)->dict:
-        assert question.strip(), f'question is empty'
+    def add(self, question:str, every:str, output_dir:str, os_name:str, recipe:dict | None=None)->dict:
+        assert question.strip() or recipe is not None, f'question is empty'
         data = self._load()
         number = int(data["next_number"])
         item = {"id": f'{ID_PREFIX}{number:02d}', "question": question, "every": every, "output_dir": output_dir,
                 "created": datetime.now().astimezone().isoformat(timespec="seconds"), "os": os_name, "last": None}
+        if recipe is not None:
+            item["recipe"] = recipe
         data["items"].append(item)
         data["next_number"] = number + 1
         self._save(data)

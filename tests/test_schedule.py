@@ -7,15 +7,19 @@ import plistlib
 import stat
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
 
+from da_app.output import run_with_log
+from da_app.recipes import open_read_only_recipe           # [bong][2026-12-24] DA-013 2단계
 from da_app.schedule import (CronScheduler, LaunchdScheduler, ScheduleStore, SchedulerError, SchtasksScheduler,
                              format_result_md, latest_due, parse_every, run_schedule)
 from da_app.schedule.runner import _try_lock, _unlock
 from da_app.schedule_cli import (protected_paths, schedule_add, schedule_argv, schedule_list, schedule_rm,
                                  schedule_settings)
 from da_core import AgentResult, Evidence
+from test_recipes import write_recipe
 
 KST = timezone(timedelta(hours=9))
 SECRET_QUESTION = "비밀 사업 '가나다' 의 이번 주 바뀐 규정을 요약해줘"
@@ -70,7 +74,7 @@ def test_store_add_remove_numbers_and_permission(tmp_path):
     assert [item["id"] for item in store.items()] == ["sch_02", "sch_03"]
     store.set_last("sch_02", {"status": "ok"})
     assert store.get("sch_02")["last"] == {"status": "ok"} and store.get("sch_99") is None
-    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+    assert os.name == "nt" or stat.S_IMODE(os.stat(store.path).st_mode) == 0o600      # 윈도우는 사용자 폴더의 권한을 따름
     assert [name for name in os.listdir(tmp_path / "d") if name.endswith(".tmp")] == []     # 임시 파일 안 남음
 
 
@@ -105,9 +109,11 @@ class FakeRun:
         return self.answers.get(command[1] if len(command) > 1 else command[0], (0, "", ""))
 
 
+not_windows = pytest.mark.skipif(os.name == "nt", reason="맥의 예약 방식")
 ARGV = ["/opt/deepagent/.venv/bin/deepagent", "schedule", "run", "sch_01", "--scheduled", "--quiet"]
 
 
+@not_windows
 def test_launchd_plist_and_install(tmp_path):
     run = FakeRun()
     scheduler = LaunchdScheduler(agents_dir=str(tmp_path), run=run)
@@ -127,6 +133,7 @@ def test_launchd_plist_and_install(tmp_path):
     assert LaunchdScheduler.calendar(parse_every("매월 3일 07:00")) == {"Hour": 7, "Minute": 0, "Day": 3}
 
 
+@not_windows
 def test_launchd_install_failure_leaves_no_plist(tmp_path):
     scheduler = LaunchdScheduler(agents_dir=str(tmp_path), run=FakeRun({"bootstrap": (5, "", "Input/output error")}))
     with pytest.raises(SchedulerError):
@@ -163,17 +170,60 @@ def test_cron_empty_crontab_and_errors():
         broken.is_installed("sch_01")
 
 
-def test_schtasks_command():
-    run = FakeRun()
+# [bong][2026-12-23] 작업 정의(XML)로 등록 — 배터리에서도 실행 · 창 없음 · 기록 파일 (윈도우 실기에서 고침)
+def test_schtasks_xml():
+    scheduler = SchtasksScheduler(run=FakeRun())
+    argv = [r"C:\내 & 폴더\pythonw.exe", "-m", "da_app", "schedule", "run", "sch_01", "--scheduled"]
+
+    def parts(every_text):
+        text = scheduler.task_xml(every=parse_every(every_text), argv=argv, workdir=r"C:\내 & 폴더", log_path=r"C:\내 & 폴더\a.log")
+        root = ElementTree.fromstring(text.encode("utf-16"))
+        return {element.tag.split("}")[1]: (element.text or "").strip() for element in root.iter()}
+    values = parts("수 08:15")
+    assert values["Command"] == argv[0] and values["WorkingDirectory"] == r"C:\내 & 폴더"
+    assert values["Arguments"] == '-m da_app schedule run sch_01 --scheduled --log-file "C:\\내 & 폴더\\a.log"'
+    assert values["DisallowStartIfOnBatteries"] == values["StopIfGoingOnBatteries"] == values["StartWhenAvailable"] == "false"
+    assert values["RunLevel"] == "LeastPrivilege" and "Wednesday" in values and "Monday" not in values
+    assert values["StartBoundary"].endswith("T08:15:00")
+    monthly = parts("매월 9일 01:00")
+    assert monthly["Day"] == "9" and "January" in monthly and "December" in monthly
+    assert parts("매일 01:00")["DaysInterval"] == "1"
+
+
+def test_schtasks_install_leaves_no_file():
+    seen:list = []
+
+    def run(command, input_text=None):
+        path = command[command.index("/XML") + 1]
+        with open(path, encoding="utf-16") as f:
+            seen.append((command[:4], path, f.read()))
+        return (0, "", "") if len(seen) == 1 else (1, "", "거부")
     scheduler = SchtasksScheduler(run=run)
-    argv = [r"C:\deepagent\.venv\Scripts\deepagent.exe", "schedule", "run", "sch_01", "--scheduled"]
-    command = scheduler.create_command(schedule_id="sch_01", every=parse_every("수 08:15"), argv=argv)
-    assert command[:4] == ["schtasks", "/Create", "/TN", r"deepagent\sch_01"]
-    assert command[5] == r"C:\deepagent\.venv\Scripts\deepagent.exe schedule run sch_01 --scheduled"
-    assert command[-4:] == ["/SC", "WEEKLY", "/D", "WED"] and "08:15" in command
-    assert scheduler.create_command("sch_02", parse_every("매월 9일 01:00"), argv)[-4:] == ["/SC", "MONTHLY", "/D", "9"]
-    with pytest.raises(SchedulerError):
-        scheduler.create_command("sch_03", parse_every("매일 01:00"), ["C:\\" + "긴폴더" * 100])
+    values = {"schedule_id": "sch_01", "every": parse_every("매일 01:00"), "argv": ["pythonw.exe"], "workdir": "w", "log_path": "l"}
+    scheduler.install(**values)
+    with pytest.raises(SchedulerError, match="거부"):
+        scheduler.install(**values)
+    assert seen[0][0] == ["schtasks", "/Create", "/TN", r"deepagent\sch_01"] and "비밀" not in seen[0][2]
+    assert not any(os.path.exists(path) for _, path, _ in seen)
+
+
+def test_windows_runs_without_a_window(tmp_path, monkeypatch):
+    for name in ["python.exe", "pythonw.exe"]:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    monkeypatch.setattr("da_app.schedule_cli.sys", SimpleNamespace(platform="win32", executable=str(tmp_path / "python.exe"), argv=["x"]))
+    assert schedule_argv("sch_01")[:3] == [str(tmp_path / "pythonw.exe"), "-m", "da_app"]
+
+
+# 창이 없는 실행도 결과와 오류를 파일에 남김
+def test_log_file_keeps_errors(tmp_path):
+    path = tmp_path / "logs" / "a.log"
+
+    def fail():
+        print("하는 중")
+        raise RuntimeError("서버 꺼짐")
+    assert run_with_log(path=str(path), run=lambda: 0) == 0 and run_with_log(path=str(path), run=fail) == 1
+    text = path.read_text(encoding="utf-8")
+    assert text.count("시작") == 2 and "끝 (코드 0)" in text and "서버 꺼짐" in text and "하는 중" in text
 
 
 #######################################################################################################
@@ -184,7 +234,8 @@ class FakeAgent:
         self.result = result
         self.questions:list = []
 
-    async def ask(self, question:str)->AgentResult:
+    async def ask(self, question:str, topic:str | None=None)->AgentResult:
+        self.topic = topic
         self.questions.append(question)
         return self.result
 
@@ -193,7 +244,8 @@ class FakeRecorder:
     def __init__(self):
         self.rows:list = []
 
-    def write(self, question, result, schedule_id=""):
+    def write(self, question, result, schedule_id="", recipe=None):
+        self.recipe = recipe
         self.rows.append((question, result.run_id, schedule_id))
 
 
@@ -201,14 +253,14 @@ class FakeRecorder:
 def runner_setup(tmp_path):
     store = ScheduleStore(str(tmp_path / "store" / "schedules.json"))
     item = store.add(question=SECRET_QUESTION, every="매주 월 09:00", output_dir=str(tmp_path / "out"), os_name="launchd")
-    result = AgentResult(run_id="3f2a00", answer="숙박비 한도가 8만원으로 바뀌었습니다 [d_12]", elapsed_sec=4.2,
+    result = AgentResult(run_id="3f2a00", answer="숙박비 한도가 7만원으로 바뀌었습니다 [d_12]", elapsed_sec=4.2,
                          evidence=[Evidence(doc_id="d_12", title="여비 규정", section_path="3장 숙박", page=5)],
                          citation_ok=True)
     agent = FakeAgent(result)
     made:list = []
 
-    def make_agent(approver=None, read_only=False, without=None):
-        made.append({"approver": approver, "read_only": read_only, "without": without})
+    def make_agent(approver=None, read_only=False, without=None, **options):       # [bong][2026-12-24] options = {'recipe'} (DA-013)
+        made.append({"approver": approver, "read_only": read_only, "without": without, **options})
         return agent
     return SimpleNamespace(store=store, item=item, agent=agent, made=made, make_agent=make_agent, recorder=FakeRecorder(),
                            out=tmp_path / "out")
@@ -225,7 +277,7 @@ async def test_run_saves_result_md(runner_setup):
     text = open(outcome.file_path, encoding="utf-8").read()
     assert text.startswith("# 예약 sch_01 결과 — 2026-12-28 09:00\n")
     assert f'- 질문: {SECRET_QUESTION}' in text and "run_id 3f2a00" in text and "예약 실행은 읽기만 합니다" in text
-    assert "## 답\n\n숙박비 한도가 8만원으로 바뀌었습니다 [d_12]" in text
+    assert "## 답\n\n숙박비 한도가 7만원으로 바뀌었습니다 [d_12]" in text
     assert "- [d_12] 여비 규정 > 3장 숙박 · 5쪽" in text
     assert s.recorder.rows == [(SECRET_QUESTION, "3f2a00", "sch_01")]                              # FR-005
     assert s.store.get("sch_01")["last"]["status"] == "ok" and s.store.get("sch_01")["last"]["run_id"] == "3f2a00"
@@ -306,7 +358,7 @@ def _config(tmp_path)->dict:
 
 
 def _args(**values):
-    base = {"question": SECRET_QUESTION, "every": "월 09:00", "config": None, "json": False, "schedule_id": ""}
+    base = {"question": SECRET_QUESTION, "every": "월 09:00", "config": None, "json": False, "schedule_id": "", "recipe": ""}
     base.update(values)
     return SimpleNamespace(**base)
 
@@ -358,7 +410,7 @@ def test_add_list_rm(tmp_path, capsys):
     assert schedule_add(config=config, args=_args(every="매일 18:30", question="둘째"), read_yes=read_yes,
                         scheduler=scheduler, is_terminal=True) == 0
     err = capsys.readouterr().err
-    assert "result/ 에 실행마다 새 md 파일" in err and "읽기 도구만" in err and len(asked) == 2
+    assert f'result{os.sep} 에 실행마다 새 md 파일' in err and "읽기 도구만" in err and len(asked) == 2
     argv = scheduler.installed["sch_01"]
     assert argv[-5:] == ["schedule", "run", "sch_01", "--scheduled", "--quiet"]
     assert all("비밀" not in part for part in argv) and os.path.isabs(argv[0])               # FR-007
@@ -405,3 +457,85 @@ def test_schedule_argv_with_config(tmp_path, monkeypatch):
     argv = schedule_argv("sch_05", config_path="config/my.toml")
     assert argv[1:3] == ["-m", "da_app"] and argv[3:8] == ["schedule", "run", "sch_05", "--scheduled", "--quiet"]
     assert argv[-2] == "--config" and os.path.isabs(argv[-1])
+
+
+#######################################################################################################
+# [bong][2026-12-24] 레시피 예약 (DA-013 2단계) — 읽기만 하는 레시피만
+#######################################################################################################
+def _recipe_config(tmp_path)->dict:
+    config = _config(tmp_path)
+    config["recipes"] = {"dirs": [str(tmp_path / "레시피")]}
+    config["tools"].update({"enabled": ["rag", "create", "index", "mpower"], "rag": {"block": "da_tool_rag:RagToolBlock"},
+                            "index": {"block": "da_tool_index:IndexToolBlock"}, "mpower": {"block": "da_tool_mpower:MpowerToolBlock"}})
+    config["tools"]["create"]["block"] = "da_tool_document:CreateToolBlock"
+    return config
+
+
+def test_add_recipe(tmp_path, capsys):
+    config = _recipe_config(tmp_path)
+    write_recipe(tmp_path / "레시피")
+    scheduler = FakeScheduler()
+    options = {"config": config, "read_yes": lambda prompt: True, "scheduler": scheduler, "is_terminal": True}
+    assert schedule_add(args=_args(recipe="확인", question="의료비 비밀낱말"), **options) == 0
+    shown = capsys.readouterr().err
+    assert "레시피 확인" in shown and "search_docs" in shown and "의료비 비밀낱말" in shown
+    assert schedule_add(args=_args(recipe="확인", question=""), **options) == 0                      # 덧붙일 말은 없어도 됨
+    first, second = ScheduleStore(config["schedule"]["file"]).items()
+    assert first["recipe"]["name"] == "확인" and len(first["recipe"]["sha"]) == 12 and first["question"] == "의료비 비밀낱말"
+    assert second["question"] == ""
+    assert all("비밀" not in part and "확인" not in part for part in scheduler.installed["sch_01"])   # OS 에는 예약 ID 만
+    capsys.readouterr()
+    assert schedule_list(config=config, args=_args(), scheduler=scheduler) == 0
+    listed = capsys.readouterr().out
+    assert "[레시피 확인] 의료비 비밀낱말" in listed
+
+
+@pytest.mark.parametrize("tools, reason", [
+    ("search_docs, create_document", "create_document"), ("index_documents", "index_documents"), ("mpower_search", "mpower_search"),
+    ("bash", "꺼져 있음")])
+def test_add_recipe_refused(tmp_path, capsys, tools, reason):
+    config = _recipe_config(tmp_path)
+    write_recipe(tmp_path / "레시피", tools=tools)
+    asked:list = []
+    code = schedule_add(config=config, args=_args(recipe="확인"), read_yes=asked.append, scheduler=FakeScheduler(), is_terminal=True)
+    assert code == 1 and asked == [] and reason in capsys.readouterr().err
+    assert ScheduleStore(config["schedule"]["file"]).items() == []
+
+
+def test_add_without_recipe_needs_question(tmp_path):
+    options = {"config": _recipe_config(tmp_path), "read_yes": lambda prompt: True, "scheduler": FakeScheduler(), "is_terminal": True}
+    assert schedule_add(args=_args(question=""), **options) == 1
+    assert schedule_add(args=_args(question="", recipe="없음"), **options) == 1
+
+
+# 돌 때마다 레시피를 다시 읽고 다시 검사 => 등록한 뒤 저장 도구를 더했으면 돌지 않음
+async def test_run_recipe(runner_setup, tmp_path):
+    s = runner_setup
+    config = _recipe_config(tmp_path)
+    path = write_recipe(tmp_path / "레시피")
+    sha = open_read_only_recipe(config=config, name="확인").sha
+    item = {**s.item, "question": "의료비", "recipe": {"name": "확인", "sha": sha}}
+    options = {"make_agent": s.make_agent, "item": item, "store": s.store, "recorder": s.recorder, "notify": lambda text: None,
+               "now": datetime(2026, 12, 28, 9, 0, tzinfo=KST), "open_recipe": lambda name: open_read_only_recipe(config=config, name=name)}
+    outcome = await run_schedule(**options)
+    assert outcome.status == "ok" and s.made[0]["recipe"].name == "확인" and s.made[0]["read_only"] is True
+    assert s.agent.questions[-1] == "'확인' 레시피를 단계대로 실행해 줘.\n덧붙인 말: 의료비" and s.agent.topic == "의료비"
+    assert s.recorder.recipe == {"name": "확인", "sha": sha}
+    text = open(outcome.file_path, encoding="utf-8").read()
+    assert f'- 레시피: 확인 (지문 {sha})\n- 덧붙인 말: 의료비\n' in text and "바뀜" not in text
+
+    # 단계만 고쳤으면 돌되, 바뀌었다고 결과에 적음
+    path.write_text(path.read_text(encoding="utf-8").replace("1. 찾는다", "1. 꼼꼼히 찾는다"), encoding="utf-8")
+    changed = await run_schedule(**options)
+    assert changed.status == "ok" and "등록한 뒤 레시피 파일이 바뀜" in open(changed.file_path, encoding="utf-8").read()
+
+    # 저장 도구를 더했거나 지웠으면 묻지 않고, 까닭을 결과 파일에 남김
+    path.write_text(path.read_text(encoding="utf-8").replace("search_docs", "search_docs, create_document"), encoding="utf-8")
+    refused = await run_schedule(**options)
+    path.unlink()
+    missing = await run_schedule(**options)
+    assert len(s.made) == 2                                             # 에이전트를 만들지도 않음
+    for outcome, reason in [(refused, "create_document"), (missing, "레시피가 없습니다")]:
+        assert outcome.status == "error" and outcome.result.run_id != ""
+        assert reason in open(outcome.file_path, encoding="utf-8").read()
+    assert s.store.get("sch_01")["last"]["status"] == "error"

@@ -45,9 +45,9 @@
 - [x] T025 spec.md 머리말 상태 · tasks 진행 갱신, 카드의 주요 이름 확인 — specs/DA-017-mcp-search-server/spec.md, specs/wiki/DA-017-mcp-search-server.md
 
 ## Phase 7: US4 — 사내망 HTTP · 토큰 (P3, 2단계)
-- [ ] T026 [US4] 시험 먼저: 토큰 없음 401 · 맞는 토큰 통과 · 공인 IP host 시작 거부 · `token` 이 `env:` 가 아니면 거부(FR-011) — tests/test_mcp_server.py
-- [ ] T027 [US4] streamable HTTP 실행(uvicorn, 기본 127.0.0.1) · 토큰 검사 · `is_internal_address` 로 host 검사 — packages/da_app/da_app/mcp_server/server.py, packages/da_app/da_app/mcp_cli.py
-- [ ] T028 [US4] `[mcp_server]` host · port · token 예시 · 사용설명서 절 — config/config.toml, report/CLI_사용설명서_20261219.md
+- [x] T026 [US4] 시험 먼저: 토큰 없음 401 · 맞는 토큰 통과 · 공인 IP host 시작 거부 · `token` 이 `env:` 가 아니면 거부(FR-011) — tests/test_mcp_server.py
+- [x] T027 [US4] streamable HTTP 실행(uvicorn, 기본 127.0.0.1) · 토큰 검사 · `is_internal_address` 로 host 검사 — packages/da_app/da_app/mcp_server/server.py, packages/da_app/da_app/mcp_cli.py
+- [x] T028 [US4] `[mcp_server]` host · port · token 예시 · 사용설명서 절 — config/config.toml, report/CLI_사용설명서_20261219.md
 
 ## 의존 관계
 - T001 · T002 → T010 · T011. T005 → T006, T007 → T008 (시험 → 구현).

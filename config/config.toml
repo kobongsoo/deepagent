@@ -205,10 +205,14 @@ full = ["first_action", "office", "mpower_tasks", "mpower_safety", "tasks_read",
 # - 검색 결과 글이 붙은 클라이언트의 모델로 넘어간다. 회사 밖 모델을 쓰는 클라이언트에는 붙이지 않는다
 [mcp_server]
 enabled = false
-transport = "stdio"                       # 지금은 같은 컴퓨터(stdio)만
+transport = "stdio"                       # "stdio" = 같은 컴퓨터에서 클라이언트가 직접 띄움 · "http" = 사내 다른 컴퓨터에서 붙음
 tools = ["search_docs", "get_document"]   # 내보낼 도구. 읽기 도구만 (bash · mpower_* 는 적어도 내보내지 않음)
 clients_internal_only = false             # 붙일 클라이언트가 사내 모델만 쓴다고 확인했으면 true
-max_calls_per_minute = 60                 # 넘으면 오류로 돌려줌 (검색 서버 보호)
+max_calls_per_minute = 60                 # 넘으면 오류로 돌려줌 (검색 서버 보호). http 면 붙은 클라이언트를 모두 합친 수
+# [bong][2026-12-24] 아래 셋은 transport = "http" 일 때만 (DA-017 US4)
+host = "127.0.0.1"                        # 이 컴퓨터의 사내 주소 (예: "10.0.0.5"). 공인 주소 · 0.0.0.0 은 거부
+port = 8771
+token = "env:DEEPAGENT_MCP_TOKEN"         # 24자 이상. 토큰을 이 파일에 바로 적으면 거부
 
 # [bong][2026-12-23] 업무 레시피 — deepagent recipe · chat 의 /recipe (DA-013)
 [recipes]

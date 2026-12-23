@@ -64,7 +64,10 @@ def resolve_output_dir(output_dir)->str:
     expanded = os.path.expanduser(output_dir.strip())
     if not os.path.isabs(expanded):
         raise ConfigError(f'[tools.create].output_dir 는 절대경로나 ~ 로 적어야 함:{output_dir!r}')
-    real_path = os.path.realpath(expanded)
+    try:
+        real_path = os.path.realpath(expanded)
+    except OSError as e:                                # [bong][2026-12-23] 끊긴 네트워크 폴더 (윈도우)
+        raise ConfigError(f'[tools.create].output_dir 를 열 수 없음:{output_dir!r} ({e.strerror})') from e
     home = canonical_path(os.path.expanduser("~"))
     path = canonical_path(real_path)
     is_top = os.path.dirname(path) == path

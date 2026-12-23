@@ -38,9 +38,10 @@ from .config import check_db_name, find_old_settings, load_config
 from .doctor import TRACING_VARIABLES, run_doctor
 from .history import (MIN_RUN_PREFIX, STATUS_VALUES, as_json_lines, filter_runs, find_run, format_candidates, format_list,
                       format_run)
+from .output import prepare_output, run_with_log
 from .policy import STANDARD_BLOCKS, check_output_dir, is_tool_blocked, policy_notices, policy_report, refuse_locked_argument
 from .recipe_cli import EXIT_RECIPE, format_recipes, recipe_line, run_recipe_files, save_last_as_recipe      # [bong][2026-12-23] DA-013
-from .recipes import RecipeError, check_tools, find_recipe, recipe_question
+from .recipes import RecipeError, check_tools, find_recipe, open_read_only_recipe, recipe_question
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -85,7 +86,7 @@ def _make_parser()->argparse.ArgumentParser:
     # [bong][2026-12-23] 다른 AI 클라이언트에 검색 도구 내주기 (DA-017)
     mcp_parser = commands.add_parser("mcp", help="다른 AI 클라이언트가 쓸 검색 · 근거 도구 서버 (MCP)")
     mcp_commands = mcp_parser.add_subparsers(dest="mcp_command", required=True)
-    mcp_commands.add_parser("serve", parents=[common], help="stdio 로 서버를 켬 (클라이언트가 띄우는 명령)")
+    mcp_commands.add_parser("serve", parents=[common], help="서버를 켬 (stdio, 또는 [mcp_server].transport = \"http\" 면 사내망 HTTP)")
     # [bong][2026-12-23] 업무 레시피 (DA-013) => 적힌 도구만 가지고 적힌 단계를 돌림
     recipe_parser = commands.add_parser("recipe", help="적어 둔 업무 레시피 목록 · 보기 · 실행")
     recipe_commands = recipe_parser.add_subparsers(dest="recipe_command", required=True)
@@ -128,12 +129,14 @@ def _make_parser()->argparse.ArgumentParser:
     schedule_commands = schedule_parser.add_subparsers(dest="schedule_command", required=True)
     add_parser = schedule_commands.add_parser("add", parents=[common], help="예약 등록 (터미널에서 승인)")
     add_parser.add_argument("--every", required=True, help='주기: "매일 18:30" · "월 09:00" · "매월 1일 08:00"')
-    add_parser.add_argument("question", help="질문")
+    add_parser.add_argument("question", nargs="?", default="", help="질문 (--recipe 를 쓰면 덧붙일 말, 없어도 됨)")
+    add_parser.add_argument("--recipe", default="", help="이 레시피로 돌림 — 읽기만 하는 레시피만 (예: 규정근거확인)")     # [bong][2026-12-24] DA-013
     schedule_commands.add_parser("list", parents=[common], help="예약 목록")
     rm_parser = schedule_commands.add_parser("rm", parents=[common], help="예약 지우기 (결과 파일은 남김)")
     rm_parser.add_argument("schedule_id", help="예약 ID (예: sch_01)")
     run_parser = schedule_commands.add_parser("run", parents=[common], help="예약 하나를 지금 실행")
     run_parser.add_argument("schedule_id", help="예약 ID (예: sch_01)")
+    run_parser.add_argument("--log-file", default="", help=argparse.SUPPRESS)        # [bong][2026-12-23] 윈도우 작업 스케줄러용 : 화면 대신 이 파일에
     run_parser.add_argument("--scheduled", action="store_true", help="OS 스케줄러가 부름 (예정보다 많이 늦으면 건너뜀)")
     # [bong][2026-12-22] 모델 평가 (DA-012) => 측정 스크립트가 기본 설정 파일을 읽으므로 --config · --db · --groups 는 받지 않음
     eval_parser = commands.add_parser("eval", help="모델 평가 묶음 재기 · 두 결과 견주기 (저장소 폴더에서만)")
@@ -455,7 +458,8 @@ class Commands:
             outcome = self._run(run_schedule(make_agent=functools.partial(self.app.make_agent, use_memory=True), item=item, store=store,
                                              recorder=self._make_recorder(), now=clock.now().astimezone(),
                                              scheduled=self.args.scheduled,
-                                             skip_if_late_min=settings["skip_if_late_min"], notify=self.notify))
+                                             skip_if_late_min=settings["skip_if_late_min"], notify=self.notify,
+                                             open_recipe=functools.partial(open_read_only_recipe, self.config)))      # [bong][2026-12-24] DA-013
         except OSError as e:
             print(f'[error]결과 파일을 저장하지 못했습니다: {e}', file=sys.stderr)
             return EXIT_ERROR
@@ -538,7 +542,9 @@ class Commands:
         return None, ""
 
     def chat(self)->int:
-        import readline                                 # noqa: F401 — 입력 줄에서 화살표 · 지난 입력을 쓰게 해 줌
+        # [bong][2026-12-23] 윈도우 파이썬에는 readline 이 없음 (윈도우 콘솔은 화살표 · 지난 입력을 스스로 처리)
+        with contextlib.suppress(ImportError):
+            import readline                             # noqa: F401 — 입력 줄에서 화살표 · 지난 입력을 쓰게 해 줌
 
         # [bong][2026-12-21] --session 이름이면 파일에 저장하며 이어감 (DA-001 T016)
         store, name = self._open_named_session()
@@ -904,7 +910,7 @@ class Commands:
         import uvicorn                                  # pip install uvicorn==0.55.0
 
         from .app import view_groups
-        from .web import WebHub, build_web_app, find_free_port, make_evidence_reader, web_settings
+        from .web import WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
@@ -921,6 +927,13 @@ class Commands:
         async def serve()->int:
             # 2) 에이전트 · 앱 만들기 (DB 연결이 이 루프에 묶여 있어 같은 루프에서)
             hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory)
+            # [bong][2026-12-24] 레시피 에이전트 => 대화 · 근거 · 모델 호출 자리를 보통 에이전트와 함께 씀 (DA-013 2단계)
+            def make_recipe_agent(recipe):
+                agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, recipe=recipe,
+                                            checkpointer=hub.agent.memory, model_slots=hub.agent.model_slots)
+                agent.share_evidence(hub.agent)
+                return agent
+            hub.recipes = WebRecipes(config=self.config, make_agent=make_recipe_agent)
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence)
@@ -1088,7 +1101,14 @@ def _schedule_admin(config:dict, args)->int:
 
 
 def main(argv:list[str] | None=None)->int:
+    prepare_output(argv=sys.argv[1:] if argv is None else argv)     # [bong][2026-12-23] 윈도우에서 출력을 넘길 때 죽지 않게
     args = _make_parser().parse_args(argv)
+    if getattr(args, "log_file", "") != "":             # [bong][2026-12-23] 창 없는 예약 실행 (DA-011)
+        return run_with_log(path=args.log_file, run=functools.partial(_main, args))
+    return _main(args)
+
+
+def _main(args)->int:
 
     def notify(text:str):
         if not args.quiet or is_grade_line(text):       # [bong][2026-12-23] 저장할 글의 등급은 --quiet 여도 보임 (DA-015)

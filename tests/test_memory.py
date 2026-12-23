@@ -69,12 +69,14 @@ def test_unreadable_files_do_not_raise(tmp_path):
     write(tmp_path, "가" * 400_000)
     memory = load_memory(config_for(tmp_path))
     assert memory.text == "" and "너무 큼" in memory.notices[0]
+    if sys.platform == "win32":                             # 윈도우에는 통로 파일이 없음
+        return
     os.remove(tmp_path / "AGENTS.md")
     os.mkfifo(tmp_path / "AGENTS.md")                                                        # 읽으면 영영 기다리는 파일
     assert "보통 파일이 아님" in load_memory(config_for(tmp_path)).notices[0]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="관리자는 권한에 막히지 않음")
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="윈도우는 권한 방식이 다르고, 관리자는 막히지 않음")
 def test_no_permission(tmp_path):
     os.chmod(write(tmp_path, "- 표로"), 0)
     assert "읽지 못했습니다" in load_memory(config_for(tmp_path)).notices[0]
@@ -328,7 +330,7 @@ def command(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "memory"
     config_file = tmp_path / "config.toml"
     base = open(DEFAULT_CONFIG_PATH, encoding="utf-8").read()
-    config_file.write_text(base.replace('dir = "~/.deepagent/memory"', f'dir = "{folder}"'), encoding="utf-8")
+    config_file.write_text(base.replace('dir = "~/.deepagent/memory"', f"dir = '{folder}'"), encoding="utf-8")
 
     def run(*words):
         code = cli.main(["memory", *words, "--config", str(config_file)])
@@ -354,7 +356,8 @@ def test_commands(command, tmp_path, monkeypatch):
                 "os.remove(sys.argv[1]); open(sys.argv[1], 'w', encoding='utf-8').write('- 표로\\n- password=zzz\\n'); os.chmod(sys.argv[1], 0o644)")
     code, shown = command("edit")
     assert code == 0 and "- 표로" in shown and "2번째 줄" in shown and "zzz" not in shown
-    assert stat.S_IMODE(os.stat(command.path).st_mode) == 0o600 and stat.S_IMODE(os.stat(command.path.parent).st_mode) == 0o700
+    if os.name != "nt":                                     # 윈도우는 사용자 폴더의 권한을 따름
+        assert stat.S_IMODE(os.stat(command.path).st_mode) == 0o600 and stat.S_IMODE(os.stat(command.path.parent).st_mode) == 0o700
 
     # 다시 열어도 덮어쓰지 않음, 지우기는 y 일 때만
     fake_editor(tmp_path, monkeypatch, "")

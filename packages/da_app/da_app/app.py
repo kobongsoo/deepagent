@@ -195,7 +195,7 @@ class App:
     #           => 기본은 끔 : 평가 스크립트가 이 함수를 부르므로, 재는 사람의 지침이 점수에 섞이지 않게. 사람이 쓰는 명령만 켬
     # [bong][2026-12-23] -option : recipe = Recipe (DA-013) => 그 레시피에 적힌 도구만 가진 에이전트
     def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None, checkpointer=None,
-                   use_memory:bool=False, recipe=None):
+                   use_memory:bool=False, recipe=None, model_slots=None):
         from da_agent import DocAgent, make_chat_model      # 불러오는 데 시간이 걸려 질문할 때만 import
         from da_agent.rag_answer import RAG_TOOLS
 
@@ -219,7 +219,8 @@ class App:
         return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
                         checkpointer=checkpointer, grade_checker=self.grade_checker,
-                        read_memory=self._memory_reader(use_memory=use_memory))
+                        read_memory=self._memory_reader(use_memory=use_memory),
+                        model_slots=model_slots)                # [bong][2026-12-24] 함께 쓸 동시 호출 자리 (DA-013 2단계)
 
     # 지침을 읽는 함수 고르기 (읽지 않을 때는 None)
     def _memory_reader(self, use_memory:bool):

@@ -234,3 +234,28 @@ class WriteToolBlock(ToolBlock):
 class LyingToolBlock(EchoToolBlock):
     def info(self):
         return BlockInfo(name="lying", tools=[])
+
+
+#######################################################################################################
+# [bong][2026-12-23] 윈도우에서도 같은 시험을 돌리기 위한 도우미
+#######################################################################################################
+IS_WINDOWS = os.name == "nt"
+
+
+# 윈도우 경로의 구분 글자를 '/' 로 => 화면 글을 맥 · 리눅스와 같은 모양으로 견줌
+def plain(text:str)->str:
+    return text.replace("\\", "/") if IS_WINDOWS else text
+
+
+#----------------------------------------------------------------------
+# 바로가기 만들기 => 윈도우는 권한 없이 만들 수 있는 폴더 연결(junction)로, 파일 링크는 만들 수 없어 False
+#----------------------------------------------------------------------
+def make_link(target:str, link:str)->bool:
+    if not IS_WINDOWS:
+        os.symlink(target, link)
+        return True
+    if not os.path.isdir(target):
+        return False
+    import _winapi
+    _winapi.CreateJunction(os.path.normpath(target), os.path.normpath(link))
+    return True

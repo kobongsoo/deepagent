@@ -23,7 +23,7 @@ from da_index import Indexer
 from da_retrieve import Retriever
 from da_tool_document import CreateToolBlock, clean_file_name, resolve_output_dir
 from da_tool_document.docx_file import markdown_to_docx
-from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, call, scripted
+from fakes import IS_WINDOWS, FakeEmbedder, FakeParser, FakeReranker, FakeStore, call, make_link, plain, scripted
 
 SETTINGS = {"max_model_calls": 8, "max_tool_calls": 6, "time_budget_sec": 20, "subagents": ["researcher"]}
 
@@ -31,7 +31,7 @@ SETTINGS = {"max_model_calls": 8, "max_tool_calls": 6, "time_budget_sec": 20, "s
 # 읽어도 되는 폴더(문서) · 범위 밖 폴더(밖) · 저장 폴더(저장) 를 갖춘 시험 환경
 class Setup:
     def __init__(self, tmp_path):
-        self.base = canonical_path(str(tmp_path))
+        self.base = plain(canonical_path(str(tmp_path)))
         self.root = f'{self.base}/문서'
         self.output_dir = f'{self.base}/저장'
         for folder in ["문서/회사", "문서/새판", "문서 사본", "밖"]:
@@ -65,7 +65,7 @@ class Setup:
         approver = None
         if answer is not None:
             def approver(name, args, reason):
-                self.approvals.append((name, reason))
+                self.approvals.append((name, plain(reason)))
                 return answer
         self.model = scripted(*script)
         return DocAgent(model=self.model, blocks=blocks or self.blocks(), settings=SETTINGS,
@@ -75,7 +75,7 @@ class Setup:
     async def run_tool(self, name, answer=None, blocks=None, **args):
         result = await self.agent(call(name, **args), answer=answer, blocks=blocks).ask("해줘")
         self.result = result
-        return self.model.seen[-1]["messages"][-1].content
+        return plain(self.model.seen[-1]["messages"][-1].content)
 
     async def read(self, path, blocks=None, **args):
         return await self.run_tool("read_document", blocks=blocks, path=path, **args)
@@ -99,13 +99,13 @@ def setup(tmp_path, monkeypatch):
 #----------------------------------------------------------------------
 async def test_read_unindexed_file_and_cite(setup):
     path = f'{setup.root}/회사/여비.md'
-    file_id = make_file_id(path)
+    file_id = make_file_id(canonical_path(path))
     agent = setup.agent(call("read_document", path=path), AIMessage(content=f'7만원 [{file_id}] [f_0123456789abcdef]'))
     result = await agent.ask("읽어줘")
-    text = setup.model.seen[-1]["messages"][-1].content
+    text = plain(setup.model.seen[-1]["messages"][-1].content)
     assert "7만원" in text and "파일에서 바로 읽음" in text and file_id in text
     assert result.bad_citations == ["f_0123456789abcdef"]               # 지어낸 번호만 걸림
-    assert result.evidence[0].doc_id == file_id and path in result.evidence[0].section_path
+    assert result.evidence[0].doc_id == file_id and path in plain(result.evidence[0].section_path)
     assert setup.store.documents == {}                                   # DB 에 저장하지 않음
 
 
@@ -130,8 +130,8 @@ async def test_name_search_stops_at_time_limit(setup, monkeypatch):
 
 
 async def test_read_refuses_outside_paths(setup):
-    os.symlink(f'{setup.base}/밖/비밀.md', f'{setup.root}/링크.md')
-    os.symlink(f'{setup.base}/밖', f'{setup.root}/폴더링크')
+    make_link(f'{setup.base}/밖/비밀.md', f'{setup.root}/링크.md')          # 윈도우에서는 만들어지지 않아 '없는 파일' 로 거절됨
+    assert make_link(f'{setup.base}/밖', f'{setup.root}/폴더링크')
     for path in [f'{setup.base}/밖/비밀.md', f'{setup.root}/../밖/비밀.md', f'{setup.root}/링크.md', "링크.md",
                  f'{setup.root}/폴더링크/비밀.md', "폴더링크/비밀.md", f'{setup.base}/문서 사본/옆.md', "밖/비밀.md",
                  "비밀.md", "~/.zshrc", "/etc/hosts", "/dev/zero", "../밖/비밀.md"]:
@@ -145,9 +145,10 @@ async def test_read_refuses_outside_paths(setup):
 async def test_read_refuses_folder_type_size_and_fifo(setup):
     setup.write("문서/큰.md", "가" * 10000)
     setup.write("문서/그림.png", "x")
-    os.mkfifo(f'{setup.root}/통로.md')
+    if not IS_WINDOWS:                                      # 윈도우에는 통로 파일이 없음
+        os.mkfifo(f'{setup.root}/통로.md')
     for path, reason in [(setup.root, "폴더"), (f'{setup.root}/큰.md', "너무 큽니다"), (f'{setup.root}/그림.png', "형식"),
-                         (f'{setup.root}/통로.md', "일반 파일"), (f'{setup.root}/없음.md', "없습니다"), ("", "비어")]:
+                         (f'{setup.root}/통로.md', "없습니다" if IS_WINDOWS else "일반 파일"), (f'{setup.root}/없음.md', "없습니다"), ("", "비어")]:
         assert reason in await setup.read(path), path
     assert setup.parser.read_paths == []
 
@@ -193,7 +194,7 @@ async def test_read_paging_uses_one_parse_and_detects_change(setup):
         text = await setup.read("긴글.md", blocks=blocks, offset=offset)
         joined += text.split("\n", 1)[1].split("\n\n(답에")[0]
     assert joined == whole[:150] and len(setup.parser.read_paths) == 1
-    file_id = make_file_id(f'{setup.root}/긴글.md')
+    file_id = make_file_id(canonical_path(f'{setup.root}/긴글.md'))
     assert "008번째" in await setup.read(file_id, blocks=blocks, offset=50)      # 받은 번호로도 이어 읽음
     assert "더 읽을 글이 없습니다" in await setup.read("긴글.md", blocks=blocks, offset=9999)
     setup.write("문서/긴글.md", whole + "추가")
@@ -232,8 +233,8 @@ async def test_create_never_overwrites(setup):
     await setup.create("안내.md", content="처음")
     setup.approvals.clear()
     assert "이미 있어" in await setup.create("안내.md", content="다음") and setup.approvals == []
-    os.symlink(f'{setup.base}/없는파일', f'{setup.output_dir}/링크.md')
-    assert "이미 있어" in await setup.create("링크.md")
+    if make_link(f'{setup.base}/없는파일', f'{setup.output_dir}/링크.md'):
+        assert "이미 있어" in await setup.create("링크.md")
     with open(f'{setup.output_dir}/안내.md', encoding="utf-8") as f:
         assert f.read() == "처음\n"
 
@@ -264,7 +265,7 @@ def test_save_failure_leaves_nothing(tmp_path, monkeypatch):
     with pytest.raises(TypeError):
         write_file_module.save_new_file(output_dir, "가.md", "bytes 가 아님")      # 파일을 연 뒤 쓰다가 실패
     assert os.listdir(output_dir) == []
-    os.symlink(output_dir, f'{output_dir}/링크')
+    assert make_link(output_dir, f'{output_dir}/링크')
     with pytest.raises(OSError):
         write_file_module.save_new_file(f'{output_dir}/링크', "나.md", b"1")
     assert os.listdir(output_dir) == ["링크"]
@@ -365,7 +366,7 @@ async def test_create_word_after_approval_only(setup):
     assert setup.saved() == [] and "워드 문서로 바꿔" in setup.approvals[0][1]
     assert (await setup.create("안내.docx", content=WORD_TEXT)).startswith("저장했습니다")
     assert setup.saved() == ["안내.docx"]
-    assert setup.notices.count(f'[저장] {setup.output_dir}/안내.docx') == 1      # 거절했을 때는 알리지 않음
+    assert [plain(notice) for notice in setup.notices].count(f'[저장] {setup.output_dir}/안내.docx') == 1      # 거절했을 때는 알리지 않음
     assert Document(f'{setup.output_dir}/안내.docx').paragraphs[0].text == "이전 안내"
     assert "이미 있어" in await setup.create("안내.docx", content="다음")
 
@@ -464,7 +465,7 @@ def test_bad_read_roots_stop_start(setup, read_roots):
         setup.blocks(enabled=["read"], read_roots=read_roots)
 
 
-@pytest.mark.parametrize("output_dir", [None, "", "/", "~", "상대/폴더", "/etc/hosts"])
+@pytest.mark.parametrize("output_dir", [None, "", "/", "~", "상대/폴더", __file__])          # 마지막은 폴더가 아니라 파일
 def test_bad_output_dir_stops_start(output_dir):
     with pytest.raises(ConfigError, match="output_dir"):
         resolve_output_dir(output_dir)

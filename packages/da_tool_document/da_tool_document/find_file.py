@@ -15,7 +15,7 @@ import stat
 import time
 from dataclasses import dataclass, field
 
-from da_core import canonical_path, find_existing_path, is_same_or_under, nfc
+from da_core import canonical_path, find_existing_path, is_network_path, is_same_or_under, nfc
 
 __all__ = ["LocatedFile", "FileFinder"]
 
@@ -78,6 +78,9 @@ class FileFinder:
 
     # 절대경로
     def _locate_absolute(self, expanded:str)->LocatedFile:
+        # [bong][2026-12-23] 윈도우 네트워크 주소는 열어 보기 전에 글자로 범위를 확인 (문서 속 지시가 엉뚱한 서버에 접속하게 만들지 못하게)
+        if is_network_path(expanded) and not self._is_written_inside(expanded):
+            return LocatedFile(error=self._out_of_range_error())
         found_path = find_existing_path(expanded)
         if found_path is None:
             # 범위 밖이면 있는지 없는지도 알리지 않음
@@ -183,7 +186,10 @@ class FileFinder:
     #------------------------------------------------------------------
     def _check_file(self, found_path:str)->LocatedFile:
         # 1) 링크와 '..' 를 모두 푼 실제 경로가 범위 안인지
-        real_path = os.path.realpath(found_path)
+        try:
+            real_path = os.path.realpath(found_path)
+        except OSError as e:                            # [bong][2026-12-23] 그사이 네트워크 폴더가 끊김 (윈도우)
+            return LocatedFile(error=f'파일을 열 수 없습니다: {e.strerror}')
         canonical = canonical_path(real_path)
         if not self._is_allowed(canonical):
             return LocatedFile(error=self._out_of_range_error())
@@ -206,6 +212,11 @@ class FileFinder:
         if size_mb > self.max_file_mb:
             return LocatedFile(error=f'파일이 너무 큽니다: {size_mb:.0f}MB (상한 {self.max_file_mb:g}MB). 내용을 찾으려면 색인하라고 알리세요.')
         return LocatedFile(path=real_path, canonical=canonical)
+
+    # [bong][2026-12-23] 적힌 글자만으로 읽기 범위 안인지 (디스크를 건드리지 않음, 대소문자 무시)
+    def _is_written_inside(self, path_text:str)->bool:
+        written = nfc(os.path.normpath(path_text)).casefold()
+        return any(is_same_or_under(path=written, parent=nfc(os.path.normpath(root)).casefold()) for root in self.read_roots)
 
     def _is_allowed(self, canonical:str)->bool:
         return any(is_same_or_under(path=canonical, parent=root) for root in self.canonical_roots)

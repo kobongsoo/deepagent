@@ -4,6 +4,7 @@
 # - macOS 는 대소문자가 달라도 같은 파일이라, 디스크에 적힌 실제 이름으로 맞춘다
 #----------------------------------------------------------------------
 import hashlib
+import ntpath
 import os
 import sys
 import unicodedata
@@ -11,7 +12,7 @@ import unicodedata
 from .errors import ConfigError
 
 __all__ = ["nfc", "find_existing_path", "canonical_path", "is_same_or_under", "resolve_read_roots", "make_doc_id",
-           "make_file_id", "name_key"]
+           "make_file_id", "name_key", "is_network_path", "network_place"]
 
 
 # 글자를 완성형(NFC)으로
@@ -22,6 +23,24 @@ def nfc(text:str)->str:
 # [bong][2026-12-19] 이름 비교용 글자 (한글 정규화 · 대소문자 · 빈칸 차이를 없앰)
 def name_key(name:str)->str:
     return "".join(nfc(name).casefold().split())
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-23] 윈도우의 네트워크 주소(\\서버\공유 · //서버/공유 · \\?\UNC\…)인지 => 디스크를 건드리지 않고 글자로만 봄
+# => 이런 주소는 '있는지' 묻기만 해도 윈도우가 그 서버에 로그인 정보를 보낸다. 허용한 곳인지 먼저 확인하고 열어야 한다
+# -option : platform = sys.platform 값 (default=지금 OS). 맥 · 리눅스는 늘 False
+#----------------------------------------------------------------------
+def is_network_path(path_text:str, platform:str="")->bool:
+    if (platform or sys.platform) != "win32":
+        return False
+    cleaned = path_text.strip().strip("\"'`“”‘’").strip()
+    return cleaned.replace("/", "\\").startswith("\\\\")
+
+
+# [bong][2026-12-23] 네트워크 주소의 서버 · 공유 이름 ('//Srv/문서/a.md' → '\\srv\문서')
+def network_place(path_text:str)->str:
+    cleaned = nfc(path_text.strip().strip("\"'`“”‘’").strip()).replace("/", "\\")
+    return ntpath.splitdrive(ntpath.normpath(cleaned))[0].casefold()
 
 
 #----------------------------------------------------------------------
@@ -55,7 +74,10 @@ def find_existing_path(path_text:str, base_dir:str|None=None)->str|None:
 # -out: canonical:str = 링크를 풀고, 실제 대소문자로, NFC 로 맞춘 절대경로
 #----------------------------------------------------------------------
 def canonical_path(path:str)->str:
-    real = os.path.realpath(path)
+    try:
+        real = os.path.realpath(path)
+    except OSError:                         # [bong][2026-12-23] 윈도우에서 연결이 끊긴 네트워크 폴더 => 글자로만 정리
+        real = os.path.abspath(path)
     if sys.platform == "darwin":
         real = _disk_case_path(real)
     return nfc(real)
@@ -114,10 +136,15 @@ def resolve_read_roots(read_roots, section:str="tools.shell")->tuple[list[str], 
         # 홈이나 그 위를 통째로 열면 열쇠 · 비밀번호 파일까지 보인다
         if path == "/" or is_same_or_under(path=home, parent=path):
             raise ConfigError(f'[{section}].read_roots 가 너무 넓음:{item!r} (홈 안의 특정 폴더를 적으세요)')
-        real_path = os.path.realpath(expanded)
         if os.path.isdir(path):
             found.append(path)
-        elif os.path.isdir(real_path):          # 리눅스에서 이름이 NFD 로 저장된 폴더 => 적힌 그대로 써야 열림
+            continue
+        try:
+            real_path = os.path.realpath(expanded)
+        except OSError:                         # [bong][2026-12-23] 끊긴 네트워크 폴더 => 없는 폴더로 알림
+            missing.append(item)
+            continue
+        if os.path.isdir(real_path):          # 리눅스에서 이름이 NFD 로 저장된 폴더 => 적힌 그대로 써야 열림
             found.append(real_path)
         else:
             missing.append(item)

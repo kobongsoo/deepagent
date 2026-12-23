@@ -172,7 +172,11 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     grade_api_key = str(config.get("guard", {}).get("classify", {}).get("api_key", ""))
     if grade_api_key != "" and not grade_api_key.startswith(ENV_PREFIX):
         raise ConfigError('[guard.classify].api_key 는 파일에 바로 적지 않고 "env:환경변수이름" 으로 적어야 함')
+    # [bong][2026-12-24] MCP 서버의 토큰은 풀지 않고 그대로 둠 (DA-017 US4) => mcp serve 만 푼다. 토큰이 없는 창에서도 ask 등이 되게
+    mcp_token = config.get("mcp_server", {}).pop("token", None)
     config = _resolve_env(config)
+    if mcp_token is not None:
+        config["mcp_server"]["token"] = mcp_token
 
     #==============================================================
     # [bong][2026-12-23] 관리자 정책 (DA-014) => 사용자 값이 모두 정해진 뒤, 값 검사 · 경로 바꾸기 앞에서

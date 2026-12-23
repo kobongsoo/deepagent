@@ -19,11 +19,13 @@ from da_agent import DocAgent
 from da_app.registry import load_blocks
 from da_app.web import (STATIC_DIR, WebHub, build_web_app, find_free_port, is_allowed_host, make_evidence_reader,
                         make_routed_notify, progress_kind, section_snippet, web_settings)
+from da_app.web.recipes import WebRecipes                # [bong][2026-12-24] DA-013 2단계
 from da_app.web.session import CURRENT_TAB
 from da_core import AgentResult, ConfigError, Evidence, canonical_path
 from da_index import Indexer
 from da_retrieve import Retriever
 from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, WriteToolBlock, call, scripted
+from test_recipes import write_recipe
 
 TOOLS_CONFIG = {"enabled": ["rag", "write"], "rag": {"block": "da_tool_rag:RagToolBlock"},
                 "write": {"block": "fakes:WriteToolBlock"}}
@@ -38,15 +40,16 @@ class Recorder:                                         # 실행 기록 대신 (
     def __init__(self):
         self.rows:list = []
 
-    def write(self, question, result, schedule_id=""):
+    def write(self, question, result, schedule_id="", recipe=None):
         self.rows.append((question, result))
+        self.recipe = recipe                                # [bong][2026-12-24] 레시피로 돌린 질문 (DA-013)
 
 
 class Setup:
     def __init__(self, tmp_path):
         self.root = canonical_path(str(tmp_path))
         (tmp_path / "규정").mkdir()
-        (tmp_path / "규정" / "출장비.md").write_text("# 출장비\n\n## 3. 숙박비\n\n숙박비 한도는 1박 8만원", encoding="utf-8")
+        (tmp_path / "규정" / "출장비.md").write_text("# 출장비\n\n## 3. 숙박비\n\n숙박비 한도는 1박 7만원", encoding="utf-8")
         self.store = FakeStore()
         self.embedder = FakeEmbedder()
         self.indexer = Indexer(parser=FakeParser(), embedder=self.embedder, store=self.store, extensions=[".md"])
@@ -91,7 +94,7 @@ def kinds(events:list)->list:
 async def test_ask_sends_progress_then_answer_and_keeps_conversation(setup):
     await setup.indexer.index(f'{setup.root}/규정', ["all"])
     doc_id = list(setup.store.documents)[0]
-    hub = setup.hub(call("search_docs", query="숙박비 한도"), AIMessage(content=f'1박 8만원입니다 [{doc_id}]'))
+    hub = setup.hub(call("search_docs", query="숙박비 한도"), AIMessage(content=f'1박 7만원입니다 [{doc_id}]'))
     tab = hub.new_tab()
 
     run_id, error = hub.start_ask(tab=tab, question="숙박비 한도는?")
@@ -101,7 +104,7 @@ async def test_ask_sends_progress_then_answer_and_keeps_conversation(setup):
     assert "tool_start" in kinds(events) and "tool_end" in kinds(events)
     assert kinds(events).index("tool_start") < kinds(events).index("tool_end") < kinds(events).index("answer")
     answer = events[-1]["data"]
-    assert answer["answer"] == f'1박 8만원입니다 [{doc_id}]' and answer["citation_ok"] is True
+    assert answer["answer"] == f'1박 7만원입니다 [{doc_id}]' and answer["citation_ok"] is True
     assert answer["evidence"][0]["doc_id"] == doc_id and answer["run"] == run_id
     assert setup.terminal == []                          # 알림은 모두 탭으로 (터미널로 새지 않음)
     first_session = tab.agent_session_id
@@ -279,7 +282,7 @@ async def test_evidence_kinds(setup):
     read_evidence = make_evidence_reader(doc_search=setup.retriever, groups=["all"])
 
     shown = await read_evidence(Evidence(doc_id=doc_id, title="출장비", section_path="출장비 > 3. 숙박비").model_dump())
-    assert shown["kind"] == "d" and "1박 8만원" in shown["text"]
+    assert shown["kind"] == "d" and "1박 7만원" in shown["text"]
 
     shown = await read_evidence({"doc_id": "f_0123456789abcdef", "title": "메모", "section_path": "파일에서 바로 읽음: /x/메모.md"})
     assert (shown["kind"], shown["text"]) == ("f", "") and shown["section_path"].endswith("메모.md")
@@ -294,9 +297,9 @@ async def test_evidence_kinds(setup):
 
 
 def test_section_snippet_finds_section():
-    text = "머리말\n" + "가" * 300 + "\n## 3. 숙박비\n숙박비는 8만원\n" + "나" * 3000
+    text = "머리말\n" + "가" * 300 + "\n## 3. 숙박비\n숙박비는 7만원\n" + "나" * 3000
     snippet = section_snippet(text=text, section_path="출장비 > 3. 숙박비")
-    assert snippet.startswith("…") and "숙박비는 8만원" in snippet and snippet.endswith("…")
+    assert snippet.startswith("…") and "숙박비는 7만원" in snippet and snippet.endswith("…")
     assert section_snippet(text="짧은 글", section_path="없는 절") == "짧은 글"
 
 
@@ -511,3 +514,85 @@ async def test_http_events_close_when_server_closes(setup):
         await asyncio.sleep(0.3)
         hub.close()
         await asyncio.wait_for(reader, timeout=3)        # 0.5초 안팎에 끝남
+
+
+#######################################################################################################
+# [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
+#######################################################################################################
+def recipe_hub(setup, tmp_path, *script, tools="search_docs"):
+    config = {"tools": TOOLS_CONFIG, "agent": {}, "recipes": {"dirs": [str(tmp_path / "레시피")]}}
+    if not (tmp_path / "레시피").exists():
+        write_recipe(tmp_path / "레시피", tools=tools)
+        write_recipe(tmp_path / "레시피", name="깨짐", text="x")
+        write_recipe(tmp_path / "레시피", name="꺼진도구", tools="mpower_save")
+    hub = setup.hub(*script)
+    blocks = load_blocks(tools_config=TOOLS_CONFIG, ports={"doc_search": setup.retriever}, groups=["all"], index_groups=["all"], notify=setup.notify)
+    setup.recipe_agents = []
+
+    def make_agent(recipe):
+        settings = {**SETTINGS, "recipe": {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools}}
+        agent = DocAgent(model=setup.model, blocks=blocks, settings=settings, notify=setup.notify, approver=hub.approve,
+                         checkpointer=hub.agent.memory, model_slots=hub.agent.model_slots)
+        agent.share_evidence(hub.agent)
+        setup.recipe_agents.append(agent)
+        return agent
+    hub.recipes = WebRecipes(config=config, make_agent=make_agent)
+    return hub
+
+
+async def test_recipe_runs_once_then_normal(setup, tmp_path):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    doc_id = list(setup.store.documents)[0]
+    hub = recipe_hub(setup, tmp_path, call("search_docs", query="숙박비"), AIMessage(content=f'7만원 [{doc_id}]'), AIMessage(content="네"))
+    tab = hub.new_tab()
+    assert hub.start_ask(tab=tab, question="숙박비", recipe_name="확인")[1] == ""
+    events = await collect(tab, until="answer")
+    assert events[0]["data"]["recipe"] == "확인" and any("쓸 수 있는 도구: search_docs" in event["data"].get("text", "") for event in events)
+    assert "레시피를 단계대로" in setup.model.seen[0]["messages"][-1].content and "숙박비" in setup.model.seen[0]["messages"][-1].content
+    assert "save_note" not in setup.model.seen[0]["tools"]
+    assert setup.recorder.rows[0][0] == "숙박비" and setup.recorder.recipe["name"] == "확인" and len(setup.recorder.recipe["sha"]) == 12
+
+    # 다음 질문은 모든 도구로, 같은 대화 · 앞에서 본 근거 그대로 이어짐
+    hub.start_ask(tab=tab, question="고마워")
+    await collect(tab, until="answer")
+    assert "save_note" in setup.model.seen[-1]["tools"] and len(setup.model.seen[-1]["messages"]) > 3
+    assert setup.recorder.recipe is None
+    recipe_agent = setup.recipe_agents[0]
+    assert recipe_agent.evidence_by_session is hub.agent.evidence_by_session and recipe_agent.model_slots is hub.agent.model_slots
+
+
+async def test_recipe_write_needs_button(setup, tmp_path):
+    hub = recipe_hub(setup, tmp_path, call("save_note", text="메모"), AIMessage(content="끝"), tools="save_note")
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="", recipe_name="확인")                # 덧붙일 말 없이도 됨
+    approval = (await collect(tab, until="approval"))[-1]["data"]
+    assert WriteToolBlock.written == []
+    hub.decide(approval["id"], "reject")
+    await collect(tab, until="answer")
+    assert WriteToolBlock.written == []
+
+
+async def test_recipe_refused(setup, tmp_path):
+    hub = recipe_hub(setup, tmp_path)
+    tab = hub.new_tab()
+    for name, reason in [("없음", "레시피가 없습니다"), ("깨짐", "읽지 못했습니다"), ("꺼진도구", "꺼져 있음"), ("../밖", "레시피 이름은")]:
+        run_id, error = hub.start_ask(tab=tab, question="x", recipe_name=name)
+        assert run_id == "" and reason in error
+    assert "너무 깁니다" in hub.start_ask(tab=tab, question="가" * 4001, recipe_name="확인")[1]
+    assert not tab.is_busy() and setup.recipe_agents == []
+    hub.recipes = None
+    assert "레시피를 쓸 수 없습니다" in hub.start_ask(tab=tab, question="x", recipe_name="확인")[1]
+
+
+async def test_http_recipes(setup, tmp_path):
+    hub = recipe_hub(setup, tmp_path, AIMessage(content="답"), AIMessage(content="답"))
+    async with RunningServer(hub) as server, httpx.AsyncClient(headers={"X-DA-Token": TOKEN}) as client:
+        assert (await client.get(f'{server.base}/api/recipes', headers={"X-DA-Token": "틀림".encode()})).status_code == 403
+        rows = (await client.get(f'{server.base}/api/recipes')).json()["recipes"]
+        by_name = {row["name"]: row for row in rows}
+        assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": ""}
+        assert "머리말" in by_name["깨짐"]["error"] and "꺼져 있음" in by_name["꺼진도구"]["error"]
+        session = (await client.post(f'{server.base}/api/sessions')).json()["session"]
+        for body, code in [({"question": "x", "recipe": 3}, 400), ({"question": "x", "recipe": "없음"}, 400), ({"question": "", "recipe": ""}, 400),
+                           ({"question": "", "recipe": "확인"}, 202)]:
+            assert (await client.post(f'{server.base}/api/sessions/{session}/ask', json=body)).status_code == code, body

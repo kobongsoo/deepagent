@@ -28,7 +28,15 @@
       </div>
 
       <form id="ask-form" class="ask">
-        <textarea id="question" rows="2" placeholder="질문을 적고 Enter (줄바꿈은 Shift+Enter)" maxlength="4000"></textarea>
+        <div class="ask-main">
+          <!-- 레시피 고르기 (DA-013) — 레시피가 하나도 없으면 숨김. 한 번 보내면 '보통 질문' 으로 돌아감 -->
+          <div id="recipe-row" class="recipe-row" hidden>
+            <label for="recipe">레시피</label>
+            <select id="recipe"></select>
+            <span id="recipe-hint" class="recipe-hint"></span>
+          </div>
+          <textarea id="question" rows="2" placeholder="질문을 적고 Enter (줄바꿈은 Shift+Enter)" maxlength="4000"></textarea>
+        </div>
         <div class="ask-buttons">
           <button type="submit" id="send">보내기</button>
           <button type="button" id="stop" class="secondary" disabled>멈춤</button>

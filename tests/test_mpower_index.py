@@ -237,6 +237,7 @@ def test_local_mongo(uri, expected):
 @pytest.fixture
 def good_config(monkeypatch):
     config = load_config()
+    config["mongo"]["db"] = "deepagent"                                 # 이 컴퓨터 설정의 DB 이름과 관계없이
     config["mpower"].update(index_mongo_uri="mongodb://u:p@127.0.0.1:27018/", internal_hosts=[])
     config["embed"]["url"], config["rerank"]["url"] = "http://10.1.1.1:1/v1", "http://10.1.1.1:2/v1"
     state = {"open": False, "disk": True}
@@ -413,4 +414,5 @@ def test_leftovers_of_dead_program_are_removed(server, tmp_path, monkeypatch):
         folder.mkdir()
         (folder / "원가.txt").write_text("원가는 100원", encoding="utf-8")
     Work(server)
-    assert not dead.exists() and alive.exists()
+    # 윈도우는 살아 있는지 알 수 없어 하루가 지난 것만 지움
+    assert dead.exists() is (os.name == "nt") and alive.exists()

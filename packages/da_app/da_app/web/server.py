@@ -26,6 +26,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
 from .session import WebHub
 
 __all__ = ["STATIC_DIR", "TOKEN_HEADER", "GuardMiddleware", "build_web_app", "is_allowed_host"]
@@ -141,6 +142,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
 
     #------------------------------------------------------------------
     # POST /api/sessions/{s}/ask — 질문 {'question': '…'} => 202 {'run': 'r_…'}
+    # [bong][2026-12-24] {'question': '덧붙일 말', 'recipe': '규정근거확인'} 이면 그 레시피로 (DA-013)
     #------------------------------------------------------------------
     async def ask(request:Request):
         tab = hub.tabs.get(request.path_params["session"])
@@ -152,11 +154,25 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         question = body.get("question", "")
         if not isinstance(question, str):
             return JSONResponse({"error": "question 은 글이어야 합니다"}, status_code=400)
-        run_id, error = hub.start_ask(tab=tab, question=question)
+        recipe_name = body.get("recipe", "")
+        if not isinstance(recipe_name, str):
+            return JSONResponse({"error": "recipe 는 글이어야 합니다"}, status_code=400)
+        run_id, error = hub.start_ask(tab=tab, question=question, recipe_name=recipe_name)
         if error:
             status_code = 409 if tab.is_busy() else 400   # 409 = 앞 질문에 답하는 중
             return JSONResponse({"error": error}, status_code=status_code)
         return JSONResponse({"run": run_id}, status_code=202)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-24] GET /api/recipes — 고를 수 있는 레시피 => {'recipes': [...], 'error': ''} (DA-013 2단계)
+    #------------------------------------------------------------------
+    async def recipes(request:Request):
+        if hub.recipes is None:
+            return JSONResponse({"recipes": [], "error": ""})
+        try:
+            return JSONResponse({"recipes": hub.recipes.rows(), "error": ""})
+        except (RecipeError, OSError) as e:             # [recipes] 설정이 틀렸거나 폴더를 못 엶 => 보통 질문은 그대로 됨
+            return JSONResponse({"recipes": [], "error": str(e)})
 
     #------------------------------------------------------------------
     # GET /api/sessions/{s}/events — SSE (진행 알림 · 승인 요청 · 답)
@@ -229,6 +245,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         Route("/", index, methods=["GET"]),
         Route("/api/sessions", new_session, methods=["POST"]),
         Route("/api/sessions/{session}", drop_session, methods=["DELETE"]),
+        Route("/api/recipes", recipes, methods=["GET"]),
         Route("/api/sessions/{session}/ask", ask, methods=["POST"]),
         Route("/api/sessions/{session}/events", events, methods=["GET"]),
         Route("/api/sessions/{session}/stop", stop, methods=["POST"]),

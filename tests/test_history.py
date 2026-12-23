@@ -93,9 +93,10 @@ def test_new_row_has_schema_and_approval(tmp_path):
     assert row["tool_calls"][0]["approval"] == "rejected_user"
     assert row["tool_calls"][0]["args"] == ["file_name"]               # 값은 빼고 이름만
     assert "비밀" not in text                                          # 질문 · 답 · 인자 값 글이 없음
-    assert stat.S_IMODE(os.stat(tmp_path / files[0]).st_mode) == 0o600  # 새 파일은 본인만
+    assert os.name == "nt" or stat.S_IMODE(os.stat(tmp_path / files[0]).st_mode) == 0o600  # 새 파일은 본인만
 
 
+@pytest.mark.skipif(os.name == "nt", reason="윈도우는 사용자 폴더의 권한을 따름")
 def test_existing_file_permission_is_kept(tmp_path):
     path = tmp_path / f'runs-{time.strftime("%Y%m%d")}.jsonl'
     path.write_text("", encoding="utf-8")

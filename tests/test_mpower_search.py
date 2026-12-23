@@ -231,7 +231,7 @@ class Tool:
     def log_rows(self):
         rows:list = []
         for path in glob.glob(f'{self.log_folder}/mpower-used-*.jsonl'):
-            assert os.stat(path).st_mode & 0o077 == 0                   # 본인만 읽음
+            assert os.name == "nt" or os.stat(path).st_mode & 0o077 == 0                   # 본인만 읽음
             with open(path, encoding="utf-8") as f:
                 rows += [json.loads(line) for line in f]
         return rows

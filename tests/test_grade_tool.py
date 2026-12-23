@@ -15,7 +15,7 @@ from da_app.registry import load_blocks
 from da_core import RUN_SCOPE, FileText, GradeNote, RunScope, canonical_path
 from da_index import Indexer
 from da_retrieve import Retriever
-from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, call, scripted
+from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, call, make_link, plain, scripted
 
 
 # 받은 글을 적어 두고 정해진 결과를 돌려주는 가짜 검사기
@@ -33,7 +33,7 @@ class FakeChecker:
 
 class Setup:
     def __init__(self, tmp_path):
-        self.base = canonical_path(str(tmp_path))
+        self.base = plain(canonical_path(str(tmp_path)))
         for folder in ["문서/공개", "문서/새판", "밖"]:
             (tmp_path / folder).mkdir(parents=True)
         self.write("문서/공개/여비.md", "숙박비 한도는 7만원")
@@ -60,7 +60,7 @@ class Setup:
         scope = RunScope(question="등급?")
         token = RUN_SCOPE.set(scope)
         try:
-            return await self.blocks()[1].tools[0].ainvoke({"target": target}), scope
+            return plain(await self.blocks()[1].tools[0].ainvoke({"target": target})), scope
         finally:
             RUN_SCOPE.reset(token)
 
@@ -142,7 +142,8 @@ async def test_same_content_copies(setup, names):
 # 폴더 밖을 가리키는 바로가기는 목록에도 보이지 않음
 async def test_outside_link_is_hidden(setup):
     setup.write("밖/해외여비규정.md", "밖 글")
-    os.symlink(f'{setup.base}/밖/해외여비규정.md', f'{setup.base}/문서/새판/국내여비규정.md')
+    make_link(f'{setup.base}/밖/해외여비규정.md', f'{setup.base}/문서/새판/국내여비규정.md')
+    assert make_link(f'{setup.base}/밖', f'{setup.base}/문서/새판/바깥폴더')      # [bong][2026-12-23] 폴더 바로가기도
     text, _ = await setup.check("여비규정")
     assert setup.checker.texts == [] and "해외여비규정" not in text and "국내여비규정" not in text
 
@@ -218,9 +219,10 @@ def test_not_for_subagents(setup):
 #######################################################################################################
 # -in : extra = 이 컴퓨터 설정에 더할 글 -out: load_config 결과
 def make_config(tmp_path, extra:str="", policy:str="")->dict:
+    folder = plain(str(tmp_path))                           # 윈도우 경로의 역슬래시는 큰따옴표 글에서 다른 뜻
     with open(DEFAULT_CONFIG_PATH, encoding="utf-8") as f:
         (tmp_path / "config.toml").write_text(f.read(), encoding="utf-8")
-    local = f'[llm]\nmodel = "m"\nbase_url = "http://127.0.0.1:1/v1"\n[tools.read]\nread_roots = ["{tmp_path}/가", "{tmp_path}/나"]\nmax_file_mb = 3\n{extra}'
+    local = f'[llm]\nmodel = "m"\nbase_url = "http://127.0.0.1:1/v1"\n[tools.read]\nread_roots = ["{folder}/가", "{folder}/나"]\nmax_file_mb = 3\n{extra}'
     (tmp_path / "config.local.toml").write_text(local, encoding="utf-8")
     (tmp_path / "policy.toml").write_text(policy, encoding="utf-8")
     return load_config(path=str(tmp_path / "config.toml"), policy_path=str(tmp_path / ("policy.toml" if policy else "없음.toml")))
@@ -246,7 +248,7 @@ def test_off_when_read_is_off(tmp_path):
 def test_policy_limits_folders(tmp_path):
     for name in ["가", "나"]:
         (tmp_path / name).mkdir()
-    tools = make_config(tmp_path, extra=ON, policy=f'version = 1\nname = "시험"\n[read_roots]\nwithin = ["{tmp_path}/나"]\n')["tools"]
+    tools = make_config(tmp_path, extra=ON, policy=f'version = 1\nname = "시험"\n[read_roots]\nwithin = ["{plain(str(tmp_path))}/나"]\n')["tools"]
     assert len(tools["read"]["read_roots"]) == 1 and tools["grade"]["read_roots"] == tools["read"]["read_roots"]
 
 

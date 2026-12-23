@@ -13,14 +13,31 @@ __all__ = ["run_memory"]
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-23] 윈도우의 EDITOR 를 프로그램과 옵션으로 나누기 (전에는 통째로 써서 'code --wait' 가 안 됐음)
+# -in : editor = 'C:\\Program Files\\편집기.exe' | '"C:\\Program Files\\편집기.exe" -n' | 'code --wait'
+# -out: ['C:\\Program Files\\편집기.exe', '-n'] (프로그램은 찾은 전체 경로로 — code 는 실제로 code.cmd)
+#----------------------------------------------------------------------
+def split_windows_command(editor:str)->list[str]:
+    if os.path.isfile(editor):                          # 따옴표 없이 적은, 빈칸이 든 경로
+        return [editor]
+    parts:list = []
+    for part in shlex.split(editor, posix=False):       # posix=False : 역슬래시를 지우지 않는 대신 따옴표가 남음
+        parts.append(part.strip('"'))
+    if len(parts) == 0:
+        return [editor]
+    program = shutil.which(parts[0]) or parts[0]
+    return [program] + parts[1:]
+
+
+#----------------------------------------------------------------------
 # 편집기 명령 고르기
 # -out: (command:list, waits:bool = 편집기를 닫을 때까지 기다리는지)
 #----------------------------------------------------------------------
 def _editor_command()->tuple[list[str], bool]:
     editor = os.environ.get("EDITOR", "").strip()
     if editor != "":
-        if os.name == "nt":                             # 윈도우 경로의 역슬래시를 shlex 가 지우므로 통째로
-            return [editor], True
+        if os.name == "nt":
+            return split_windows_command(editor), True
         return shlex.split(editor), True
     if sys.platform == "darwin":
         return ["open", "-t"], False                    # 텍스트 편집기를 열고 바로 돌아옴

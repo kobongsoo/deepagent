@@ -19,7 +19,7 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-014 관리자 잠금 정책 파일](<wiki/DA-014-policy-lock.md>) - 관리자 policy.toml 이 사용자 설정보다 우선해 외부 전송 · 켤 도구 · 읽을 폴더 · 호출 상한을 잠금. doctor · tools 에 '정책으로 잠김' 표시.
 * [DA-015 저장 전 보안 등급 검사(moai_decide 연계)](<wiki/DA-015-save-grade-check.md>) - 저장 승인 직전에 본문을 moai_decide로 판정해 예상 등급(C/S/O)을 승인 카드 · 웹 · 실행 기록에 보임. 1단계는 경고만.
 * [DA-016 사용자 지침 메모리](<wiki/DA-016-user-memory.md>) - 사용자가 적은 용어 · 답 형식 · 폴더 지침(AGENTS.md)을 모든 질문에 읽힘. 에이전트는 읽기만, memory 명령으로 보고 고치고 지움.
-* [DA-017 검색 · 근거 도구 MCP 서버 (읽기 전용)](<wiki/DA-017-mcp-search-server.md>) - deepagent 색인의 search_docs · get_document 를 MCP로 내보내 다른 사내 AI 클라이언트가 같은 색인 · ACL 을 씀. 1단계 stdio · 읽기 도구만.
+* [DA-017 검색 · 근거 도구 MCP 서버 (읽기 전용)](<wiki/DA-017-mcp-search-server.md>) - deepagent 색인의 search_docs · get_document 를 MCP로 내보내 다른 사내 AI 클라이언트가 같은 색인 · ACL 을 씀. stdio · HTTP(토큰) · 읽기 도구만.
 * [DA-018 문서 보안 등급 확인 도구](<wiki/DA-018-document-grade-tool.md>) - 문서 등급을 물으면 글을 moai_decide로 보내 예상 등급(C/S/O)을 답하는 읽기 전용 도구. 서버가 답하지 않으면 짐작하지 않음.
 * [DA-019 답변 스트리밍](<wiki/DA-019-answer-streaming.md>) - CLI와 웹 화면에서 답이 만들어지는 대로 글자가 이어 보임. 버려질 글은 거르고, 끝난 글은 결과와 같게 맞춤.
 

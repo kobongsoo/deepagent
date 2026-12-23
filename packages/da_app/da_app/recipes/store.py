@@ -20,7 +20,8 @@ from ..memory_file import find_secret_lines
 from ..policy import is_tool_blocked
 from ..registry import block_infos
 
-__all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "parse_recipe",
+__all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "open_read_only_recipe",
+           "parse_recipe",
            "recipe_question", "recipe_settings", "write_tools"]
 
 #----------------------------------------------------------------------
@@ -30,6 +31,7 @@ RECIPE_FILE_NAME = "SKILL.md"
 MAX_STEPS_CHARS = 4000                  # 단계 글의 상한 (지시문에 들어가므로)
 NAME_PATTERN = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,63}")
 FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
+UNSCHEDULABLE_BLOCKS = ["mpower", "mpower_save"]     # [bong][2026-12-24] 예약에서 쓸 수 없는 블록 (schedule.runner 의 MPOWER_BLOCKS 와 같음)
 SUBAGENT_TOOL = "task"                  # 하위 에이전트를 부르는 도구 (블록이 아니라 deepagents 가 붙임)
 
 
@@ -203,6 +205,28 @@ def _tool_effects(config:dict)->dict[str, str]:
 def write_tools(config:dict, recipe:Recipe)->list[str]:
     effects = _tool_effects(config)
     return [name for name in recipe.allowed_tools if effects.get(name, "read") != "read"]
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-24] 예약에 쓸 수 있는 레시피 찾기 (DA-013 2단계) => 아니면 RecipeError
+# => 예약은 승인할 사람이 없다. 저장 도구만 빼고 돌리면 할 일을 반만 하므로, 저장하는 레시피는 아예 받지 않는다
+# - 등록할 때와 돌 때마다 부른다 (등록한 뒤 파일에 저장 도구를 더하는 것도 걸리게)
+#----------------------------------------------------------------------
+def open_read_only_recipe(config:dict, name:str)->Recipe:
+    recipe = find_recipe(config=config, name=name)
+    check_tools(config=config, recipe=recipe)
+    writes = write_tools(config=config, recipe=recipe)
+    if len(writes) > 0:
+        raise RecipeError(f'예약에는 읽기만 하는 레시피만 쓸 수 있습니다. {recipe.name} 의 저장 도구: {", ".join(writes)}')
+    # 문서중앙화는 브라우저에서 허용해야 붙으므로 예약에서는 못 씀 (DA-011 FR-003)
+    connects:list = []
+    for block_name in UNSCHEDULABLE_BLOCKS:
+        info = block_infos(config["tools"]).get(block_name)
+        if info is not None:
+            connects.extend(spec.name for spec in info.tools if spec.name in recipe.allowed_tools)
+    if len(connects) > 0:
+        raise RecipeError(f'예약에서는 문서중앙화에 붙을 수 없습니다. {recipe.name} 의 도구: {", ".join(connects)}')
+    return recipe
 
 
 # 모델에 보낼 사용자 말 => 단계 글은 넣지 않음 (넣으면 레시피에 적힌 폴더가 '사용자가 말한 폴더' 가 되어 색인 승인을 건너뜀)

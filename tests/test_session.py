@@ -128,7 +128,7 @@ async def test_session_file_is_private(setup):
     for suffix in ["", "-wal", "-shm"]:
         path = setup.db_path + suffix
         if os.path.exists(path):
-            assert stat.S_IMODE(os.stat(path).st_mode) == 0o600, path
+            assert os.name == "nt" or stat.S_IMODE(os.stat(path).st_mode) == 0o600, path
 
 
 def test_session_name_rules():

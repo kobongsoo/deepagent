@@ -23,6 +23,9 @@ const form = document.getElementById("ask-form");
 const questionBox = document.getElementById("question");
 const sendButton = document.getElementById("send");
 const stopButton = document.getElementById("stop");
+const recipeRow = document.getElementById("recipe-row");              // [bong][2026-12-24] 레시피 고르기 (DA-013)
+const recipeBox = document.getElementById("recipe");
+const recipeHint = document.getElementById("recipe-hint");
 const newChatButton = document.getElementById("new-chat");
 const linkState = document.getElementById("link-state");
 const evidenceBody = document.getElementById("evidence-body");
@@ -65,6 +68,7 @@ function setBusy(busy) {
   isBusy = busy;
   sendButton.disabled = busy;
   stopButton.disabled = !busy;
+  recipeBox.disabled = busy;
   newChatButton.disabled = busy;      // 답하는 중에 잘못 눌러 대화를 잃지 않게 (먼저 [멈춤])
 }
 
@@ -417,8 +421,57 @@ function listen() {
 function finishTurn() {
   currentTurn = null;
   setBusy(false);
+  loadRecipes();                                       // [bong][2026-12-24] 그사이 더한 · 고친 레시피를 보이게 (DA-013)
   questionBox.focus();
 }
+
+
+//----------------------------------------------------------------------
+// [bong][2026-12-24] 레시피 고르기 (DA-013) => 화면을 열 때 · [새 대화] · 답이 끝날 때마다 다시 읽음
+//----------------------------------------------------------------------
+const PLAIN_PLACEHOLDER = questionBox.placeholder;
+let recipes = [];               // [{name, description, tools, writes, error}]
+
+async function loadRecipes() {
+  const response = await api("GET", "/api/recipes");
+  if (response.status !== 200) return;
+  const chosen = recipeBox.value;
+  recipes = response.data.recipes || [];
+  const plain = make("option", "", "없음 (보통 질문)");
+  plain.value = "";
+  const options = [plain];
+  recipes.forEach(function (recipe) {
+    const option = make("option", "", recipe.name + (recipe.error ? " — 쓸 수 없음" : ""));
+    option.value = recipe.name;
+    option.disabled = recipe.error !== "";
+    option.title = recipe.error;
+    options.push(option);
+  });
+  recipeBox.replaceChildren.apply(recipeBox, options);
+  const isStillThere = recipes.some(function (recipe) { return recipe.name === chosen && recipe.error === ""; });
+  recipeBox.value = isStillThere ? chosen : "";
+  recipeRow.hidden = recipes.length === 0 && !response.data.error;
+  showRecipeHint(response.data.error);
+}
+
+// 고른 레시피가 무엇을 하는지 · 어떤 도구를 쓰는지 한 줄로
+function showRecipeHint(error) {
+  const recipe = recipes.find(function (item) { return item.name === recipeBox.value; });
+  if (recipe === undefined) {
+    recipeHint.textContent = error || "";
+    questionBox.placeholder = PLAIN_PLACEHOLDER;
+  } else {
+    const saves = recipe.writes.length === 0 ? "읽기만" : "저장함(승인 필요): " + recipe.writes.join(", ");
+    recipeHint.textContent = recipe.description + " · " + saves;
+    questionBox.placeholder = "덧붙일 말을 적고 Enter (예: 의료비 지원). 없으면 그대로 보내기";
+  }
+  recipeHint.title = recipeHint.textContent;
+}
+
+recipeBox.addEventListener("change", function () {
+  showRecipeHint();
+  questionBox.focus();
+});
 
 
 //----------------------------------------------------------------------
@@ -426,11 +479,14 @@ function finishTurn() {
 //----------------------------------------------------------------------
 async function sendQuestion() {
   const question = questionBox.value.trim();
-  if (question === "" || isBusy || sessionId === "") return;
+  const recipe = recipeBox.value;                      // [bong][2026-12-24] '' = 보통 질문 (DA-013)
+  if ((question === "" && recipe === "") || isBusy || sessionId === "") return;
   setBusy(true);
-  currentTurn = newTurn(question);
+  currentTurn = newTurn(recipe === "" ? question : "[레시피] " + recipe + (question === "" ? "" : "\n" + question));
   questionBox.value = "";
-  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question });
+  recipeBox.value = "";                                // 이번 한 번만 => 다음 질문은 보통 질문 (터미널 chat 과 같음)
+  showRecipeHint();
+  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe });
   if (response.status !== 202) {
     currentTurn.body.appendChild(make("div", "answer error", response.data.error || "질문을 보내지 못했습니다"));
     currentTurn.summary.textContent = "보내지 못함";
@@ -472,6 +528,7 @@ async function start() {
   }
   sessionId = response.data.session;
   listen();
+  loadRecipes();                                       // [bong][2026-12-24] DA-013
   questionBox.focus();
 }
 

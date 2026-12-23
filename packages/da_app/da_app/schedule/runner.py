@@ -12,11 +12,13 @@
 import contextlib
 import os
 import sys
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
 from da_core import AgentResult
 
+from ..recipes import RecipeError, recipe_question
 from .store import ScheduleStore
 from .timing import latest_due, parse_every
 
@@ -68,12 +70,20 @@ def _unlock(handle):
 #----------------------------------------------------------------------
 # 결과 md 글
 # -in : item = 예약, result = AgentResult, started = 시작 시각
+# [bong][2026-12-24] -option : recipe = 이번에 돌린 Recipe (못 읽었거나 레시피 예약이 아니면 None, DA-013)
 #----------------------------------------------------------------------
-def format_result_md(item:dict, result:AgentResult, started:datetime)->str:
+def format_result_md(item:dict, result:AgentResult, started:datetime, recipe=None)->str:
     lines:list = []
     lines.append(f'# 예약 {item["id"]} 결과 — {started:%Y-%m-%d %H:%M}')
     lines.append("")
-    lines.append(f'- 질문: {item["question"]}')
+    if item.get("recipe") is None:
+        lines.append(f'- 질문: {item["question"]}')
+    else:
+        saved = item["recipe"]
+        sha = saved["sha"] if recipe is None else recipe.sha
+        changed = "" if sha == saved["sha"] else f' — 등록한 뒤 레시피 파일이 바뀜 (등록할 때 {saved["sha"]})'
+        lines.append(f'- 레시피: {saved["name"]} (지문 {sha}){changed}')
+        lines.append(f'- 덧붙인 말: {item["question"] or "(없음)"}')
     lines.append(f'- 주기: {item.get("every", "")}')
     lines.append(f'- 상태: {result.status} · {result.elapsed_sec:.1f}초 · run_id {result.run_id}')
     if result.error:
@@ -122,13 +132,31 @@ def _save_result(output_dir:str, schedule_id:str, started:datetime, text:str)->s
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-24] 예약의 질문이나 레시피로 묻기 (DA-013 2단계)
+# => 레시피가 없어졌거나 저장 도구가 더해졌으면 묻지 않고, 까닭을 결과로 돌려줌 (사용자가 결과 파일에서 보게)
+# -out: (recipe | None, result:AgentResult)
+#----------------------------------------------------------------------
+async def _ask(make_agent, item:dict, open_recipe)->tuple:
+    options:dict = {"approver": None, "read_only": True, "without": MPOWER_BLOCKS}
+    if item.get("recipe") is None:
+        return None, await make_agent(**options).ask(question=item["question"])
+    try:
+        recipe = open_recipe(item["recipe"]["name"])
+    except RecipeError as e:
+        return None, AgentResult(run_id=uuid.uuid4().hex, status="error", error=str(e))
+    agent = make_agent(recipe=recipe, **options)
+    return recipe, await agent.ask(question=recipe_question(recipe=recipe, extra=item["question"]), topic=item["question"])
+
+
+#----------------------------------------------------------------------
 # 예약 하나 실행
 # -in : make_agent = App.make_agent, item = 예약, store = ScheduleStore, recorder = JsonlRecorder, now = 시작 시각
 # -option : scheduled = OS 가 불렀는지 (True 면 늦은 실행 건너뜀), skip_if_late_min = 건너뛸 늦음(분), notify = 알림
+# [bong][2026-12-24] -option : open_recipe = 이름 → Recipe (예약에 쓸 수 없으면 RecipeError). 레시피 예약일 때만 부름 (DA-013)
 # -out: RunOutcome
 #----------------------------------------------------------------------
 async def run_schedule(make_agent, item:dict, store:ScheduleStore, recorder, now:datetime, scheduled:bool=False,
-                       skip_if_late_min:int=15, notify=print)->RunOutcome:
+                       skip_if_late_min:int=15, notify=print, open_recipe=None)->RunOutcome:
     assert item, f'item is empty'
     schedule_id = item["id"]
 
@@ -154,14 +182,14 @@ async def run_schedule(make_agent, item:dict, store:ScheduleStore, recorder, now
     try:
         # 3) 읽기 전용 에이전트로 묻기 (승인할 사람이 없으므로 approver=None — 이중 안전)
         notify(f'[예약] {schedule_id} 실행: {item["every"]}')
-        agent = make_agent(approver=None, read_only=True, without=MPOWER_BLOCKS)
-        result:AgentResult = await agent.ask(question=item["question"])
+        recipe, result = await _ask(make_agent=make_agent, item=item, open_recipe=open_recipe)
 
         # 4) 실행 기록 (기록 실패는 답을 막지 않음)
-        recorder.write(question=item["question"], result=result, schedule_id=schedule_id)
+        used_recipe = {} if recipe is None else {"recipe": {"name": recipe.name, "sha": recipe.sha}}
+        recorder.write(question=item["question"], result=result, schedule_id=schedule_id, **used_recipe)
 
         # 5) 결과 md (등록 때 승인받은 폴더)
-        text = format_result_md(item=item, result=result, started=now)
+        text = format_result_md(item=item, result=result, started=now, recipe=recipe)
         file_path = _save_result(output_dir=item["output_dir"], schedule_id=schedule_id, started=now, text=text)
         notify(f'[저장] {file_path}')
 

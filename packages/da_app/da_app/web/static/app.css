@@ -168,8 +168,21 @@ html, body {
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
+/* [bong][2026-12-24] 레시피 고르기 (DA-013) */
+.ask-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.recipe-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.recipe-row[hidden] { display: none; }
+.recipe-row select {
+  max-width: 240px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+.recipe-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask textarea {
-  flex: 1;
   resize: vertical;
   min-height: 44px;
   max-height: 240px;

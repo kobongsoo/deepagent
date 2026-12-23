@@ -27,6 +27,8 @@ from da_core import AgentResult, grade_lines, is_grade_line
 from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 
 from ..app import is_mpower_connection_changed, next_read_connection
+from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
+from ..recipes import RecipeError, recipe_question
 
 __all__ = ["CURRENT_TAB", "MAX_QUESTION_CHARS", "Approval", "WebHub", "WebTab", "answer_data", "make_routed_notify", "progress_kind"]
 
@@ -161,6 +163,7 @@ class WebHub:
         self.connection_of = connection_of
         self.stream_answer = stream_answer
         self.agent = None                               # DocAgent — approver=self.approve 로 만든 뒤 넣는다
+        self.recipes = None                             # [bong][2026-12-24] WebRecipes — agent 를 만든 뒤 넣는다 (None 이면 레시피 없음, DA-013)
         self.tabs:dict[str, WebTab] = {}
         self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
         self.closing = False                            # 서버를 끄는 중 => 화면 연결(SSE)을 바로 닫음
@@ -185,11 +188,12 @@ class WebHub:
     #------------------------------------------------------------------
     # 질문 시작 (답을 기다리지 않고 바로 돌아옴 => 결과는 이벤트로)
     # -in : tab = WebTab, question = '숙박비 한도는?'
+    # [bong][2026-12-24] -option : recipe_name = '규정근거확인' 이면 이번 한 번만 그 레시피로. question 은 덧붙일 말 ('' 도 됨, DA-013)
     # -out: (run_id:str, error:str) = 시작했으면 ('r_…', ''), 못 했으면 ('', 이유)
     #------------------------------------------------------------------
-    def start_ask(self, tab:WebTab, question:str)->tuple[str, str]:
+    def start_ask(self, tab:WebTab, question:str, recipe_name:str="")->tuple[str, str]:
         question = question.strip()
-        if question == "":
+        if question == "" and recipe_name == "":
             return "", "질문이 비어 있습니다"
         if len(question) > MAX_QUESTION_CHARS:
             return "", f'질문이 너무 깁니다 ({MAX_QUESTION_CHARS}자까지)'
@@ -197,14 +201,23 @@ class WebHub:
             return "", "'/' 로 시작하는 명령은 터미널의 deepagent chat 에서 써 주세요"
         if tab.is_busy():
             return "", "앞 질문에 답하는 중입니다. 끝나거나 멈춘 뒤 물어 주세요"
+        recipe, agent = None, self.agent
+        if recipe_name != "":
+            if self.recipes is None:
+                return "", "이 화면에서는 레시피를 쓸 수 없습니다"
+            try:
+                recipe, agent = self.recipes.open(recipe_name)
+            except RecipeError as e:
+                return "", str(e)
         run_id = "r_" + secrets.token_hex(6)
-        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id))
+        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe))
         return run_id, ""
 
     #------------------------------------------------------------------
     # 질문 하나 돌리기 (탭마다 따로 만든 asyncio 작업 안)
+    # [bong][2026-12-24] -in : agent = 답할 에이전트, recipe = 레시피로 돌리면 Recipe (아니면 None)
     #------------------------------------------------------------------
-    async def _run(self, tab:WebTab, question:str, run_id:str):
+    async def _run(self, tab:WebTab, question:str, run_id:str, agent, recipe=None):
         CURRENT_TAB.set(tab)                            # 이 작업 안의 알림 · 승인은 이 탭으로 (다른 탭에는 안 보임)
         # 1) 문서중앙화 연결이 바뀌었으면 대화를 새로 (CLI chat 과 같은 규칙)
         connection = self.connection_of()
@@ -216,12 +229,21 @@ class WebHub:
             tab.push(kind="progress", data={"text": "문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다."})
 
         # 2) 묻기
-        tab.push(kind="start", data={"run": run_id, "question": question})
-        options:dict = {}
+        start:dict = {"run": run_id, "question": question}
+        options:dict = {"question": question}
+        used_recipe:dict = {}                           # 실행 기록에 더 적을 것
+        if recipe is not None:                          # [bong][2026-12-24] 터미널의 recipe run 과 같은 말 · 같은 기록 (DA-013)
+            start["recipe"] = recipe.name
+            options = {"question": recipe_question(recipe=recipe, extra=question), "topic": question}
+            used_recipe["recipe"] = {"name": recipe.name, "sha": recipe.sha}
+        tab.push(kind="start", data=start)
+        if recipe is not None:
+            for text in [recipe_line(recipe)] + [f'[주의] {notice}' for notice in recipe.notices]:
+                tab.push(kind="progress", data={"text": text})
         if self.stream_answer:                          # [bong][2026-12-23] 'answer_delta' = 이어 쓸 글, 'answer_reset' = 보인 글 버리기 (DA-019)
             options["stream"] = AnswerStream(emit=lambda kind, text: tab.push(kind=f'answer_{kind}', data={"text": text}))
         try:
-            result = await self.agent.ask(question=question, session_id=tab.agent_session_id, **options)
+            result = await agent.ask(session_id=tab.agent_session_id, **options)
         except asyncio.CancelledError:                  # [멈춤] => 이 질문만 멈춤 (CLI Ctrl+C 와 같음)
             tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                        tool_names=[], stopped=True)
@@ -236,7 +258,7 @@ class WebHub:
         for evidence in result.evidence:
             tab.evidence[evidence.doc_id] = evidence.model_dump()
         try:
-            self.recorder.write(question=question, result=result)
+            self.recorder.write(question=question, result=result, **used_recipe)
         except OSError as e:                            # 기록을 못 남겨도 답은 보여 줌 (알리기만)
             tab.push(kind="progress", data={"text": f'[주의] 실행 기록을 남기지 못했습니다: {e}'})
         data = answer_data(result)
