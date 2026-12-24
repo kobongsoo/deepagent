@@ -11,6 +11,12 @@
 <body>
   <header class="top">
     <span class="brand">deepagent</span>
+    <!-- [bong][2026-12-24] 탭 (DA-024) -->
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="chat" role="tab" aria-selected="true">채팅</button>
+      <button type="button" class="tab" data-tab="find" role="tab" aria-selected="false">찾기</button>
+      <button type="button" class="tab" data-tab="index" role="tab" aria-selected="false">색인</button>
+    </nav>
     <span class="hint">이 컴퓨터에서만 열립니다 · 서버를 끄면 대화는 사라집니다</span>
     <button type="button" id="new-chat" class="new-chat" title="이 대화를 지우고 새로 시작합니다">새 대화</button>
     <span id="link-state" class="link-state">연결 중…</span>
@@ -18,7 +24,7 @@
 
   <main class="layout">
     <!-- 왼쪽: 대화 -->
-    <section class="chat">
+    <section class="chat" id="view-chat">
       <div id="log" class="log" aria-live="polite">
         <div class="welcome">
           <p class="welcome-title">무엇을 찾아 드릴까요?</p>
@@ -44,6 +50,50 @@
       </form>
     </section>
 
+    <!-- [bong][2026-12-24] 찾기 (DA-024) — AI 답변 없이 바로 찾음 -->
+    <section class="work" id="view-find" hidden>
+      <p id="find-off" class="find-note" hidden></p>
+      <div id="find-body" hidden>
+        <p id="find-servers" class="find-note" hidden></p>
+        <div id="scope-row" class="scope-row" hidden>
+          <span>이 파일 안에서만: <b id="scope-name"></b></span>
+          <button type="button" id="scope-clear" class="secondary">전체에서 찾기</button>
+        </div>
+        <form id="find-form" class="find-form">
+          <input id="find-query" type="text" maxlength="1000" autocomplete="off" aria-label="찾을 말" placeholder="찾을 말 (예: 배관 누수)">
+          <button type="submit">찾기</button>
+        </form>
+        <div id="file-row" class="file-row">
+          <button type="button" id="file-pick" class="secondary">파일로 찾기</button>
+          <input id="file-input" type="file" hidden>
+          <span class="muted">사진 · 도면 · 3D · 동영상 · 녹음을 끌어다 놓아도 됩니다</span>
+        </div>
+        <div id="url-row" class="file-row" hidden>
+          <form id="url-form" class="find-form">
+            <input id="url-input" type="text" maxlength="4000" autocomplete="off" aria-label="파일 주소">
+            <button type="submit" class="secondary">주소로 받기</button>
+          </form>
+        </div>
+        <div id="file-state" class="file-state" aria-live="polite" hidden></div>
+        <div id="find-results" class="find-results"></div>
+      </div>
+    </section>
+
+    <!-- [bong][2026-12-24] 색인 (DA-024) -->
+    <section class="work" id="view-index" hidden>
+      <p id="index-off" class="find-note" hidden></p>
+      <div id="index-body" hidden>
+        <p id="index-servers" class="find-note" hidden></p>
+        <p id="index-block" class="find-note" hidden></p>
+        <h2>폴더 색인</h2>
+        <div id="roots"></div>
+        <div id="job" class="job" aria-live="polite" hidden></div>
+        <h2>색인한 것 <span id="document-count" class="muted"></span></h2>
+        <input id="document-filter" class="document-filter" type="text" autocomplete="off" aria-label="이름으로 거르기" placeholder="이름으로 거르기">
+        <div id="documents"></div>
+      </div>
+    </section>
+
     <!-- 오른쪽: 근거 원문 -->
     <aside class="evidence" id="evidence">
       <div class="evidence-head">
@@ -57,5 +107,6 @@
   </main>
 
   <script src="/static/app.js"></script>
+  <script src="/static/find.js"></script>
 </body>
 </html>

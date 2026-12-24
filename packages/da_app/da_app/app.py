@@ -11,13 +11,14 @@
 import os
 from typing import Callable
 
-from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker, VllmEmbedder, VllmReranker,
+from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
+                         UniIndexer, UniSearch, UniStore, VllmEmbedder, VllmReranker,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
-from .config import EVAL_MEMORY_ENV, check_db_name
+from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, media_settings, store_backend, uni_store_settings
 from .grade_setup import make_grade_checker
 from .memory_file import load_memory, memory_settings, read_memory_file
 from .mpower_answer import IndexedReader
@@ -124,8 +125,13 @@ class App:
         rerank = config["rerank"]
         parser = config["parser"]
         retrieve = config.get("retrieve", {})
-        self.store = MongoDocStore(uri=config["mongo"]["uri"], db=config["mongo"]["db"],
-                                   num_candidates=retrieve.get("num_candidates", 300))
+        # [bong][2026-12-24] 저장 방식 고르기 (UI-001 1단계) => "uni" 면 색인 · 검색을 UNI-INDEX 라이브러리가 함
+        self.is_uni = store_backend(config) == "uni"
+        if self.is_uni:
+            self.store = self._make_uni_store()
+        else:
+            self.store = MongoDocStore(uri=config["mongo"]["uri"], db=config["mongo"]["db"],
+                                       num_candidates=retrieve.get("num_candidates", 300))
         self.embedder = VllmEmbedder(url=embed["url"], model=embed["model"], dim=embed["dim"],
                                      batch=embed.get("batch", 32), timeout_sec=embed.get("timeout_sec", 120))
         self.reranker = VllmReranker(url=rerank["url"], model=rerank["model"],
@@ -155,16 +161,62 @@ class App:
             self.document_grade_checker = UnavailableGradeChecker(reason="등급 검사가 꺼져 있음")
 
         # 2) 블록
-        self.indexer = Indexer(parser=self.parser, embedder=self.embedder, store=self.store,
-                               extensions=config["index"]["extensions"])
+        if self.is_uni:                                     # [bong][2026-12-24] UI-001 1단계
+            self.indexer = UniIndexer(store=self.store)
+        else:
+            self.indexer = Indexer(parser=self.parser, embedder=self.embedder, store=self.store,
+                                   extensions=config["index"]["extensions"])
         # [bong][2026-12-21] 관련 판정 서버 (DA-001 T020c) => 주소가 비었으면 만들지 않음
         jev = config.get("jev", {})
         self.judge = None
         if jev.get("url", ""):
             self.judge = JevJudge(url=jev["url"], timeout_sec=jev.get("timeout_sec", 10))
-        self.retriever = Retriever(store=self.store, embedder=self.embedder, reranker=self.reranker,
-                                   branch_limit=retrieve.get("branch_limit", 30), rrf_k=retrieve.get("rrf_k", 60),
-                                   candidates=retrieve.get("candidates", 30), judge=self.judge)
+        if self.is_uni:                                     # [bong][2026-12-24] UI-001 1단계
+            self.retriever = UniSearch(store=self.store, judge=self.judge)
+        else:
+            self.retriever = Retriever(store=self.store, embedder=self.embedder, reranker=self.reranker,
+                                       branch_limit=retrieve.get("branch_limit", 30), rrf_k=retrieve.get("rrf_k", 60),
+                                       candidates=retrieve.get("candidates", 30), judge=self.judge)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-24] UNI-INDEX 저장소 만들기 (UI-001 1단계) => 서버 주소 · 파서 · 검색 값은 지금 설정을 그대로 넘김
+    # -out: UniStore (저장할 곳은 uni_store_settings 가 정함. 이름은 [mongo].db 를 따르므로 --db 로 바꾸는 것도 그대로 됨)
+    #------------------------------------------------------------------
+    def _make_uni_store(self)->UniStore:
+        config = self.config
+        uni = config["store"]["uni"]
+        embed = config["embed"]
+        rerank = config["rerank"]
+        parser = config["parser"]
+        retrieve = config.get("retrieve", {})
+        options = {
+            "embed": {"url": embed["url"], "model": embed["model"], "dim": embed["dim"],
+                      "batch": embed.get("batch", 32), "timeout_sec": embed.get("timeout_sec", 120)},
+            "rerank": {"url": rerank["url"], "model": rerank["model"], "timeout_sec": rerank.get("timeout_sec", 30)},
+            "parser": {"lib_path": parser["lib_path"], "min_version": parser["min_version"], "chunk": parser.get("chunk", {})},
+            "extensions": config["index"]["extensions"],
+            "search": {"branch_limit": retrieve.get("branch_limit", 30), "rrf_k": retrieve.get("rrf_k", 60),
+                       "candidates": retrieve.get("candidates", 30)}}
+        # 도면 · 사진 (2단계). 꺼져 있으면 넘기지 않음 => 문서만 색인
+        media = media_settings(config)
+        if media is not None:
+            command = [media["worker_python"], media["worker"]]
+            if media.get("dwg2dxf", ""):
+                command += ["--dwg2dxf", media["dwg2dxf"]]
+            options["media"] = {
+                "embed": {"url": media["url"], "model": media["model"], "dim": media["dim"], "batch": media.get("batch", 8),
+                          "timeout_sec": media.get("embed_timeout_sec", 120)},
+                "worker": {"command": command, "timeout_sec": media.get("timeout_sec", 120)},
+                "extensions": media.get("extensions", [])}
+        # [bong][2026-12-24] 음성 · 동영상 (3단계)
+        av = av_settings(config)
+        if av is not None:
+            options["media"]["av"] = {
+                "worker": {"command": [media["worker_python"], av["worker"], "--ffmpeg", av["ffmpeg"]], "timeout_sec": av.get("timeout_sec", 1800)},
+                "transcribe": {"url": av["stt_url"], "model": av["stt_model"], "language": av.get("language", ""), "timeout_sec": av.get("stt_timeout_sec", 120)},
+                "extensions": av.get("extensions", [])}
+        # [bong][2026-12-24] 파일 하나 말고 MongoDB · Qdrant 서버에도 둘 수 있음 (UI-002)
+        return UniStore(lib_path=uni["lib_path"], db_name=config["mongo"]["db"], store=uni_store_settings(config), options=options)
 
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
@@ -179,6 +231,8 @@ class App:
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
                  "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
                  "grade_checker": self.document_grade_checker}
+        if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
+            ports["media_search"] = self.retriever
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
         return load_blocks(tools_config=tools_config, ports=ports, groups=groups, index_groups=index_groups,

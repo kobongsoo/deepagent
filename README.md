@@ -13,6 +13,7 @@
 - 문서 바로 읽기, 새 문서(Markdown · 워드) 저장: 저장 전에 내용을 보여 주고 허락을 받는다
 - 업무 레시피: 자주 하는 일을 쓸 도구와 단계로 적어 두고 이름으로 돌린다
 - 사용자 지침(용어 · 답 형식), 답변 스트리밍(터미널 · 웹 화면)
+- 웹 화면에서 바로 찾기 · 색인: 문서 · 이미지 · 도면 · 3D · 동영상 · 녹음을 글이나 파일로 찾고 그 시간부터 재생한다 (기본 꺼짐, 설명서 4.26)
 - 검색 도구를 다른 AI 클라이언트에 MCP로 내주기 (기본 꺼짐)
 - 문서의 예상 보안 등급 확인 (기본 꺼짐, 따로 띄우는 등급 서버가 있어야 한다)
 
@@ -26,6 +27,7 @@
 | 도구 호출이 되는 OpenAI 호환 생성 모델 서버 | `[llm]` |
 | 임베딩 서버 (`bge-m3-ko`, 1024차원) · 리랭커 서버 (`bge-reranker-v2-m3-ko`) | `[embed]` · `[rerank]` |
 | 검색 인덱스가 되는 MongoDB (Atlas Local) | `[mongo]` |
+| (고르기) [UNI-INDEX](https://github.com/kobongsoo/uni-index) 0.6.0 이상: MongoDB 대신 쓰는 색인. 웹 화면의 찾기 · 색인과 이미지 · 도면 · 3D · 동영상 · 녹음에 필요 | `[store]` |
 | 문서 파서 [Struct-DocParse-OCR-rust](https://github.com/kobongsoo/Struct-DocParse-OCR-rust) 0.7.0 이상: 라이브러리 파일과 `bindings/python` 의 파이썬 패키지 | `[parser].lib_path` |
 | 임베딩 모델의 `tokenizer.json` | `[parser.chunk].tokenizer` |
 

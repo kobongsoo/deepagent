@@ -17,7 +17,7 @@ import os
 
 from struct_docparse_safe import CODE_PACKAGE, DocParseError, SafeDocParser
 
-from da_core import FileText, ParsedChunk, ParsedDoc, PortError
+from da_core import FileText, ParsedChunk, ParsedDoc, PortError, nfc
 
 __all__ = ["StructDocParser"]
 
@@ -68,7 +68,10 @@ class StructDocParser:
     #------------------------------------------------------------------
     async def parse(self, path:str)->ParsedDoc:
         assert path, f'path is empty'
-        title = os.path.splitext(os.path.basename(path))[0]     # 제목 = 확장자 뺀 파일 이름
+        # [bong][2026-12-24] 맥의 폴더 훑기는 한글 이름을 자모로 풀어(NFD) 준다 => 합치지(NFC) 않으면 청크마다 붙는
+        # [문서 > 절] 줄이 토큰을 더 써서 잘게 잘리고 검색도 나빠진다. 파일을 여는 경로는 받은 그대로 쓴다
+        file_name = os.path.basename(path)
+        title = nfc(os.path.splitext(file_name)[0])             # 제목 = 확장자 뺀 파일 이름
         try:
             result = await self.parser.parse(path, title=title)
         except DocParseError as e:

@@ -7,7 +7,7 @@ import asyncio
 
 from langchain_core.tools import tool      # pip install langchain-core
 
-from da_core import BlockContext, BlockInfo, Evidence, SearchHit, ToolBlock, ToolSpec, current_scope
+from da_core import BlockContext, BlockInfo, Evidence, SearchHit, ToolBlock, ToolSpec, current_scope, time_range
 
 from .narrow import cut_by_rerank, keep_by_relevance, merge_by_turn      # [bong][2026-12-21] 검색 결과 줄이기 (DA-001 T020c)
 
@@ -43,6 +43,8 @@ def _format_hit(hit:SearchHit, max_chars:int)->str:
     header = f'[{hit.doc_id}] {hit.title}'
     if hit.page_from is not None:
         header += f' · {hit.page_from}쪽'
+    if hit.start_ms is not None:            # [bong][2026-12-24] 음성 · 동영상 (UI-001 3단계)
+        header += f' · {time_range(hit.start_ms, hit.end_ms)}'
     if len(hit.path) > 0:
         header += f' · {" > ".join(hit.path)}'
     if hit.section_id is not None:

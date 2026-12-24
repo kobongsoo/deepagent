@@ -5,10 +5,10 @@
 #----------------------------------------------------------------------
 from typing import Callable, Protocol
 
-from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, IndexReport, MpowerFolders, MpowerListing,
-                        MpowerSnapshot, ParsedDoc, SearchHit, SearchResult)
+from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, IndexReport, MediaResult, MpowerFolders, MpowerListing,
+                        MpowerSnapshot, ParsedDoc, SearchHit, SearchResult, SimilarResult)
 
-__all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "DocIndexer", "MpowerReader",
+__all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "DocIndexer", "MpowerReader",
            "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker"]
 
 
@@ -64,6 +64,12 @@ class DocSearch(Protocol):
     # [bong][2026-12-22] 조각마다 질문과 관련 있는 확률 · 조각을 같은 절로 넓히기 (안 되면 None, DA-001 T020c · T020d)
     async def judge_relevance(self, query:str, hits:list[SearchHit])->list[float] | None: ...
     async def expand_sections(self, hits:list[SearchHit], max_tokens:int, total_max_tokens:int)->list[SearchHit] | None: ...
+
+
+# [bong][2026-12-24] 도면 · 사진 찾기 (UNI-INDEX 가 구현, UI-001 2단계). 실패하면 PortError
+class MediaSearch(Protocol):
+    async def find_media(self, query:str, top_k:int, groups:list[str])->MediaResult: ...
+    async def find_similar(self, path:str, top_k:int, groups:list[str], kinds:list[str] | None=None)->SimilarResult: ...
 
 
 # 문서 색인 (da_index 가 구현)

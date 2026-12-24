@@ -19,6 +19,7 @@ __all__ = ["load_config", "check_db_name", "DEFAULT_CONFIG_PATH", "EVAL_MODEL_EN
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "config", "config.toml")
 LOCAL_CONFIG_NAME = "config.local.toml"
+MEDIA_TOOL = "media"            # [bong][2026-12-24] 도면 · 사진 찾기 블록의 이름 [tools.media] (UI-001 2단계)
 GRADE_TOOL = "grade"            # [bong][2026-12-23] 문서 등급 확인 블록의 이름 [tools.grade] (DA-018)
 ENV_PREFIX = "env:"
 # [bong][2026-12-22] 평가(deepagent eval)가 하위 프로세스에만 넣는 값 => 설정 파일을 고치지 않고 모델만 바꿔 잼 (DA-012)
@@ -29,7 +30,10 @@ FORBIDDEN_DB_PREFIX = "agentic_rag"         # AgenticRAG 운영 DB 를 실수로
 
 # 절대경로로 바꿀 값 (절 경로, 키)
 PATH_KEYS = [(["parser"], "lib_path"), (["parser", "chunk"], "tokenizer"),
-             (["trace"], "dir")]
+             (["trace"], "dir"), (["store", "uni"], "lib_path"), (["store", "uni"], "dir"),     # [bong][2026-12-24] UNI-INDEX (UI-001)
+             (["store", "uni", "media"], "worker_python"), (["store", "uni", "media"], "worker"), (["store", "uni", "media"], "dwg2dxf"),
+             (["store", "uni", "media", "av"], "worker"), (["store", "uni", "media", "av"], "ffmpeg"),        # [bong][2026-12-24] 3단계
+             (["web", "search"], "upload_dir")]                                                  # [bong][2026-12-24] DA-024
 
 # 꼭 있어야 하는 값 (절, 키)
 REQUIRED_KEYS = [("llm", "base_url"), ("llm", "model"), ("embed", "url"), ("embed", "model"), ("embed", "dim"),
@@ -112,6 +116,56 @@ def check_db_name(db_name:str):
         raise ConfigError(f'AgenticRAG DB 는 쓸 수 없음:{db_name} (deepagent 전용 DB 이름을 쓰세요)')
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-24] 색인을 어디에 저장하고 무엇으로 찾는지 (UI-001 1단계)
+# -in : config = 설정 ([store].backend, 적지 않았으면 mongo)
+# -out: backend:str = 'mongo' | 'uni' (다른 값이거나, uni 인데 필요한 값이 없으면 ConfigError)
+#----------------------------------------------------------------------
+def store_backend(config:dict)->str:
+    store = config.get("store", {})
+    backend = store.get("backend", "mongo")
+    if backend not in ["mongo", "uni"]:
+        raise ConfigError(f'[store].backend 는 "mongo" 또는 "uni" 여야 함 (지금 값: {backend})')
+    if backend == "uni":
+        for key in ["lib_path", "dir"]:
+            if not store.get("uni", {}).get(key):
+                raise ConfigError(f'설정 값 없음:[store.uni].{key}')
+        db_name = config["mongo"]["db"]                 # 파일 이름이 되므로 폴더를 벗어나는 글자는 거부
+        if any(letter in db_name for letter in '/\\:') or db_name.startswith("."):
+            raise ConfigError(f'DB 이름에 쓸 수 없는 글자가 있음:{db_name}')
+        uni_store_settings(config)
+    return backend
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-24] UNI-INDEX 가 색인을 둘 곳 (UI-002) => 라이브러리의 store 설정 모양으로 바꿈
+# -in : config = 설정 ([store.uni].type · [store.uni.server])
+# -out: settings:dict = {'type': 'sqlite', 'path': …} | {'type': 'mongo', 'url': …, 'database': …, …} (빠진 값이 있으면 ConfigError)
+#----------------------------------------------------------------------
+def uni_store_settings(config:dict)->dict:
+    uni = config["store"]["uni"]
+    db_name = config["mongo"]["db"]
+    store_type = uni.get("type", "sqlite")
+    if store_type == "sqlite":
+        return {"type": "sqlite", "path": os.path.join(uni["dir"], db_name + ".db")}
+    if store_type not in ["mongo", "qdrant"]:
+        raise ConfigError(f'[store.uni].type 은 "sqlite" · "mongo" · "qdrant" 가운데 하나여야 함 (지금 값: {store_type})')
+
+    # 서버 저장소 => 이름 앞에 uni_ 를 붙여 deepagent 가 원래 쓰는 MongoDB 와 겹치지 않게
+    server = uni.get("server", {})
+    for key in ["url", "source"]:
+        if not server.get(key):
+            raise ConfigError(f'설정 값 없음:[store.uni.server].{key}')
+    settings = {"type": store_type, "url": server["url"], "source": server["source"], "allow_insecure": server.get("allow_insecure", False),
+                "exact": server.get("exact", False), "wait_sec": float(server.get("wait_sec", 120))}
+    if store_type == "mongo":
+        settings.update({"database": "uni_" + db_name, "username": server.get("username", ""), "password_env": server.get("password_env", ""),
+                         "search_mode": server.get("search_mode", "auto")})
+    else:
+        settings.update({"collection": "uni_" + db_name, "api_key_env": server.get("api_key_env", "")})
+    return settings
+
+
 # [bong][2026-12-23] 회사 밖 모델 평가를 막은 정책이면, 평가용 환경변수의 회사 밖 주소도 거부 (DA-014 FR-010)
 def _check_eval_address(config:dict):
     from .mpower_setup import is_internal_address
@@ -141,6 +195,52 @@ def _prepare_grade_tool(config:dict):
         return
     read_settings = {key: value for key, value in tools.get("read", {}).items() if key != "block"}
     tools[GRADE_TOOL] = {**tools.get(GRADE_TOOL, {}), **read_settings}
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-24] 도면 · 사진을 색인하고 찾는지 (UI-001 2단계)
+# -out: media:dict = [store.uni.media] 절 (꺼져 있거나 저장 방식이 uni 가 아니면 None, 켰는데 값이 없으면 ConfigError)
+#----------------------------------------------------------------------
+def media_settings(config:dict)->dict | None:
+    if store_backend(config) != "uni":
+        return None
+    media = config["store"]["uni"].get("media", {})
+    if media.get("enabled") is not True:
+        return None
+    for key in ["url", "model", "dim", "worker_python", "worker"]:
+        if not media.get(key):
+            raise ConfigError(f'설정 값 없음:[store.uni.media].{key}')
+    return media
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-24] 음성 · 동영상 (UI-001 3단계) => 도면 · 사진([store.uni.media])을 켰을 때만
+# -out: av:dict = [store.uni.media.av] 절 (꺼져 있으면 None, 켰는데 값이 없으면 ConfigError)
+#----------------------------------------------------------------------
+def av_settings(config:dict)->dict | None:
+    media = media_settings(config)
+    if media is None or media.get("av", {}).get("enabled") is not True:
+        return None
+    av = media["av"]
+    for key in ["worker", "ffmpeg", "stt_url", "stt_model"]:
+        if not av.get(key):
+            raise ConfigError(f'설정 값 없음:[store.uni.media.av].{key}')
+    return av
+
+
+# 꺼져 있으면 찾기 도구를 모델에 보이지 않음. 읽기 폴더는 [tools.read] 와 같게 (등급 확인 도구와 같은 방식)
+def _prepare_media_tool(config:dict):
+    tools = config.get("tools", {})
+    enabled = tools.get("enabled")
+    if not isinstance(enabled, list) or MEDIA_TOOL not in enabled:
+        return
+    media = media_settings(config)
+    if media is None or "read" not in enabled:
+        tools["enabled"] = [name for name in enabled if name != MEDIA_TOOL]
+        return
+    read = tools.get("read", {})
+    tools[MEDIA_TOOL] = {**tools.get(MEDIA_TOOL, {}), "read_roots": read.get("read_roots"),
+                         "max_file_mb": read.get("max_file_mb", 50), "extensions": media.get("extensions", [])}
 
 
 #----------------------------------------------------------------------
@@ -188,6 +288,7 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
         _check_eval_address(config)
 
     _prepare_grade_tool(config)
+    _prepare_media_tool(config)                         # [bong][2026-12-24] UI-001 2단계
 
     # 3) 꼭 있어야 하는 값 확인
     for section_name, key in REQUIRED_KEYS:
@@ -195,6 +296,7 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
         if value is None or value == "":
             raise ConfigError(f'설정 값 없음:[{section_name}].{key}')
     check_db_name(config["mongo"]["db"])
+    store_backend(config)                               # [bong][2026-12-24] 저장 방식이 잘못 적혔으면 여기서 알림
 
     # 4) 상대경로 → 절대경로
     root = config_dir

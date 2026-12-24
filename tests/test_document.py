@@ -491,6 +491,7 @@ class FakeSafeParser:
     async def parse(self, path, title=None):
         if self.error is not None:
             raise self.error
+        self.parse_call = (path, title)         # [bong][2026-12-24] 넘겨받은 경로와 제목
         chunk = {"no": 1, "section_id": 4, "path": ["1. 개요"], "page_from": 2, "page_to": 3, "tokens": 7, "text": "[여비] 본문", "body_hash": "ab"}
         return {"format": "hwp", "markdown": f'# {title}', "chunks": [chunk, {"no": 2, "text": "둘째"}], "warnings": ["경고", 3]}
 
@@ -515,6 +516,14 @@ async def test_parser_result_becomes_contract(doc_parser):
     assert (second.text, second.path, second.page_from, second.tokens, second.body_hash) == ("둘째", [], None, 0, "")
     file_text = await doc_parser.read_text("/글/여비.hwp", timeout_sec=60, max_ocr_pages=10)
     assert (file_text.text, file_text.warnings) == ("/글/여비.hwp 60 10", ["경고"])
+
+
+# [bong][2026-12-24] 맥의 폴더 훑기는 한글 이름을 자모로 풀어(NFD) 준다 => 제목만 합치고, 여는 경로는 받은 그대로
+async def test_title_is_composed_but_path_is_kept(doc_parser):
+    path = unicodedata.normalize("NFD", "/글/여비안내.hwp")
+    parsed = await doc_parser.parse(path)
+    assert doc_parser.parser.parse_call == (path, "여비안내")
+    assert parsed.title == "여비안내"
 
 
 @pytest.mark.parametrize("error, message", [

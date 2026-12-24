@@ -1,13 +1,18 @@
 #----------------------------------------------------------------------
 # 점검 — 서버 · DB · 파서 · tool calling 이 설정대로 되는지 하나씩 확인
 #----------------------------------------------------------------------
+import io
 import json
 import os
+import wave
 
 import httpx
 
+from da_adapters import VllmEmbedder
+from da_core import PortError
+
 from .app import App
-from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV
+from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, av_settings, media_settings, store_backend
 from .grade_setup import check_grade_server
 from .memory_file import load_memory, memory_path, memory_settings
 from .mpower_setup import check_text_stays_inside
@@ -55,6 +60,45 @@ async def _check_mongo(app:App)->str:
     await app.store.ping()
     documents = await app.store.list_documents()
     return f'DB {app.store.db_name} — 문서 {len(documents)}건'
+
+
+# [bong][2026-12-24] 점검 줄에 보일 저장 방식 이름 (UI-001)
+def _store_label(app:App)->str:
+    if store_backend(app.config) == "uni":
+        store_type = app.config["store"]["uni"].get("type", "sqlite")
+        return f'UNI-INDEX({store_type})'                   # [bong][2026-12-24] 어디에 두는지까지 (UI-002)
+    return "MongoDB"
+
+
+# [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계) — 임베딩 서버가 켜져 있고 설정과 같은 모델인지
+async def _check_media(app:App)->str:
+    media = media_settings(app.config)
+    if media is None:
+        return "꺼짐"
+    embedder = VllmEmbedder(url=media["url"], model=media["model"], dim=media["dim"], batch=1, timeout_sec=30)
+    await embedder.embed(["점검"])
+    return f'{media["model"]} — {media["dim"]}차원'
+
+
+# [bong][2026-12-24] 음성 · 동영상 (UI-001 3단계) — 아주 짧은 조용한 소리를 받아쓰기 서버에 보내 봄
+async def _check_av(app:App)->str:
+    av = av_settings(app.config)
+    if av is None:
+        return "꺼짐"
+    if not os.access(av["ffmpeg"], os.X_OK):
+        raise PortError("ffmpeg", f'실행할 수 없음: {av["ffmpeg"]}')
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(b"\0" * 16000)
+    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+        response = await client.post(av["stt_url"], data={"model": av["stt_model"], "language": av.get("language", ""), "response_format": "verbose_json"},
+                                     files={"file": ("audio.wav", sound.getvalue(), "audio/wav")})
+    if response.status_code != 200:
+        raise PortError("stt", f'응답 {response.status_code}: {response.text[:200]}')
+    return av["stt_model"]
 
 
 async def _check_parser(app:App)->str:
@@ -105,7 +149,7 @@ async def _run_checks(app:App, checks:list)->list[dict]:
 
 # [bong][2026-12-22] 검색에 쓰는 것만 점검 (평가를 시작하기 전에, DA-012). 마지막 줄이 MongoDB
 async def check_search_servers(app:App)->list[dict]:
-    return await _run_checks(app=app, checks=[("임베딩", _check_embed), ("리랭커", _check_rerank), ("MongoDB", _check_mongo)])
+    return await _run_checks(app=app, checks=[("임베딩", _check_embed), ("리랭커", _check_rerank), (_store_label(app), _check_mongo)])
 
 
 #----------------------------------------------------------------------
@@ -145,7 +189,7 @@ def _value_text(value)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              ("MongoDB", _check_mongo), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory)]
     if "mpower" in app.config["tools"]["enabled"]:      # 쓰지 않는 사람에게는 보이지 않음
         checks.append(("문서중앙화 커넥터", _check_connector))

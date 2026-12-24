@@ -5,6 +5,7 @@
 import asyncio
 import os
 import tempfile
+import unicodedata
 
 import pytest
 
@@ -79,6 +80,21 @@ async def test_index_then_skip(server, work):
     server.reset_count()
     report = await work.run()
     assert (report.skipped, report.added, server.downloads()) == (3, 0, [])
+
+
+# [bong][2026-12-24] 이름이 자모로 풀려(NFD) 와도 파서가 받는 임시 파일 이름은 합친 글자 => 60자 자르기에서 제목이 일찍 잘리지 않게
+async def test_decomposed_name_is_not_cut_early(server, work, monkeypatch):
+    long_name = "신제품기획원가분석결과보고서" * 2            # 28자, 자모로 풀면 60자가 넘음
+    server.file("F1").change(name=unicodedata.normalize("NFD", f'{long_name}.txt'))
+    parsed_names:list = []
+    original_parse = work.indexer.parser.parse
+
+    async def remember_name(path):
+        parsed_names.append(os.path.basename(path))
+        return await original_parse(path)
+    monkeypatch.setattr(work.indexer.parser, "parse", remember_name)
+    await work.run()
+    assert f'{long_name}.txt' in parsed_names
 
 
 # 저장하는 칸은 정해진 것뿐 => 권한 · 사용자 · 서버 주소가 들어가면 실패 (FR-002)
@@ -237,6 +253,7 @@ def test_local_mongo(uri, expected):
 @pytest.fixture
 def good_config(monkeypatch):
     config = load_config()
+    config["store"]["backend"] = "mongo"        # [bong][2026-12-24] 이 컴퓨터의 설정이 "uni" 여도 가짜 MongoDB 로 시험 (UI-002)
     config["mongo"]["db"] = "deepagent"                                 # 이 컴퓨터 설정의 DB 이름과 관계없이
     config["mpower"].update(index_mongo_uri="mongodb://u:p@127.0.0.1:27018/", internal_hosts=[])
     config["embed"]["url"], config["rerank"]["url"] = "http://10.1.1.1:1/v1", "http://10.1.1.1:2/v1"

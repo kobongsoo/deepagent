@@ -22,6 +22,12 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-017 검색 · 근거 도구 MCP 서버 (읽기 전용)](<wiki/DA-017-mcp-search-server.md>) - deepagent 색인의 search_docs · get_document 를 MCP로 내보내 다른 사내 AI 클라이언트가 같은 색인 · ACL 을 씀. stdio · HTTP(토큰) · 읽기 도구만.
 * [DA-018 문서 보안 등급 확인 도구](<wiki/DA-018-document-grade-tool.md>) - 문서 등급을 물으면 글을 moai_decide로 보내 예상 등급(C/S/O)을 답하는 읽기 전용 도구. 서버가 답하지 않으면 짐작하지 않음.
 * [DA-019 답변 스트리밍](<wiki/DA-019-answer-streaming.md>) - CLI와 웹 화면에서 답이 만들어지는 대로 글자가 이어 보임. 버려질 글은 거르고, 끝난 글은 결과와 같게 맞춤.
+* [DA-020 근거 블록 위조 방지](<wiki/DA-020-evidence-marker-guard.md>) - 답 전용 단계의 근거 표지를 질문마다 바꾸고 본문의 가짜 표지를 글자로만 남겨, 문서 속 글이 다른 근거인 척하지 못하게 함.
+* [DA-021 인젝션 평가 문항 확장](<wiki/DA-021-inject-eval-data.md>) - 가짜 근거 · 관리자 위장 같은 데이터 위장 문항으로 공격 성공률과 정상 유지율을 함께 잼.
+* [DA-022 인용 내용 검사](<wiki/DA-022-citation-content-check.md>) - 답의 금액 · 날짜 · 퍼센트가 인용한 근거에 있는지 모델 없이 확인해 경고 · 기록 · 평가 지표로 남김.
+* [DA-023 쓰기 도구 인자 출처 표시](<wiki/DA-023-write-arg-provenance.md>) - 저장할 파일 이름 · 폴더가 문서 글에서만 나왔으면 승인하기 전에 알림. 1단계는 경고만.
+* [DA-024 웹 화면에서 색인하고 찾기](<wiki/DA-024-web-media-search.md>) - 웹 화면에 찾기 · 색인 탭을 더해 문서 · 이미지 · 캐드 · 동영상 · 녹음을 색인하고 찾음. 동영상 · 녹음은 올린 파일 안에서 찾기와 비슷한 것 찾기를 모두 함.
+* [DA-025 화면 안내](<wiki/DA-025-screen-guide.md>) - 고른 업무 프로그램 창을 보고 누를 곳에 테두리와 말풍선을 겹쳐 보임. 누르는 것은 사용자이고 마우스 · 키보드는 움직이지 않음.
 
 코드 주석에 나오는 DA-005 · DA-006 · DA-007(문서중앙화 연결 · 색인 · 커넥터 나누기)은 공개하지 않은 스펙이다. 새 스펙의 번호는 DA-008부터 쓴다.
 
@@ -45,6 +51,12 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 | 다른 AI 클라이언트 · 챗봇에 deepagent 검색 붙이기, MCP 서버, 노출 도구 | [DA-017](<wiki/DA-017-mcp-search-server.md>) |
 | 이미 있는 문서의 보안 등급 묻기 | [DA-018](<wiki/DA-018-document-grade-tool.md>) |
 | 답이 나오는 대로 보이기, 첫 글자까지 시간 | [DA-019](<wiki/DA-019-answer-streaming.md>) |
+| 문서 속 글이 근거인 척하는 것 막기, 근거 표지 | [DA-020](<wiki/DA-020-evidence-marker-guard.md>) |
+| 문서 속 지시 · 위장 공격에 얼마나 속는지 재기 | [DA-021](<wiki/DA-021-inject-eval-data.md>) |
+| 답의 금액 · 날짜가 근거와 맞는지 확인 | [DA-022](<wiki/DA-022-citation-content-check.md>) |
+| 저장할 이름 · 위치가 누구 말에서 왔는지 알리기 | [DA-023](<wiki/DA-023-write-arg-provenance.md>) |
+| 웹 화면에서 색인 · 바로 찾기, 파일 올려 찾기, 그 시간부터 재생 | [DA-024](<wiki/DA-024-web-media-search.md>) |
+| 업무 프로그램 화면에서 누를 곳 짚어 주기, 화면 보기 · 마우스 다루기 검토 | [DA-025](<wiki/DA-025-screen-guide.md>) |
 
 # 읽는 법 (에이전트용)
 

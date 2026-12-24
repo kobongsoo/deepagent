@@ -1,0 +1,216 @@
+#----------------------------------------------------------------------
+# UNI-INDEX 연결 — 색인(DocIndexer) · 검색(DocSearch) 포트 구현
+# - 설치 : uv pip install --python .venv/bin/python -e ../UNI-INDEX/bindings/python
+# - 켜기 : 설정 [store] backend = "uni"   (기본은 "mongo")
+# - 파일 찾기 · 글 뽑기 · 임베딩 · 저장 · 검색 · 리랭크를 모두 라이브러리(Rust)가 한다. 여기서는 자료형과 오류만 바꾼다
+#   => 기본은 이 컴퓨터의 SQLite 파일에 저장하므로 MongoDB 가 필요 없다. [bong][2026-12-24] MongoDB · Qdrant 서버에도 둘 수 있음 (UI-002)
+#----------------------------------------------------------------------
+#--------------------------------------------------------------------------------
+# 호출 예시
+# store = UniStore(lib_path='…/libuni_index.dylib', db_name='deepagent', store={'type': 'sqlite', 'path': '…/deepagent.db'}, options={'embed': {…}, 'rerank': {…}, 'parser': {…}})
+# report = await UniIndexer(store=store).index(path='/문서', groups=['all'])
+# result = await UniSearch(store=store).search(query='숙박비 한도', top_k=5, groups=['all'])
+# await store.aclose()
+#--------------------------------------------------------------------------------
+import asyncio
+import threading
+from typing import Callable
+
+from da_core import DocumentText, FileIndexState, IndexReport, MediaResult, PortError, SearchHit, SearchResult, SimilarResult
+
+__all__ = ["UniStore", "UniIndexer", "UniSearch"]
+
+MEDIA_KINDS = ["cad", "cad3d", "image", "audio", "video"]        # [bong][2026-12-24] cad3d 더함. find_media 가 볼 종류 (문서는 search_docs 가 찾음)
+
+
+#######################################################################################################
+# 저장소 — 열린 라이브러리 핸들 하나 (색인과 검색이 함께 씀)
+#######################################################################################################
+class UniStore:
+
+    #------------------------------------------------------------------
+    # 클래스 초기화 => 라이브러리는 처음 쓸 때 연다
+    # -in : lib_path = 라이브러리 파일, db_name = 화면에 보일 이름 'deepagent'
+    # -in : store = 색인을 둘 곳 {'type': 'sqlite', 'path': '…/deepagent.db'} (없으면 만듦)
+    # -in : options = store 를 뺀 나머지 설정 (embed · rerank · parser · extensions · search · media)
+    #------------------------------------------------------------------
+    def __init__(self, lib_path:str, db_name:str, store:dict, options:dict):
+        assert lib_path, f'lib_path is empty'
+        assert db_name, f'db_name is empty'
+        assert store, f'store is empty'
+        self.lib_path = lib_path
+        self.db_name = db_name
+        self.options = {**options, "store": store}      # [bong][2026-12-24] db → store (UI-002)
+        self._index = None
+        self._open_lock = threading.Lock()                                  # 여러 스레드가 동시에 열지 않게
+
+    def _open(self):
+        with self._open_lock:
+            if self._index is None:
+                try:
+                    from uni_index import UniIndex              # 이 저장 방식을 쓸 때만 필요
+                except ImportError as e:
+                    raise PortError("uni", "uni_index 패키지가 없음 (UNI-INDEX/bindings/python 을 설치하세요)") from e
+                self._index = UniIndex(self.lib_path, options=self.options)
+            return self._index
+
+    #------------------------------------------------------------------
+    # 라이브러리 부르기
+    # -in : method = 'search', params = {'query': …}
+    # -option : on_progress = 진행 상황 한 줄을 받는 함수 (False 를 주면 다음 파일 앞에서 멈춤)
+    # -out: 결과 사전 (실패하면 PortError)
+    #------------------------------------------------------------------
+    def call_sync(self, method:str, params:dict, on_progress=None)->dict:
+        try:
+            return self._open().call(method, params, on_progress=on_progress)
+        except PortError:
+            raise
+        except Exception as e:                  # UniIndexError => 이 파일 밖에서는 라이브러리의 오류 이름을 모름
+            service = getattr(e, "service", "uni")
+            message = getattr(e, "message", f'{type(e).__name__}: {e}')
+            raise PortError(service, message) from e
+
+    # 별도 스레드에서 부르기 => 다른 일이 멈추지 않게
+    async def call(self, method:str, params:dict, on_progress=None)->dict:
+        return await asyncio.to_thread(self.call_sync, method, params, on_progress)
+
+    async def ping(self):
+        await self.call("status", {})
+
+    # -out: {doc_id: 문서 행} (행의 칸 이름은 MongoDB 의 것과 같게)
+    async def list_documents(self)->dict[str, dict]:
+        answer = await self.call("list_documents", {})
+        documents:dict = {}
+        for row in answer["documents"]:
+            documents[row["doc_id"]] = {**row, "acl_groups": row["groups"]}
+        return documents
+
+    async def aclose(self):
+        if self._index is not None:
+            await asyncio.to_thread(self._index.close)
+            self._index = None
+
+
+#######################################################################################################
+# 색인
+#######################################################################################################
+class UniIndexer:
+
+    # -in : store = UniStore
+    def __init__(self, store:UniStore):
+        self.store = store
+
+    # 색인 대상 파일 찾기 (지원 형식이 없으면 [])
+    def scan(self, path:str)->list[str]:
+        return self.store.call_sync("scan", {"path": path})["files"]
+
+    #------------------------------------------------------------------
+    # 색인 실행 => 뜻은 da_index.Indexer.index 와 같다
+    # -out: IndexReport (서버 장애로 멈추면 report.stopped 에 이유)
+    #------------------------------------------------------------------
+    async def index(self, path:str, groups:list[str], force:bool=False, prune:bool=False, timeout_sec:float=0,
+                    on_progress:Callable[[str], None] | None=None)->IndexReport:
+        assert path, f'path is empty'
+        assert len(groups) > 0, f'groups is empty'
+        loop = asyncio.get_running_loop()
+        is_cancelled = threading.Event()
+
+        # 라이브러리는 다른 스레드에서 부르므로, 화면에 쓰는 일은 원래 스레드로 넘긴다
+        def report_progress(line:str)->bool:
+            if on_progress is not None and not is_cancelled.is_set():
+                loop.call_soon_threadsafe(on_progress, line)
+            return not is_cancelled.is_set()        # False 면 다음 파일 앞에서 멈춤
+
+        params = {"path": path, "groups": list(groups), "force": force, "prune": prune, "timeout_sec": float(timeout_sec)}
+        try:
+            answer = await self.store.call("index", params, on_progress=report_progress)
+        except asyncio.CancelledError:              # Ctrl+C => 스레드는 못 끊으므로 지금 문서까지만 하게 알림
+            is_cancelled.set()
+            raise
+        except PortError as e:
+            return IndexReport(path=path, stopped=f'색인을 멈춤 — {e}')
+        return IndexReport.model_validate(answer)
+
+
+#######################################################################################################
+# 검색
+#######################################################################################################
+class UniSearch:
+
+    #------------------------------------------------------------------
+    # 클래스 초기화
+    # -in : store = UniStore
+    # -option : judge = 관련 판정기 (default=None → 판정 안 함)
+    #------------------------------------------------------------------
+    def __init__(self, store:UniStore, judge=None):
+        self.store = store
+        self.judge = judge
+
+    # -out: SearchResult (status = ok | degraded | empty_index | error)
+    async def search(self, query:str, top_k:int, groups:list[str])->SearchResult:
+        assert query, f'query is empty'
+        try:
+            answer = await self.store.call("search", {"query": query, "top_k": top_k, "groups": list(groups)})
+        except PortError as e:
+            return SearchResult(status="error", error=str(e))
+        return SearchResult.model_validate(answer)
+
+    #------------------------------------------------------------------
+    # 도면 · 사진 · 녹음 · 동영상을 말로 찾기 => 적힌 글자로 찾은 것(hits)과 생김새로 찾은 것(media_hits)을 따로
+    # -out: MediaResult (실패하면 PortError)
+    #------------------------------------------------------------------
+    async def find_media(self, query:str, top_k:int, groups:list[str])->MediaResult:
+        params = {"query": query, "top_k": top_k, "media_top_k": top_k, "kinds": MEDIA_KINDS, "groups": list(groups)}
+        return MediaResult.model_validate(await self.store.call("search", params))
+
+    #------------------------------------------------------------------
+    # 이미지 · 도면 파일과 비슷한 것 찾기 (질문 파일은 저장하지 않음)
+    # -option : kinds = ['cad', 'cad3d'] 이면 도면 · 3D 캐드만
+    # -out: SimilarResult (실패하면 PortError)
+    #------------------------------------------------------------------
+    async def find_similar(self, path:str, top_k:int, groups:list[str], kinds:list[str] | None=None)->SimilarResult:
+        params = {"path": path, "top_k": top_k, "groups": list(groups), "kinds": kinds}
+        return SimilarResult.model_validate(await self.store.call("search_by_file", params))
+
+    # 원문 열기 (정해진 글자 수씩). 권한이 없으면 제목도 알리지 않음
+    async def get_document(self, doc_id:str, groups:list[str], section_id:int | None=None, page:int | None=None,
+                           offset:int=0, max_chars:int=8000)->DocumentText:
+        params = {"doc_id": doc_id, "groups": list(groups), "section_id": section_id, "page": page,
+                  "offset": offset, "max_chars": max_chars}
+        try:
+            return DocumentText.model_validate(await self.store.call("get_document", params))
+        except PortError as e:
+            return DocumentText(state="error", error=str(e), doc_id=doc_id)
+
+    # 파일이 색인돼 있는지 · 볼 수 있는지 (path = canonical_path 결과)
+    async def check_file(self, path:str, content_hash:str, groups:list[str])->FileIndexState:
+        params = {"path": path, "content_hash": content_hash, "groups": list(groups)}
+        try:
+            return FileIndexState.model_validate(await self.store.call("check_file", params))
+        except PortError as e:
+            return FileIndexState(state="error", error=str(e))
+
+    # 조각마다 질문과 관련 있는 확률 (판정기가 없거나 실패하면 None)
+    async def judge_relevance(self, query:str, hits:list[SearchHit])->list[float] | None:
+        if self.judge is None or len(hits) == 0:
+            return None
+        texts = [hit.text for hit in hits]      # 글만 뽑음
+        try:
+            return await self.judge.judge(question=query, texts=texts)
+        except PortError:
+            return None
+
+    # 조각을 같은 절로 넓히기 (오류면 None). 이미 권한으로 거른 조각만 받으므로 groups 는 보내지 않음
+    async def expand_sections(self, hits:list[SearchHit], max_tokens:int, total_max_tokens:int)->list[SearchHit] | None:
+        params = {"chunk_ids": [hit.chunk_id for hit in hits], "groups": None,
+                  "max_tokens": max_tokens, "total_max_tokens": total_max_tokens}
+        try:
+            answer = await self.store.call("expand", params)
+        except PortError:
+            return None
+        score_by_id = {hit.chunk_id: hit.score for hit in hits}
+        expanded:list = []
+        for row in answer["hits"]:
+            hit = SearchHit.model_validate(row)
+            expanded.append(hit.model_copy(update={"score": score_by_id[hit.chunk_id]}))
+        return expanded

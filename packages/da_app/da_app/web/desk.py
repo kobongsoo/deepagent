@@ -1,0 +1,619 @@
+#----------------------------------------------------------------------
+# 웹 화면 [찾기] · [색인] 탭이 하는 일 (DA-024) — HTTP 는 모름 (media_routes.py 가 이 파일을 부름)
+# - 찾기 : AI 답변을 거치지 않고 UNI-INDEX 에 바로 묻는다. 종류(칸)마다 따로 물어 섞지 않는다
+# - 색인 : 한 번에 하나. 진행 상황은 self.job 에 두고 화면이 물어 간다
+# - 볼 수 있는 범위(groups)는 설정에서만 온다. 화면이 보낸 값은 쓰지 않는다
+#----------------------------------------------------------------------
+
+#--------------------------------------------------------------------------------
+# 호출 예시
+# desk = MediaDesk(store=app.store, config=config, groups=['all'], recorder=recorder)
+# found = await desk.search(query='누수', top_k=5)
+# => {'columns': {'document': {'text': [...], 'looks': []}, 'picture': …, 'model': …, 'av': …}, 'notes': []}
+#--------------------------------------------------------------------------------
+import asyncio
+import base64
+import os
+import re
+import threading
+import time
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from da_core import AgentResult, PortError, ToolCallRecord, canonical_path, is_network_path, is_same_or_under, nfc
+
+from ..config import av_settings, media_settings, store_backend
+from ..policy import is_tool_blocked, locked_mark
+from .fetch_url import FetchError, UrlFetcher
+from .media_settings import search_settings
+from .uploads import PLAY_TYPES, PlayTickets, UploadError, Uploads, is_seek_rough
+
+__all__ = ["COLUMNS", "DeskError", "MediaDesk"]
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+# 칸 이름 → 그 칸에 넣을 종류. 종류끼리 점수를 견주면 순위가 나빠지므로 칸마다 따로 찾는다 (FR-002)
+COLUMNS = {"document": ["document"], "picture": ["cad", "image"], "model": ["cad3d"], "av": ["audio", "video"]}
+MODEL_EXTENSIONS = [".step", ".stp", ".iges", ".igs", ".stl"]
+MAX_TOP_K = 50
+MAX_QUERY_CHARS = 1000
+STATUS_CACHE_SEC = 10                   # 서버 상태를 다시 묻는 간격
+STATUS_TIMEOUT_SEC = 5
+PROGRESS_PATTERN = re.compile(r"^(\d+)/(\d+)  (.*)$", re.DOTALL)
+READ_BYTES = 1024 * 1024
+NOT_FOUND = "찾을 수 없습니다"             # 없는 것과 볼 수 없는 것을 같은 말로 (FR-007)
+# 빠진 기능 → 화면 글
+DEGRADED_TEXTS = {"embed": "글 임베딩 서버가 꺼져 있어 낱말이 같은 것만 찾았습니다", "rerank": "순서를 다시 매기는 서버가 꺼져 있어 순서가 덜 정확합니다",
+                  "stale_vectors": "다시 색인해야 하는 문서가 있어 빠졌을 수 있습니다", "media": "생김새로 찾기는 지금 안 됩니다 (매체 임베딩 서버가 꺼짐)",
+                  "transcribe": "받아쓰기 서버가 꺼져 있어 말한 내용으로는 견주지 못했습니다",
+                  "stale_media": "다시 색인해야 하는 그림 · 동영상이 있어 빠졌을 수 있습니다"}
+
+
+# 사용자에게 그대로 보일 까닭 (status = HTTP 상태)
+class DeskError(Exception):
+    def __init__(self, message:str, status:int=400):
+        super().__init__(message)
+        self.status = status
+
+
+class MediaDesk:
+
+    #------------------------------------------------------------------
+    # 클래스 초기화
+    # -in : store = UniStore (저장 방식이 다르면 쓰지 않음), config = 설정, groups = 볼 수 있는 값들, recorder = JsonlRecorder
+    #------------------------------------------------------------------
+    def __init__(self, store, config:dict, groups:list[str], recorder):
+        self.store = store
+        self.config = config
+        self.groups = groups
+        self.recorder = recorder
+        self.settings = search_settings(config)
+        self.index_groups = config["index"].get("groups", ["all"])
+        self.off_reason = self._why_off()
+        self.media = media_settings(config) if self.off_reason == "" else None
+        self.av = av_settings(config) if self.off_reason == "" else None
+        self.uploads = Uploads(folder=self.settings["upload_dir"] or "uploads", max_bytes=self.settings["upload_max"],
+                               total_bytes=self.settings["upload_total"])
+        self.tickets = PlayTickets()
+        self.fetcher = UrlFetcher(hosts=self.settings["url_hosts"], private_nets=self.settings["url_private_nets"],
+                                  timeout_sec=self.settings["url_timeout_sec"])
+        self.job:dict = {"state": "none"}                           # 색인 작업 (마지막 하나)
+        self.fetch:dict = {"state": "none"}                         # 주소로 받기 (마지막 하나)
+        self._job_task:asyncio.Task | None = None
+        self._fetch_task:asyncio.Task | None = None
+        self._stop = threading.Event()
+        self._file_search = asyncio.Lock()                          # 파일로 찾기는 한 번에 하나 (처리기 · 모델이 무거움)
+        self._servers:list = []
+        self._servers_at = 0.0
+
+    # 쓸 수 없는 까닭 (쓸 수 있으면 '')
+    def _why_off(self)->str:
+        if not self.settings["enabled"]:
+            return "꺼져 있습니다. 설정 [web.search].enabled 를 true 로 바꾸면 켜집니다" + locked_mark(self.config, "web.search.enabled")
+        if store_backend(self.config) != "uni":
+            return 'UNI-INDEX 를 켜야 쓸 수 있습니다. 설정 [store].backend 를 "uni" 로 바꾸고 다시 색인해 주세요'
+        return ""
+
+    def check_on(self):
+        if self.off_reason != "":
+            raise DeskError(self.off_reason, status=409)
+
+    # 색인 탭을 쓸 수 있는지 (관리자가 색인 도구를 막았으면 화면에서도 막음, FR-019) -out: 까닭 ('' = 됨)
+    def index_block_reason(self)->str:
+        if is_tool_blocked(self.config, "index"):
+            return "관리자 정책으로 색인이 막혀 있습니다"
+        return ""
+
+    def _check_index_allowed(self):
+        self.check_on()
+        reason = self.index_block_reason()
+        if reason != "":
+            raise DeskError(reason, status=403)
+
+    # 받을 수 있는 형식 (켜 둔 것만)
+    def picture_extensions(self)->list[str]:
+        return [] if self.media is None else [extension.lower() for extension in self.media.get("extensions", [])]
+
+    def av_extensions(self)->list[str]:
+        return [] if self.av is None else [extension.lower() for extension in self.av.get("extensions", [])]
+
+    #------------------------------------------------------------------
+    # 화면이 처음 물어보는 것 => 켜짐 · 쓸 수 있는 형식 · 폴더 · 서버 상태
+    #------------------------------------------------------------------
+    async def status(self)->dict:
+        if self.off_reason != "":
+            return {"enabled": False, "reason": self.off_reason}
+        roots = [{"path": root, "exists": os.path.isdir(root)} for root in self.settings["index_roots"]]
+        index_reason = self.index_block_reason()
+        return {"enabled": True, "reason": "", "picture_extensions": self.picture_extensions(), "av_extensions": self.av_extensions(),
+                "model_extensions": MODEL_EXTENSIONS, "roots": roots, "index_reason": index_reason,
+                "can_url": len(self.settings["url_hosts"]) > 0, "url_hosts": self.settings["url_hosts"],
+                "upload_max": self.settings["upload_max"], "servers": await self.server_states()}
+
+    #------------------------------------------------------------------
+    # 서버 상태 (FR-021) => 접속되는지만 봄. 꺼져 있어도 대신 켜지 않음
+    # -out: [{'name', 'ok', 'effect' = 꺼졌을 때 안 되는 것}]
+    #------------------------------------------------------------------
+    async def server_states(self)->list[dict]:
+        if time.monotonic() - self._servers_at < STATUS_CACHE_SEC and self._servers:
+            return self._servers
+        targets = [("글 임베딩", self.config["embed"]["url"], "뜻으로 찾기와 색인이 안 됨 (낱말 찾기는 됨)"),
+                   ("순서 매기기", self.config["rerank"]["url"], "찾은 순서가 덜 정확함")]
+        if self.media is not None:
+            targets.append(("매체 임베딩", self.media["url"], "생김새로 찾기와 그림 · 동영상 색인이 안 됨"))
+        if self.av is not None:
+            targets.append(("받아쓰기", self.av["stt_url"], "녹음 · 동영상 색인이 안 됨"))
+        states = await asyncio.gather(*[_can_connect(url) for _, url, _ in targets])
+        self._servers = [{"name": name, "ok": is_ok, "effect": effect} for (name, _, effect), is_ok in zip(targets, states)]
+        self._servers_at = time.monotonic()
+        return self._servers
+
+    #######################################################################################################
+    # 찾기
+    #######################################################################################################
+    #------------------------------------------------------------------
+    # 글로 찾기
+    # -in : query = '누수 이야기', top_k = 칸마다 몇 개
+    # -option : doc_id = 이 문서 안에서만 ('' = 색인한 전체)
+    # -out: {'columns': {칸: {'text': 적힌 글 · 말로 찾은 것, 'looks': 생김새로 찾은 것}}, 'notes': [알릴 글], 'elapsed_ms'}
+    #------------------------------------------------------------------
+    async def search(self, query:str, top_k:int=5, doc_id:str="")->dict:
+        self.check_on()
+        query = query.strip()
+        if query == "":
+            raise DeskError("찾을 말을 적어 주세요")
+        if len(query) > MAX_QUERY_CHARS:
+            raise DeskError(f'찾을 말은 {MAX_QUERY_CHARS:,}자까지입니다')
+        top_k = min(max(top_k, 1), MAX_TOP_K)
+        start_time = time.monotonic()
+
+        # 1) 어느 칸을 찾을지
+        columns = dict(COLUMNS)
+        if self.media is None:
+            columns = {"document": COLUMNS["document"]}
+        elif self.av is None:
+            columns.pop("av")
+        if doc_id != "":                                            # 한 파일 안에서만 => 그 파일의 칸만
+            document = await self.visible_document(doc_id)
+            columns = {name: kinds for name, kinds in columns.items() if document["kind"] in kinds}
+
+        # 2) 칸마다 따로 찾기 (함께)
+        async def find(name:str, kinds:list[str])->dict:
+            params = {"query": query, "top_k": top_k, "groups": self.groups, "kinds": kinds}
+            if name != "document":
+                params["media_top_k"] = top_k
+            if doc_id != "":
+                params.update({"doc_ids": [doc_id], "media_per_doc": top_k})
+            return await self.store.call("search", params)
+        try:
+            answers = await asyncio.gather(*[find(name, kinds) for name, kinds in columns.items()])
+        except PortError as e:
+            self.record(name="web_search", args={"query": query}, ok=False, start_time=start_time)
+            raise DeskError(f'찾지 못했습니다: {e}', status=502) from e
+
+        # 3) 화면에 보낼 모양으로
+        result = {"columns": {}, "notes": [], "elapsed_ms": 0}
+        for name, answer in zip(columns, answers):
+            looks = answer["model_hits"] if name == "model" else answer["media_hits"]
+            result["columns"][name] = {"text": [_text_row(hit) for hit in answer["hits"]], "looks": [_media_row(hit) for hit in looks]}
+            _add_notes(result["notes"], answer["degraded"])
+            if answer["status"] == "empty_index":
+                _add_note(result["notes"], "색인한 것이 없습니다. [색인] 탭에서 먼저 색인해 주세요")
+        self.record(name="web_search", args={"query": query}, ok=True, start_time=start_time)
+        result["elapsed_ms"] = round((time.monotonic() - start_time) * 1000)
+        return result
+
+    #------------------------------------------------------------------
+    # 파일로 비슷한 것 찾기
+    # -in : file_id = 올린 파일 (찾은 뒤 지움) 또는 doc_id = 이미 색인한 파일
+    # -out: 이미지 · 도면 · 3D 면 {'mode': 'picture', 'columns': …}, 동영상 · 녹음이면 {'mode': 'av', 'scene_hits', 'speech_hits', …}
+    #------------------------------------------------------------------
+    async def search_by_file(self, file_id:str="", doc_id:str="", top_k:int=5)->dict:
+        self.check_on()
+        if self.media is None:
+            raise DeskError("그림 · 동영상 찾기가 꺼져 있습니다 (설정 [store.uni.media])", status=409)
+        top_k = min(max(top_k, 1), MAX_TOP_K)
+        start_time = time.monotonic()
+        try:
+            if doc_id != "":
+                document = await self.visible_document(doc_id)
+                path = document["path"]
+                name, own_title = os.path.basename(path), document["title"]
+                if not os.path.isfile(path):
+                    raise DeskError("원본 파일이 없습니다 (옮겼거나 지움)", status=404)
+            else:
+                saved = self.uploads.get(file_id)
+                path, name, own_title = saved.path, saved.name, ""
+            extension = os.path.splitext(path)[1].lower()
+            async with self._file_search:
+                if extension in self.av_extensions() and extension not in self.picture_extensions():
+                    result = await self._similar_av(path=path, top_k=top_k, own_title=own_title)
+                else:
+                    result = await self._similar_picture(path=path, top_k=top_k, own_id=doc_id)
+        except PortError as e:
+            self.record(name="web_search_file", args={}, ok=False, start_time=start_time)
+            raise DeskError(f'찾지 못했습니다: {e}', status=502) from e
+        finally:
+            if file_id != "":
+                self.uploads.drop(file_id)                          # 질문으로만 쓴 파일은 남기지 않음 (FR-010)
+        self.record(name="web_search_file", args={"name": name}, ok=True, start_time=start_time)
+        result["name"] = name
+        result["elapsed_ms"] = round((time.monotonic() - start_time) * 1000)
+        return result
+
+    # 이미지 · 도면 · 3D => 동영상 장면은 따로 물어 도면과 섞지 않음
+    # -option : own_id = 이미 색인한 파일로 물을 때 그 문서 번호 (자기 자신은 결과에서 뺌)
+    async def _similar_picture(self, path:str, top_k:int, own_id:str="")->dict:
+        base = {"path": path, "groups": self.groups, "top_k": top_k if own_id == "" else top_k + 1}
+
+        def rows(hits:list[dict])->list[dict]:
+            return [_media_row(hit) for hit in hits if hit["doc_id"] != own_id][:top_k]
+        calls = [self.store.call("search_by_file", {**base, "kinds": COLUMNS["picture"] + COLUMNS["model"]})]
+        if self.av is not None:
+            calls.append(self.store.call("search_by_file", {**base, "kinds": ["video"]}))
+        answers = await asyncio.gather(*calls)
+        columns = {"picture": {"text": [], "looks": rows(answers[0]["hits"])},
+                   "model": {"text": [], "looks": rows(answers[0]["model_hits"])}}
+        if self.av is not None:
+            columns["av"] = {"text": [], "looks": rows(answers[1]["hits"])}
+        notes:list = []
+        for answer in answers:
+            _add_notes(notes, answer["degraded"])
+        return {"mode": "picture", "columns": columns, "notes": notes}
+
+    # 동영상 · 녹음 => 장면이 비슷한 것과 말한 내용이 비슷한 것을 따로
+    # -option : own_title = 이미 색인한 파일로 물을 때 그 제목 ('똑같은 파일이 있음' 에서 자기 자신은 뺌)
+    async def _similar_av(self, path:str, top_k:int, own_title:str="")->dict:
+        answer = await self.store.call("search_by_file", {"path": path, "groups": self.groups, "top_k": top_k})
+        notes:list = []
+        _add_notes(notes, answer["degraded"])
+        question = answer["question"]
+        same_titles = list(question["same_file"])
+        if own_title in same_titles:
+            same_titles.remove(own_title)
+        for title in same_titles:                                   # 똑같은 파일은 결과에서 빠져 있음 => 이미 색인돼 있다는 것만 알림
+            _add_note(notes, f'똑같은 파일이 "{title}"(으)로 이미 색인돼 있어 결과에서 뺐습니다')
+        if question["speech"] == 0 and "transcribe" not in answer["degraded"]:
+            _add_note(notes, "말한 내용이 없어 말로는 견줄 수 없습니다")
+        if question["scenes"] == 0 and question["kind"] == "video":
+            _add_note(notes, "화면이 없어 장면으로는 견줄 수 없습니다")
+        return {"mode": "av", "scene_hits": [_similar_row(hit) for hit in answer["scene_hits"]],
+                "speech_hits": [_similar_row(hit) for hit in answer["speech_hits"]], "question": question, "notes": notes}
+
+    # 미리보기 그림 -out: bytes (JPEG)
+    async def preview(self, media_id:int)->bytes:
+        self.check_on()
+        try:
+            answer = await self.store.call("get_preview", {"media_id": media_id, "groups": self.groups})
+        except PortError as e:
+            raise DeskError(NOT_FOUND, status=404) from e
+        if answer["state"] != "ok":
+            raise DeskError(NOT_FOUND, status=404)
+        return base64.b64decode(answer["data"])
+
+    #######################################################################################################
+    # 색인한 문서 · 재생
+    #######################################################################################################
+    # 볼 수 있는 문서 줄 하나 (없거나 볼 수 없으면 같은 말로 DeskError)
+    async def visible_document(self, doc_id:str)->dict:
+        documents = await self._documents()
+        document = documents.get(doc_id)
+        if document is None:
+            raise DeskError(NOT_FOUND, status=404)
+        return document
+
+    async def _documents(self)->dict[str, dict]:
+        try:
+            documents = await self.store.list_documents()
+        except PortError as e:
+            raise DeskError(f'색인을 열 수 없습니다: {e}', status=502) from e
+        return {doc_id: row for doc_id, row in documents.items() if any(group in self.groups for group in row["groups"])}
+
+    # 색인 탭의 목록 (새로 색인한 것부터)
+    async def documents(self)->list[dict]:
+        self.check_on()
+        rows:list = []
+        for row in (await self._documents()).values():
+            rows.append({"doc_id": row["doc_id"], "title": row["title"], "kind": row["kind"], "format": row["format"], "status": row["status"],
+                         "error": row["error"] or "", "chunks": row["chunks"], "warnings": row["warnings"] or [], "indexed_at": row["indexed_at"] or 0,
+                         "is_upload": self.uploads.is_kept(row["path"]), "can_play": _can_play(row["path"]),
+                         "path": "" if self.uploads.is_kept(row["path"]) else row["path"]})
+        return sorted(rows, key=lambda row: row["indexed_at"], reverse=True)
+
+    #------------------------------------------------------------------
+    # 색인에서 빼기 => 원본은 지우지 않음. 화면에서 올려 보관한 파일만 함께 지움 (FR-010)
+    #------------------------------------------------------------------
+    async def remove(self, doc_id:str)->dict:
+        self._check_index_allowed()
+        document = await self.visible_document(doc_id)
+        if self.is_indexing():
+            raise DeskError("색인이 끝난 뒤에 빼 주세요", status=409)
+        start_time = time.monotonic()
+        try:
+            await self.store.call("remove_document", {"doc_id": doc_id})
+        except PortError as e:
+            raise DeskError(f'빼지 못했습니다: {e}', status=502) from e
+        is_upload = self.uploads.is_kept(document["path"])
+        if is_upload:
+            self.uploads.remove_kept(document["path"])
+        self.record(name="web_index_remove", args={"doc_id": doc_id}, ok=True, start_time=start_time)
+        return {"title": document["title"], "file_removed": is_upload}
+
+    # 재생 표 -out: {'url': '/play/…', 'media_type': 'video/mp4', 'is_rough': 브라우저가 자리를 어림해 몇 분까지 어긋날 수 있는 파일인지}
+    async def play(self, doc_id:str)->dict:
+        self.check_on()
+        document = await self.visible_document(doc_id)
+        if document["kind"] not in COLUMNS["av"]:
+            raise DeskError("재생할 수 있는 파일이 아닙니다", status=415)
+        ticket = self.tickets.issue(document["path"])
+        is_rough = await asyncio.to_thread(is_seek_rough, document["path"])
+        return {"url": f'/play/{ticket}', "media_type": self.tickets.open(ticket)[1], "is_rough": is_rough}
+
+    #######################################################################################################
+    # 색인 작업
+    #######################################################################################################
+    def is_indexing(self)->bool:
+        return self._job_task is not None and not self._job_task.done()
+
+    #------------------------------------------------------------------
+    # 폴더 · 파일 색인 시작
+    # -in : path = 허락한 폴더 안의 경로
+    # -option : is_confirmed = 파일이 많다는 물음에 [색인] 을 다시 눌렀는지, force = 바뀌지 않은 것도 다시
+    # -out: {'job': …} 또는 {'confirm': 파일 수} (먼저 물어야 함)
+    #------------------------------------------------------------------
+    async def start_index(self, path:str, is_confirmed:bool=False, force:bool=False)->dict:
+        self._check_index_allowed()
+        real_path = await asyncio.to_thread(self.allowed_path, path)
+        try:
+            files = (await self.store.call("scan", {"path": real_path, "skip_links": True}))["files"]
+        except PortError as e:
+            raise DeskError(f'색인을 시작할 수 없습니다: {e}', status=502) from e
+        limit = int(self.config["tools"].get("index", {}).get("confirm_over_files", 100))
+        if len(files) > limit and not is_confirmed:
+            return {"confirm": len(files)}
+        return {"job": self._start_job(kind="folder", label=os.path.basename(real_path), path=real_path, force=force, title="")}
+
+    #------------------------------------------------------------------
+    # 허락한 폴더인지 => 바로가기와 '..' 를 풀어 낸 진짜 경로로 봄 (FR-004)
+    #------------------------------------------------------------------
+    def allowed_path(self, path:str)->str:
+        refused = DeskError("허락된 폴더가 아닙니다. 설정 [web.search].index_roots 에 적은 폴더 안만 됩니다"
+                            + locked_mark(self.config, "web.search.index_roots"), status=403)
+        path = path.strip()
+        if not os.path.isabs(path) or "\x00" in path:
+            raise refused
+        # 네트워크 주소는 '있는지' 묻기만 해도 로그인 정보가 나갈 수 있어, 적어 둔 폴더 아래일 때만 열어 봄
+        if is_network_path(path) and not any(is_same_or_under(nfc(os.path.normpath(path)), root) for root in self.settings["index_roots"]):
+            raise refused
+        real_path = canonical_path(path)
+        if not any(is_same_or_under(real_path, root) for root in self.settings["index_roots"]):
+            raise refused                                           # 밖이면 있는지 없는지도 알리지 않음
+        if not os.path.exists(real_path):
+            raise DeskError("폴더가 없습니다", status=404)
+        return real_path
+
+    # 허락한 폴더 안의 폴더 이름들 (화면에서 고르게)
+    async def folders(self, path:str)->list[dict]:
+        self._check_index_allowed()
+
+        def read()->list[dict]:
+            real_path = self.allowed_path(path)
+            rows:list = []
+            try:
+                for entry in os.scandir(real_path):
+                    if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
+                        rows.append({"name": nfc(entry.name), "path": nfc(entry.path)})
+            except OSError as e:
+                raise DeskError(f'폴더를 열 수 없습니다: {e.strerror}', status=403) from e
+            return sorted(rows, key=lambda row: row["name"])
+        return await asyncio.to_thread(read)
+
+    #------------------------------------------------------------------
+    # 올린 동영상 · 녹음을 '그 안에서 찾을 수 있게' 준비 => 보관하고 색인
+    # -out: {'job': …, 'doc_id': 찾을 때 쓸 문서 번호는 끝난 뒤 job['doc_id'] 에}
+    #------------------------------------------------------------------
+    async def prepare_upload(self, file_id:str)->dict:
+        self._check_index_allowed()
+        saved = self.uploads.get(file_id)
+        if saved.extension not in self.av_extensions():
+            raise DeskError("동영상 · 녹음만 그 안에서 찾을 수 있습니다", status=415)
+        if self.is_indexing():
+            raise DeskError("다른 색인이 진행 중입니다. 끝난 뒤 다시 눌러 주세요", status=409)
+        path = self.uploads.keep(file_id)
+        title = os.path.splitext(saved.name)[0]
+        for document in (await self._documents()).values():         # 같은 파일을 전에 올렸으면 그때 이름을 그대로 (다시 풀지 않게)
+            if document["path"] == path and document["status"] == "ok":
+                title = document["title"]
+        return {"job": self._start_job(kind="upload", label=saved.name, path=path, force=False, title=title)}
+
+    def _start_job(self, kind:str, label:str, path:str, force:bool, title:str)->dict:
+        if self.is_indexing():
+            raise DeskError("다른 색인이 진행 중입니다. 끝난 뒤 다시 눌러 주세요", status=409)
+        self._stop.clear()
+        self.job = {"job_id": "j_" + uuid4().hex[:12], "kind": kind, "label": label, "state": "running", "current": 0, "total": 0, "line": "준비하는 중",
+                    "started_at": time.time(), "doc_id": "", "report": None, "error": ""}
+        params = {"path": path, "groups": list(self.index_groups), "force": force, "title": title, "show_steps": True, "skip_links": True,
+                  "timeout_sec": float(self.config["tools"].get("index", {}).get("timeout_sec", 3600))}
+        self._job_task = asyncio.create_task(self._run_job(job=self.job, params=params))
+        return self.job
+
+    # 색인 돌리기 => 끝나면 결과를 self.job 에
+    async def _run_job(self, job:dict, params:dict):
+        start_time = time.monotonic()
+
+        # 라이브러리의 다른 스레드에서 불림 => 값만 바꿔 둠. False 를 주면 다음 파일 앞에서 멈춤
+        def on_progress(line:str)->bool:
+            matched = PROGRESS_PATTERN.match(line)
+            if matched is not None:
+                job.update({"current": int(matched.group(1)), "total": int(matched.group(2)), "line": matched.group(3)})
+            return not self._stop.is_set()
+        try:
+            job["report"] = await self.store.call("index", params, on_progress=on_progress)
+            if job["kind"] == "upload":
+                await self._finish_upload(job=job, path=params["path"], report=job["report"])
+        except PortError as e:
+            job["error"] = str(e)
+        finally:                                                    # 뜻밖의 오류라도 '도는 중' 으로 남지 않게
+            if job["report"] is None and job["error"] == "":
+                job["error"] = "색인하다가 멈췄습니다. 터미널의 오류를 봐 주세요"
+            is_ok = job["error"] == "" and job["report"]["stopped"] == "" and len(job["report"]["failed"]) == 0
+            name = "web_index" if job["kind"] == "folder" else "web_upload_index"
+            self.record(name=name, args={"path": params["path"], "label": job["label"]}, ok=is_ok, start_time=start_time)
+            job["elapsed_sec"] = round(time.monotonic() - start_time, 1)
+            job["state"] = "done"
+
+    # 올린 파일의 색인이 끝난 뒤 => 되었으면 문서 번호, 안 되었으면 보관한 파일과 실패 기록을 지움
+    async def _finish_upload(self, job:dict, path:str, report:dict):
+        for doc_id, document in (await self.store.list_documents()).items():
+            if document["path"] != path:
+                continue
+            if document["status"] == "ok":
+                job["doc_id"] = doc_id
+                return
+            if document["chunks"] == 0:                             # 한 번도 되지 않은 파일
+                await self.store.call("remove_document", {"doc_id": doc_id})
+        self.uploads.remove_kept(path)
+        reasons = [failure["reason"] for failure in report["failed"]] + [report["stopped"]]
+        job["error"] = next((reason for reason in reasons if reason != ""), "준비하지 못했습니다")
+
+    # 멈춤 => 지금 파일까지만
+    def stop_index(self):
+        if self.is_indexing():
+            self._stop.set()
+            self.job["is_stopping"] = True
+
+    #######################################################################################################
+    # 올리기 · 주소로 받기
+    #######################################################################################################
+    def upload_extensions(self)->list[str]:
+        return self.picture_extensions() + self.av_extensions()
+
+    # -in : chunks = 요청 본문 조각들 -out: {'file_id', 'name', 'size', 'mode' = 'picture' | 'av'}
+    async def receive(self, chunks, name:str, size_hint:int)->dict:
+        self.check_on()
+        if self.media is None:
+            raise DeskError("그림 · 동영상 찾기가 꺼져 있습니다 (설정 [store.uni.media])", status=409)
+        start_time = time.monotonic()
+        try:
+            saved = await self.uploads.receive(chunks=chunks, name=name, extensions=self.upload_extensions(), size_hint=size_hint)
+        except UploadError:
+            self.record(name="web_upload", args={}, ok=False, start_time=start_time)
+            raise
+        self.record(name="web_upload", args={"name": saved.name, "size": saved.size}, ok=True, start_time=start_time)
+        return self._file_row(saved)
+
+    def _file_row(self, saved)->dict:
+        is_av = saved.extension in self.av_extensions() and saved.extension not in self.picture_extensions()
+        return {"file_id": saved.file_id, "name": saved.name, "size": saved.size, "mode": "av" if is_av else "picture"}
+
+    # 주소로 받기 시작 -out: 받는 상태 (화면이 1초마다 다시 물음)
+    def start_fetch(self, url:str)->dict:
+        self.check_on()
+        if self.media is None:
+            raise DeskError("그림 · 동영상 찾기가 꺼져 있습니다 (설정 [store.uni.media])", status=409)
+        if len(self.settings["url_hosts"]) == 0:
+            raise DeskError("주소로 받기가 꺼져 있습니다. 설정 [web.search].url_hosts 에 받을 서버를 적어야 합니다"
+                            + locked_mark(self.config, "web.search.url_hosts"), status=403)
+        if self._fetch_task is not None and not self._fetch_task.done():
+            raise DeskError("다른 파일을 받는 중입니다", status=409)
+        try:
+            self.fetcher.check_url(url.strip())                     # 허락하지 않은 서버면 접속하기 전에 바로 알림
+        except FetchError as e:
+            self.record(name="web_upload_url", args={"url": url}, ok=False, start_time=time.monotonic())
+            raise DeskError(str(e), status=403) from e
+        self.fetch = {"state": "running", "received": 0, "size": 0, "name": "", "file": None, "error": ""}
+        self._fetch_task = asyncio.create_task(self._run_fetch(fetch=self.fetch, url=url))
+        return self.fetch
+
+    async def _run_fetch(self, fetch:dict, url:str):
+        start_time = time.monotonic()
+        opened = None
+        try:
+            opened = await asyncio.to_thread(self.fetcher.open, url)
+            fetch.update({"name": opened.name, "size": opened.size})
+
+            async def chunks():
+                while True:
+                    data = await asyncio.to_thread(opened.read, READ_BYTES)
+                    if data == b"":
+                        return
+                    yield data
+            saved = await self.uploads.receive(chunks=chunks(), name=opened.name, extensions=self.upload_extensions(), size_hint=opened.size,
+                                               max_bytes=self.settings["url_max"], on_size=lambda size: fetch.update({"received": size}))
+            fetch.update({"file": self._file_row(saved), "received": saved.size})
+        except (FetchError, UploadError) as e:
+            fetch["error"] = str(e)
+        except asyncio.CancelledError:
+            fetch["error"] = "멈췄습니다"
+        finally:
+            if opened is not None:
+                opened.close()
+            self.record(name="web_upload_url", args={"url": url}, ok=fetch["error"] == "", start_time=start_time)
+            fetch["state"] = "done"
+
+    def stop_fetch(self):
+        if self._fetch_task is not None and not self._fetch_task.done():
+            self._fetch_task.cancel()
+
+    #######################################################################################################
+    # 기록 · 끝내기
+    #######################################################################################################
+    # 실행 이력에 한 줄 (FR-020) => 인자 값은 [trace].save_text 가 켜졌을 때만 남음 (기록기가 이름만 남김)
+    def record(self, name:str, args:dict, ok:bool, start_time:float):
+        elapsed_sec = round(time.monotonic() - start_time, 2)
+        call = ToolCallRecord(name=name, args=args, ok=ok, elapsed_sec=elapsed_sec)
+        result = AgentResult(run_id=uuid4().hex[:12], status="ok" if ok else "error", tool_calls=[call], elapsed_sec=elapsed_sec)
+        self.recorder.write(question="", result=result, source="web")
+
+    # 화면을 끌 때 => 도는 색인은 지금 파일까지만 하고 기다림, 임시 파일은 지움
+    async def aclose(self):
+        self.stop_index()
+        self.stop_fetch()
+        for task in [self._fetch_task, self._job_task]:
+            if task is not None and not task.done():
+                await asyncio.wait([task])
+        self.uploads.drop_all()
+
+
+#----------------------------------------------------------------------
+# 결과 줄을 화면에 보낼 모양으로 (필요한 칸만)
+#----------------------------------------------------------------------
+def _text_row(hit:dict)->dict:
+    return {"doc_id": hit["doc_id"], "title": hit["title"], "kind": hit["kind"], "section": " > ".join(hit["path"]), "page": hit["page_from"],
+            "text": hit["text"], "start_ms": hit["start_ms"], "end_ms": hit["end_ms"], "score": hit["score"]}
+
+
+def _media_row(hit:dict)->dict:
+    return {"doc_id": hit["doc_id"], "title": hit["title"], "kind": hit["kind"], "format": hit["format"], "page": hit["page"], "label": hit["label"],
+            "media_id": hit["media_id"] if hit["has_preview"] else None, "start_ms": hit["start_ms"], "end_ms": hit["end_ms"], "score": hit["score"]}
+
+
+def _similar_row(hit:dict)->dict:
+    return {key: hit[key] for key in ["doc_id", "title", "kind", "format", "score", "matched", "asked", "spans"]}
+
+
+def _can_play(path:str)->bool:
+    return os.path.splitext(path)[1].lower() in PLAY_TYPES
+
+
+def _add_note(notes:list, text:str):
+    if text not in notes:
+        notes.append(text)
+
+
+def _add_notes(notes:list, degraded:list[str]):
+    for name in degraded:
+        _add_note(notes, DEGRADED_TEXTS.get(name, name))
+
+
+# 서버에 접속되는지 (주소의 서버 · 포트에 붙어 보기만)
+async def _can_connect(url:str)->bool:
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(parts.hostname, port), timeout=STATUS_TIMEOUT_SEC)
+        writer.close()
+        return True
+    except (OSError, TimeoutError):
+        return False

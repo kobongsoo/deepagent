@@ -27,6 +27,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
+from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
 from .session import WebHub
 
 __all__ = ["STATIC_DIR", "TOKEN_HEADER", "GuardMiddleware", "build_web_app", "is_allowed_host"]
@@ -41,8 +42,9 @@ PING_SEC = 15                                            # SSE 연결이 살아 
 WAIT_SEC = 0.5                                           # 이벤트를 기다리다 이만큼(초)마다 서버를 끄는 중인지 봄
 MAX_BODY_BYTES = 64 * 1024                               # 요청 본문 상한 (질문 · 결정만 받으므로 작게)
 # 화면이 이 서버 말고 다른 곳을 부르지 못하게 (외부 CDN · 추적 없음, FR-008)
+# [bong][2026-12-24] img-src 에 blob: => 미리보기 그림을 토큰 머리로 받아 붙이려고 (DA-024). 화면 코드가 스스로 만든 것만 가리킴
 SECURITY_HEADERS = {
-    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",                    # 주소에 든 토큰이 다른 곳으로 새지 않게
@@ -73,7 +75,9 @@ class GuardMiddleware:
             return
         # 2) 토큰 검사 => 화면 파일(app.js · app.css)은 코드뿐이라 토큰 없이 줌 (<script src> 에는 머리를 못 붙임)
         is_static = scope["path"].startswith("/static/")
-        if not is_static and not self._has_token(request):
+        # [bong][2026-12-24] 재생 주소는 토큰 대신 파일 하나용 표로 엶 (<video> 에는 머리를 못 붙이고, 주소에 토큰을 적지 않으려고. DA-024 FR-012)
+        is_play = scope["path"].startswith(PLAY_PREFIX) and scope["method"] == "GET"
+        if not is_static and not is_play and not self._has_token(request):
             await _forbidden(scope, receive, send, "토큰이 없거나 맞지 않습니다")
             return
         # 3) 응답마다 보안 머리 붙이기
@@ -113,9 +117,10 @@ async def _forbidden(scope, receive, send, text:str):
 # 웹 앱 만들기
 # -in : hub = WebHub, token = 이번 실행의 토큰
 # -in : read_evidence = 근거 하나(dict) → 화면에 보일 값(dict) 을 돌려주는 코루틴 함수
+# [bong][2026-12-24] -option : desk = MediaDesk (찾기 · 색인 탭, DA-024). None 이면 그 길을 만들지 않음 => 화면은 탭을 숨김
 # -out: ASGI 앱 (GuardMiddleware 로 감싼 Starlette)
 #----------------------------------------------------------------------
-def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]]):
+def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None):
 
     #------------------------------------------------------------------
     # GET / — 화면
@@ -253,6 +258,8 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         Route("/api/approvals/{approval}", decide, methods=["POST"]),
         Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
     ]
+    if desk is not None:                                # [bong][2026-12-24] DA-024
+        routes += media_routes(desk=desk, read_json=_read_json)
     starlette_app = Starlette(routes=routes)
     return GuardMiddleware(app=starlette_app, token=token)
 

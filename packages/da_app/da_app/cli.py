@@ -910,7 +910,7 @@ class Commands:
         import uvicorn                                  # pip install uvicorn==0.55.0
 
         from .app import view_groups
-        from .web import WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
+        from .web import MediaDesk, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
@@ -936,7 +936,8 @@ class Commands:
             hub.recipes = WebRecipes(config=self.config, make_agent=make_recipe_agent)
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
-            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence)
+            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
+            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk)
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
                                            lifespan="off", timeout_graceful_shutdown=2)
             # Ctrl+C 를 받으면 화면 연결부터 닫게 (열린 SSE 를 기다리다 오류 글이 남지 않게)
@@ -961,6 +962,9 @@ class Commands:
             if settings["open_browser"] and not self.args.no_browser:
                 webbrowser.open(url)
             await task
+            if desk.is_indexing():                      # [bong][2026-12-24] DA-024
+                print("색인하던 파일까지만 끝내고 닫습니다…", file=sys.stderr, flush=True)
+            await desk.aclose()
             return EXIT_OK
 
         # Ctrl+C => 서버를 끔 (대화는 메모리에만 있어 사라짐)

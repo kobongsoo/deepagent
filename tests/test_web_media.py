@@ -1,0 +1,660 @@
+#----------------------------------------------------------------------
+# 웹 화면 [찾기] · [색인] 탭 시험 (DA-024) — 실제 라이브러리 · 실제 HTTP, 처리기 · 임베딩 · 받아쓰기는 가짜
+# - 라이브러리의 찾기 자체는 UNI-INDEX/bindings/python/tests 에서 시험. 여기서는 화면 서버의 규칙을 본다
+# - 주소로 받기는 이 컴퓨터에 파일 서버를 띄우고, 이름 → IP 풀기만 바꿔치기함 (실제 인터넷은 부르지 않음)
+#----------------------------------------------------------------------
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import quote
+
+import httpx
+import pytest
+import uvicorn
+
+from da_app.app import App
+from da_app.config import load_config
+from da_app.policy import POLICY_KEY, PolicyReport
+from da_app.web import (FetchError, MediaDesk, PlayTickets, UploadError, Uploads, UrlFetcher, WebHub, build_web_app,
+                        search_settings)
+from da_core import ConfigError, canonical_path
+from test_uni_store import _needs_library, config                               # noqa: F401 (pytest 가 씀)
+
+TOKEN = "test-token-0123456789"
+MEDIA_DIM = 48
+
+
+#----------------------------------------------------------------------
+# 가짜 서버 (매체 임베딩 · 받아쓰기) => 그림 · 소리 바이트를 글로 봄
+#----------------------------------------------------------------------
+class _MediaHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/v1/audio"):
+            text = raw.decode("utf-8").split('name="file"')[1].split("\r\n\r\n", 1)[1].split("\r\n--")[0]
+            answer = {"text": text, "segments": [{"start": 1.0, "end": 8.0, "text": text, "no_speech_prob": 0.1, "avg_logprob": -0.2}]}
+        else:
+            rows:list = []
+            for index, item in enumerate(json.loads(raw)["input"]):
+                text = item["text"] if "text" in item else base64.b64decode(item["image"]).decode("utf-8")
+                vector = [0.01] * MEDIA_DIM
+                for start in range(len(text) - 1):
+                    vector[int(hashlib.md5(text[start:start + 2].encode()).hexdigest(), 16) % MEDIA_DIM] += 1.0
+                rows.append({"index": index, "embedding": vector})
+            answer = {"data": rows}
+        data = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_args):
+        pass
+
+
+class Recorder:                                         # 실행 기록 대신
+    def __init__(self):
+        self.rows:list = []
+
+    def write(self, question, result, source="", **_options):
+        self.rows.append((result.tool_calls[0].name, result.status, source))
+
+
+#----------------------------------------------------------------------
+# 켜진 화면 하나
+#----------------------------------------------------------------------
+class Web:
+    def __init__(self, config:dict, groups:list[str]):
+        self.config = config
+        self.recorder = Recorder()
+        self.app = App(config=config, notify=lambda _text: None)
+        self.store = self.app.store
+        self.desk = MediaDesk(store=self.store, config=config, groups=groups, recorder=self.recorder)
+        hub = WebHub(approval_timeout_sec=5, recorder=self.recorder, connection_of=lambda: "")
+
+        async def no_evidence(_evidence):
+            return {}
+        web_app = build_web_app(hub=hub, token=TOKEN, read_evidence=no_evidence, desk=self.desk)
+        self.server = uvicorn.Server(uvicorn.Config(web_app, host="127.0.0.1", port=0, log_level="warning", lifespan="off",
+                                                    timeout_graceful_shutdown=1))
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self.server.serve())
+        while not self.server.started:
+            await asyncio.sleep(0.02)
+        self.port = self.server.servers[0].sockets[0].getsockname()[1]
+        self.client = httpx.AsyncClient(base_url=f'http://127.0.0.1:{self.port}', headers={"X-DA-Token": TOKEN}, timeout=30)
+        return self
+
+    async def __aexit__(self, *_error):
+        await self.client.aclose()
+        self.server.should_exit = True
+        await self.task
+        await self.desk.aclose()
+        await self.app.aclose()
+
+    async def post(self, route:str, **body):
+        return await self.client.post(route, json=body)
+
+    # 도는 색인이 끝날 때까지 -out: job:dict
+    async def wait_job(self)->dict:
+        for _ in range(600):
+            job = (await self.client.get("/api/index/job")).json()["job"]
+            if job["state"] != "running":
+                return job
+            await asyncio.sleep(0.05)
+        raise AssertionError("색인이 끝나지 않음")
+
+    async def index(self, path)->dict:
+        response = await self.post("/api/index/start", path=str(path), confirmed=True)
+        assert response.status_code == 202, response.text
+        return await self.wait_job()
+
+    async def upload(self, name:str, content:str | bytes):
+        body = content.encode("utf-8") if isinstance(content, str) else content
+        return await self.client.post("/api/uploads", content=body, headers={"X-File-Name": quote(name)})
+
+    async def documents(self)->dict[str, dict]:
+        rows = (await self.client.get("/api/index/documents")).json()["documents"]
+        return {row["title"]: row for row in rows}
+
+
+@pytest.fixture
+def media_config(config, tmp_path, monkeypatch):                                 # noqa: F811
+    _needs_library(config)
+    worker = os.path.join(os.path.dirname(config["store"]["uni"]["lib_path"]), "../../../bindings/python/tests/fake_worker.py")
+    if not os.path.isfile(worker):
+        pytest.skip("UNI-INDEX 의 가짜 처리기 없음")
+    monkeypatch.setenv("FAKE_WORKER_LOG", str(tmp_path / "처리기.log"))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MediaHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{server.server_port}'
+    media = config["store"]["uni"]["media"]
+    media.update({"enabled": True, "url": f'{url}/v1/embeddings', "model": "fake@1", "dim": MEDIA_DIM, "worker_python": sys.executable, "worker": worker})
+    media["av"].update({"enabled": True, "worker": worker, "ffmpeg": sys.executable, "stt_url": f'{url}/v1/audio/transcriptions', "stt_model": "fake"})
+    folder = tmp_path / "자료"
+    folder.mkdir()
+    (folder / "규정.md").write_text("# 숙박비\n\n숙박비 한도는 하루 팔만원이다.\n", encoding="utf-8")
+    (folder / "펌프.dxf").write_text("ok 원심펌프 조립도 축 임펠러 케이싱", encoding="utf-8")
+    (folder / "부품.step").write_text("ok 육각 볼트 나사산 머리", encoding="utf-8")
+    (folder / "회의.mp3").write_text("주간 시설 회의를 시작하겠습니다\n화장실 배관 누수 공사는 목요일 저녁에 합니다", encoding="utf-8")
+    config["web"]["search"].update({"enabled": True, "index_roots": [str(folder)], "upload_dir": str(tmp_path / "올린파일")})
+    yield config
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def make_web(media_config):
+    def make(groups=("all",)):
+        return Web(config=media_config, groups=list(groups))
+    return make
+
+
+#----------------------------------------------------------------------
+# 1. 설정 · 꺼짐
+#----------------------------------------------------------------------
+def test_settings():
+    config = load_config()
+    config["web"]["search"] = {}
+    assert search_settings(config)["enabled"] is False
+    for bad in [{"enabled": "예"}, {"index_roots": "~/자료"}, {"index_roots": ["자료"]}, {"upload_max_mb": 0}, {"enabled": True},
+                {"url_hosts": ["https://files.example.com"]}, {"url_hosts": ["*.example.com"]}, {"url_private_nets": ["10.1.1"]}]:
+        config["web"]["search"] = bad
+        with pytest.raises(ConfigError):
+            search_settings(config)
+    config["web"]["search"] = {"index_roots": ["~/Documents"], "url_hosts": ["Files.Example.com", "files.example.com:8443"]}
+    settings = search_settings(config)
+    assert settings["index_roots"] == [canonical_path(os.path.expanduser("~/Documents"))]
+    assert settings["url_hosts"] == ["files.example.com", "files.example.com:8443"]
+
+
+async def test_off(make_web, media_config):
+    media_config["web"]["search"]["enabled"] = False
+    async with make_web() as web:
+        status = (await web.client.get("/api/search/status")).json()
+        assert status["enabled"] is False and "web.search" in status["reason"]
+        assert (await web.post("/api/search", query="가")).status_code == 409
+        assert (await web.upload("a.mp3", "가")).status_code == 409
+
+
+#----------------------------------------------------------------------
+# 2. 색인하고 글로 찾기 (US1 · US2)
+#----------------------------------------------------------------------
+async def test_index_and_search_in_columns(make_web, media_config, tmp_path):
+    async with make_web() as web:
+        job = await web.index(tmp_path / "자료")
+        assert (job["report"]["added"], job["report"]["failed"], job["error"]) == (4, [], "")
+        assert (await web.index(tmp_path / "자료"))["report"]["skipped"] == 4
+        documents = await web.documents()
+        assert {title: row["kind"] for title, row in documents.items()} == {"규정": "document", "펌프": "cad", "부품": "cad3d", "회의": "audio"}
+
+        # 칸마다 그 종류만 (FR-002)
+        found = (await web.post("/api/search", query="배관 누수")).json()
+        assert list(found["columns"]) == ["document", "picture", "model", "av"]
+        assert found["columns"]["av"]["text"][0]["title"] == "회의" and found["columns"]["av"]["text"][0]["start_ms"] is not None
+        kinds = {name: {hit["kind"] for hit in column["text"] + column["looks"]} for name, column in found["columns"].items()}
+        assert kinds == {"document": {"document"}, "picture": {"cad"}, "model": {"cad3d"}, "av": {"audio"}}
+        # 라이브러리를 바로 부른 것과 순서가 같음 (SC-001)
+        direct = await web.store.call("search", {"query": "배관 누수", "top_k": 5, "groups": ["all"], "kinds": ["document"]})
+        assert [hit["text"] for hit in found["columns"]["document"]["text"]] == [hit["text"] for hit in direct["hits"]]
+        # 이력에는 '웹' 으로 (FR-020)
+        assert ("web_search", "ok", "web") in web.recorder.rows and ("web_index", "ok", "web") in web.recorder.rows
+
+        # 미리보기 그림
+        media_id = found["columns"]["picture"]["looks"][0]["media_id"]
+        preview = await web.client.get(f'/api/search/preview/{media_id}')
+        assert preview.status_code == 200 and "원심펌프" in preview.content.decode("utf-8")
+        assert (await web.client.get("/api/search/preview/99999")).status_code == 404
+        assert (await web.post("/api/search", query="  ")).status_code == 400
+        assert (await web.post("/api/search", query="가", top_k=True)).status_code == 400
+
+
+async def test_media_server_down_still_finds_text(make_web, media_config, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+    media_config["store"]["uni"]["media"]["url"] = "http://127.0.0.1:9/v1/embeddings"
+    async with make_web() as web:
+        found = (await web.post("/api/search", query="배관 누수")).json()
+        assert found["columns"]["av"]["text"][0]["title"] == "회의" and any("생김새" in note for note in found["notes"])
+        servers = {row["name"]: row["ok"] for row in (await web.client.get("/api/search/status")).json()["servers"]}
+        assert servers["매체 임베딩"] is False and servers["글 임베딩"] is True
+
+
+async def test_index_only_allowed_folders(make_web, media_config, tmp_path):
+    outside = tmp_path / "밖"
+    outside.mkdir()
+    (outside / "비밀.md").write_text("# 비밀\n\n밖에 있는 글\n", encoding="utf-8")
+    (tmp_path / "자료" / "링크").symlink_to(outside)
+    (tmp_path / "자료" / "링크글.md").symlink_to(outside / "비밀.md")
+    async with make_web() as web:
+        for path in [outside, tmp_path / "자료" / ".." / "밖", tmp_path / "자료" / "링크", tmp_path / "자료" / "링크글.md", tmp_path / "없음", tmp_path,
+                     "자료", "", "\\\\서버\\공유", "/자료\x00"]:
+            for call in [web.post("/api/index/start", path=str(path), confirmed=True), web.client.get("/api/index/folders", params={"path": str(path)})]:
+                response = await call
+                assert response.status_code == 403 and "허락된 폴더가 아닙니다" in response.json()["error"], path
+        # 허락한 폴더를 색인해도 바로가기 파일은 딸려 들어오지 않음
+        await web.index(tmp_path / "자료")
+        assert "비밀" not in str(await web.documents()) and "링크글" not in str(await web.documents())
+        folders = (await web.client.get("/api/index/folders", params={"path": str(tmp_path / "자료")})).json()["folders"]
+        assert folders == []                                    # 바로가기 폴더는 보이지도 않음
+
+
+async def test_many_files_ask_first_and_stop_then_continue(make_web, media_config, tmp_path):
+    media_config["tools"]["index"]["confirm_over_files"] = 5
+    for number in range(30):
+        (tmp_path / "자료" / f'글{number:02d}.md').write_text(f'# 글 {number}\n\n내용 {number}\n', encoding="utf-8")
+    async with make_web() as web:
+        path = str(tmp_path / "자료")
+        assert (await web.post("/api/index/start", path=path)).json() == {"confirm": 34}
+        assert (await web.client.get("/api/index/job")).json()["job"]["state"] == "none"
+        assert (await web.post("/api/index/start", path=path, confirmed=True)).status_code == 202
+        assert (await web.post("/api/index/start", path=path, confirmed=True)).status_code == 409      # 한 번에 하나
+        while web.desk.job["current"] < 2:
+            await asyncio.sleep(0.005)
+        await web.client.post("/api/index/stop")
+        job = await web.wait_job()
+        assert job["report"]["stopped"] != "" and 0 < job["report"]["added"] < 34
+        rest = await web.index(path)                            # 이어서 하면 남은 것만
+        assert rest["report"]["added"] + job["report"]["added"] == 34 and rest["report"]["skipped"] == job["report"]["added"]
+
+
+async def test_remove_keeps_original(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        doc_id = (await web.documents())["규정"]["doc_id"]
+        assert (await web.post("/api/index/remove", doc_id=doc_id)).json() == {"title": "규정", "file_removed": False}
+        assert "규정" not in await web.documents() and (tmp_path / "자료" / "규정.md").is_file()
+        assert (await web.post("/api/index/remove", doc_id=doc_id)).status_code == 404
+
+
+async def test_policy_blocks_index(make_web, media_config, tmp_path):
+    media_config[POLICY_KEY] = PolicyReport(path="", sha256="", tools_deny=["index"])
+    async with make_web() as web:
+        assert (await web.post("/api/index/start", path=str(tmp_path / "자료"))).status_code == 403
+        assert (await web.client.get("/api/search/status")).json()["index_reason"] != ""
+
+
+#----------------------------------------------------------------------
+# 3. 파일로 찾기 (US3) · 올리기
+#----------------------------------------------------------------------
+def left_files(folder)->list[str]:
+    return [os.path.join(place, name) for place, _, names in os.walk(folder) for name in names]
+
+
+async def test_search_by_picture_deletes_file(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        saved = (await web.upload("사진 <b>.png", "ok 원심펌프 임펠러 축 사진")).json()
+        assert saved["mode"] == "picture" and saved["name"] == "사진 <b>.png" and len(left_files(tmp_path / "올린파일")) == 1
+        found = (await web.post("/api/search/file", file_id=saved["file_id"])).json()
+        assert found["mode"] == "picture" and found["columns"]["picture"]["looks"][0]["title"] == "펌프"
+        assert [hit["kind"] for hit in found["columns"]["model"]["looks"]] == ["cad3d"]
+        assert left_files(tmp_path / "올린파일") == []                                                 # 찾은 뒤 지움 (FR-010)
+        assert (await web.post("/api/search/file", file_id=saved["file_id"])).status_code == 404
+        # 이미 색인한 도면으로 => 자기 자신은 뺌
+        doc_id = (await web.documents())["펌프"]["doc_id"]
+        found = (await web.post("/api/search/file", doc_id=doc_id)).json()
+        assert "펌프" not in [hit["title"] for hit in found["columns"]["picture"]["looks"]] and len(found["columns"]["model"]["looks"]) == 1
+        # 똑같은 파일을 올리면 이미 있다고 알림
+        same = (tmp_path / "자료" / "회의.mp3").read_text(encoding="utf-8")
+        saved = (await web.upload("같은것.mp3", same)).json()
+        found = (await web.post("/api/search/file", file_id=saved["file_id"])).json()
+        assert any('"회의"' in note for note in found["notes"])
+        # 깨진 파일이어도 남지 않음
+        broken = (await web.upload("깨짐.png", "die")).json()
+        response = await web.post("/api/search/file", file_id=broken["file_id"])
+        assert response.status_code == 502 and left_files(tmp_path / "올린파일") == []
+
+
+async def test_upload_limits(make_web, media_config, tmp_path):
+    media_config["web"]["search"].update({"upload_max_mb": 1, "upload_total_mb": 1.5})
+    folder = tmp_path / "올린파일"
+    async with make_web() as web:
+        assert (await web.upload("나쁨.exe", "가")).status_code == 415
+        assert (await web.upload("", "가")).status_code == 415
+        assert (await web.upload("빈것.mp3", "")).status_code == 400
+        too_big = await web.upload("큼.mp3", b"a" * (1024 * 1024 + 1))
+        assert too_big.status_code == 413 and "1MB" in too_big.json()["error"]
+
+        # 크기를 알리지 않고 보내도 받다가 멈춤
+        async def pieces():
+            for _ in range(30):
+                yield b"a" * 100_000
+        response = await web.client.post("/api/uploads", content=pieces(), headers={"X-File-Name": "a.mp3"})
+        assert response.status_code == 413
+        assert left_files(folder) == []
+        # 이름으로 폴더 밖에 쓸 수 없음
+        saved = (await web.upload("../../밖.mp3", b"a" * 900_000)).json()
+        assert saved["name"] == "밖.mp3" and all(path.startswith(str(folder)) for path in left_files(folder)) and len(left_files(folder)) == 1
+        assert (await web.upload("둘째.mp3", b"a" * 900_000)).status_code == 507                       # 폴더 전체 상한
+        assert (await web.post("/api/uploads/drop", file_id=saved["file_id"])).status_code == 204
+        assert left_files(folder) == []
+        if os.name != "nt":
+            assert os.stat(folder).st_mode & 0o077 == 0
+
+
+async def test_cut_upload_leaves_nothing(make_web, tmp_path):
+    async with make_web() as web:
+        reader, writer = await asyncio.open_connection("127.0.0.1", web.port)
+        writer.write(f'POST /api/uploads HTTP/1.1\r\nHost: 127.0.0.1\r\nX-DA-Token: {TOKEN}\r\nX-File-Name: a.mp3\r\nContent-Length: 5000000\r\n\r\n'.encode()
+                     + b"a" * 2_000_000)
+        await writer.drain()
+        for _ in range(100):
+            if left_files(tmp_path / "올린파일"):
+                break
+            await asyncio.sleep(0.02)
+        assert len(left_files(tmp_path / "올린파일")) == 1
+        writer.close()
+        for _ in range(100):
+            if not left_files(tmp_path / "올린파일"):
+                break
+            await asyncio.sleep(0.02)
+        assert left_files(tmp_path / "올린파일") == []
+
+
+#----------------------------------------------------------------------
+# 4. 올린 파일 안에서 찾기 · 재생 (US4)
+#----------------------------------------------------------------------
+async def test_search_inside_uploaded_file(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        saved = (await web.upload("새 회의.mp3", "옥상 배관 누수 점검 이야기\n승강기 교체 이야기")).json()
+        assert saved["mode"] == "av"
+        assert (await web.post("/api/uploads/prepare", file_id=saved["file_id"])).status_code == 202
+        job = await web.wait_job()
+        assert job["error"] == "" and job["doc_id"] != ""
+        row = (await web.documents())["새 회의"]                                                        # 제목은 올린 이름
+        assert row["is_upload"] is True and row["path"] == "" and row["doc_id"] == job["doc_id"]
+
+        # 이 파일에서만 => 다른 파일 0건 (SC-003)
+        found = (await web.post("/api/search", query="배관 누수", doc_id=job["doc_id"])).json()
+        assert list(found["columns"]) == ["av"]
+        assert {hit["doc_id"] for hit in found["columns"]["av"]["text"]} == {job["doc_id"]}
+
+        # 같은 파일을 다시 올려도 한 벌
+        again = (await web.upload("다른 이름.mp3", "옥상 배관 누수 점검 이야기\n승강기 교체 이야기")).json()
+        await web.post("/api/uploads/prepare", file_id=again["file_id"])
+        assert (await web.wait_job())["doc_id"] == job["doc_id"] and len(left_files(tmp_path / "올린파일")) == 1
+
+        # 빼면 보관한 파일도 지움 (FR-010)
+        assert (await web.post("/api/index/remove", doc_id=job["doc_id"])).json()["file_removed"] is True
+        assert left_files(tmp_path / "올린파일") == [] and (tmp_path / "자료" / "회의.mp3").is_file()
+
+
+# 비슷한 것 찾기 (US5) => 장면과 말을 따로, 맞는 자리와 함께. 찾은 뒤 파일은 지움
+async def test_similar_recording(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        saved = (await web.upload("질문.mp3", "화장실 배관 누수 공사는 목요일 저녁")).json()
+        found = (await web.post("/api/search/file", file_id=saved["file_id"])).json()
+        assert found["mode"] == "av" and found["scene_hits"] == [] and found["speech_hits"][0]["title"] == "회의"
+        span = found["speech_hits"][0]["spans"][0]
+        assert span["start_ms"] <= 11000 <= span["end_ms"] and found["notes"] == []
+        assert "path" not in found["speech_hits"][0] and left_files(tmp_path / "올린파일") == []
+        # 이미 색인한 파일로 => 자기 자신은 빼고, 똑같은 파일이 있다고도 하지 않음. 원본은 지우지 않음
+        doc_id = (await web.documents())["회의"]["doc_id"]
+        found = (await web.post("/api/search/file", doc_id=doc_id)).json()
+        assert found["speech_hits"] == [] and found["notes"] == [] and (tmp_path / "자료" / "회의.mp3").is_file()
+
+
+async def test_failed_prepare_leaves_nothing(make_web, tmp_path):
+    async with make_web() as web:
+        saved = (await web.upload("깨짐.mp3", "die")).json()
+        await web.post("/api/uploads/prepare", file_id=saved["file_id"])
+        job = await web.wait_job()
+        assert job["doc_id"] == "" and job["error"] != ""
+        assert left_files(tmp_path / "올린파일") == [] and await web.documents() == {}
+
+
+async def test_play_with_range(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        documents = await web.documents()
+        whole = (tmp_path / "자료" / "회의.mp3").read_bytes()
+        answer = (await web.post("/api/play", doc_id=documents["회의"]["doc_id"])).json()
+        assert answer["media_type"] == "audio/mpeg" and TOKEN not in answer["url"]
+        async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{web.port}') as guest:                 # 토큰 없이 표만으로
+            response = await guest.get(answer["url"])
+            assert response.status_code == 200 and response.content == whole and response.headers["x-content-type-options"] == "nosniff"
+            part = await guest.get(answer["url"], headers={"Range": "bytes=10-19"})                       # 필요한 부분만 (FR-013)
+            assert part.status_code == 206 and part.content == whole[10:20]
+            assert (await guest.get(answer["url"], headers={"Host": "evil.example"})).status_code == 403
+            assert (await guest.get("/play/아무거나")).status_code == 403
+            assert (await guest.get("/api/index/documents")).status_code == 403
+            assert (await guest.post("/api/uploads", content=b"a", headers={"X-File-Name": "a.mp3"})).status_code == 403
+            web.desk.tickets.tickets = {key: (path, time.monotonic() - 1) for key, (path, _) in web.desk.tickets.tickets.items()}
+            assert (await guest.get(answer["url"])).status_code == 403                                    # 지난 표
+        assert (await web.post("/api/play", doc_id=documents["규정"]["doc_id"])).status_code == 415
+        # 색인한 뒤 원본을 바로가기로 바꿔치기해도 다른 파일이 나가지 않음
+        secret = tmp_path / "비밀.txt"
+        secret.write_text("비밀", encoding="utf-8")
+        (tmp_path / "자료" / "회의.mp3").unlink()
+        (tmp_path / "자료" / "회의.mp3").symlink_to(secret)
+        assert (await web.post("/api/play", doc_id=documents["회의"]["doc_id"])).status_code == 404
+
+
+# 자리가 크게 어긋나는 mp3 만 알아보기 (압축률이 바뀌고 길이 정보가 없는 것)
+def test_seek_rough(tmp_path):
+    from da_app.web.uploads import is_seek_rough
+
+    # 44.1kHz MPEG1 Layer3 조각 하나 -in : number = 압축률 칸 번호 (5 → 64kbps, 9 → 128kbps)
+    def frame(number:int, inside:bytes=b"")->bytes:
+        size = 144 * {5: 64, 9: 128}[number] * 1000 // 44100
+        return (b"\xff\xfb" + bytes([number << 4]) + b"\x00" + inside).ljust(size, b"\x00")
+
+    tag = b"ID3\x04\x00\x00\x00\x00\x02\x00" + b"\xff" * 256       # 곡 정보 256바이트 (안에 조각처럼 보이는 글자)
+    cases = {"고정.mp3": (frame(5) * 40, False), "바뀜.mp3": ((frame(5) + frame(9)) * 20, True), "곡정보_바뀜.mp3": (tag + (frame(5) + frame(9)) * 20, True),
+             "길이있음.mp3": (frame(5, inside=b"\x00" * 32 + b"Xing") + (frame(5) + frame(9)) * 20, False), "빈파일.mp3": (b"", False), "바뀜.wav": ((frame(5) + frame(9)) * 20, False)}
+    for name, (data, expected) in cases.items():
+        (tmp_path / name).write_bytes(data)
+        assert is_seek_rough(str(tmp_path / name)) is expected, name
+    assert is_seek_rough(str(tmp_path / "없음.mp3")) is False
+
+
+def test_play_ticket_types(tmp_path):
+    tickets = PlayTickets()
+    page = tmp_path / "화면.html"
+    page.write_text("<script>", encoding="utf-8")
+    with pytest.raises(UploadError, match="형식"):
+        tickets.issue(canonical_path(str(page)))
+
+
+#----------------------------------------------------------------------
+# 5. 볼 수 없는 문서 (FR-007) — 없는 것과 같은 말
+#----------------------------------------------------------------------
+async def test_hidden_documents(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        documents = await web.documents()
+        found = (await web.post("/api/search", query="펌프")).json()
+        media_id = found["columns"]["picture"]["looks"][0]["media_id"]
+    async with make_web(groups=["영업"]) as web:
+        assert await web.documents() == {}
+        found = (await web.post("/api/search", query="펌프")).json()
+        assert all(column == {"text": [], "looks": []} for column in found["columns"].values())
+        for doc_id in [documents["회의"]["doc_id"], "d_000000000000"]:
+            answers = [await web.post("/api/play", doc_id=doc_id), await web.post("/api/index/remove", doc_id=doc_id),
+                       await web.post("/api/search", query="펌프", doc_id=doc_id), await web.post("/api/search/file", doc_id=doc_id)]
+            assert [(answer.status_code, answer.json()["error"]) for answer in answers] == [(404, "찾을 수 없습니다")] * 4
+        assert (await web.client.get(f'/api/search/preview/{media_id}')).json() == (await web.client.get("/api/search/preview/99999")).json()
+
+
+#----------------------------------------------------------------------
+# 6. 주소로 받기 (US6 · FR-011)
+#----------------------------------------------------------------------
+class _FileHandler(BaseHTTPRequestHandler):
+    seen:list = []
+
+    def do_GET(self):
+        _FileHandler.seen.append((self.path, self.headers["Host"]))
+        body, status, headers = b"a" * 300_000, 200, {"Content-Type": "audio/mpeg"}
+        if self.path.startswith("/page"):
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+        if self.path.startswith("/move?to="):
+            status, body, headers = 302, b"", {"Location": self.path[len("/move?to="):]}
+        if self.path.startswith("/loop"):
+            status, body, headers = 302, b"", {"Location": "/loop.mp3"}
+        if self.path.startswith("/named"):
+            headers["Content-Disposition"] = 'attachment; filename="talk.mp3"'
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        if not self.path.startswith("/unknown"):
+            self.send_header("Content-Length", str(len(body) * (2 if self.path.startswith("/cut") else 1)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@pytest.fixture
+def file_server():
+    _FileHandler.seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FileHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+# 이름 풀기와 접속할 곳만 바꾼 받기 => 검사한 IP 를 connected 에 적고 시험 서버로 잇는다
+class TestFetcher(UrlFetcher):
+    __test__ = False
+
+    def __init__(self, port:int, addresses:dict, **options):
+        super().__init__(hosts=options.pop("hosts", ["files.test", f'files.test:{port}', f'inside.test:{port}']), private_nets=options.pop("private_nets", []),
+                         timeout_sec=options.pop("timeout_sec", 30))
+        self.addresses = addresses
+        self.test_port = port
+        self.connected:list = []
+
+    def _resolve(self, host, port):
+        answers = self.addresses[host]
+        if len(answers) > 0 and isinstance(answers[0], list):               # 물을 때마다 다른 답
+            return answers.pop(0)
+        return answers
+
+    def _open_socket(self, ip, port):
+        self.connected.append(ip)
+        return super()._open_socket("127.0.0.1", self.test_port)
+
+
+def test_url_text_checks():
+    fetcher = UrlFetcher(hosts=["files.test", "big.test:8443", "xn--9k3b21rm1d.test"], private_nets=[], timeout_sec=5)
+    for bad in ["ftp://files.test/a.mp3", "file:///etc/passwd", "//files.test/a.mp3", "files.test/a.mp3", "", "http://", "http://files.test:99999/a.mp3",
+                "http://user:pw@files.test/a.mp3", "http://files.test@evil.test/a.mp3", "http://evil.test/a.mp3", "http://files.test.evil.test/a.mp3",
+                "http://sub.files.test/a.mp3", "http://files.test:22/a.mp3", "http://big.test/a.mp3", "http://127.0.0.1/a.mp3", "http://[::1]/a.mp3",
+                "http://files.test\\@evil.test/a.mp3"]:
+        with pytest.raises(FetchError):
+            fetcher.check_url(bad)
+    assert fetcher.check_url("https://FILES.test/회의 1.mp3?x=가")[1:] == ("files.test", 443, "/" + quote("회의 1.mp3") + "?x=" + quote("가"))
+    assert fetcher.check_url("https://big.test:8443/a.mp3")[2] == 8443
+
+
+def test_blocked_addresses():
+    fetcher = UrlFetcher(hosts=[], private_nets=[ipaddress.ip_network("192.168.10.0/24"), ipaddress.ip_network("127.0.0.0/8")], timeout_sec=5)
+    for bad in ["127.0.0.1", "127.8.8.8", "0.0.0.0", "10.0.0.5", "172.16.0.1", "192.168.0.7", "169.254.169.254", "100.64.0.1", "224.0.0.1", "255.255.255.255",
+                "::1", "::", "fe80::1", "fc00::1", "::ffff:127.0.0.1", "::ffff:10.0.0.5", "64:ff9b::7f00:1", "2002:7f00:1::", "ff02::1", "fe80::1%en0"]:
+        assert fetcher.is_allowed_ip(bad) is False, bad
+    for good in ["8.8.8.8", "192.168.10.9", "::ffff:192.168.10.9", "2606:4700::1111"]:
+        assert fetcher.is_allowed_ip(good) is True, good
+
+
+def test_fetch_checks_every_hop(file_server):
+    port = file_server.server_port
+    base = f'http://files.test:{port}'
+
+    def fetch(path, addresses, **options):
+        fetcher = TestFetcher(port, addresses, **options)
+        return fetcher, lambda: fetcher.open(path)
+    public = {"files.test": ["93.184.216.34"], "inside.test": ["10.0.0.5"]}
+
+    # 정상 => 검사한 IP 로 접속하고 Host 는 이름 그대로
+    fetcher, run = fetch(f'{base}/a/%ED%9A%8C%EC%9D%98.mp3', public)
+    opened = run()
+    assert opened.name == "회의.mp3" and opened.size == 300_000 and fetcher.connected == ["93.184.216.34"]
+    assert _FileHandler.seen[-1][1] == f'files.test:{port}'
+    opened.close()
+    assert fetch(f'{base}/named/x', public)[1]().name == "talk.mp3"
+
+    # 막힘 => 접속하지 않음
+    for path, addresses in [(f'{base}/a.mp3', {"files.test": ["10.0.0.5"]}), (f'{base}/a.mp3', {"files.test": ["93.184.216.34", "127.0.0.1"]}),
+                            (f'{base}/a.mp3', {"files.test": []})]:
+        fetcher, run = fetch(path, addresses)
+        with pytest.raises(FetchError):
+            run()
+        assert fetcher.connected == []
+    # 허락한 서버가 사내 주소 · 허락하지 않은 서버로 보냄 => 첫 접속 하나뿐 (SC-008)
+    for target in [f'http://inside.test:{port}/a.mp3', "http://169.254.169.254/latest/meta.mp3", "http://localhost/a.mp3", "file:///etc/passwd", "//evil.test/a.mp3"]:
+        fetcher, run = fetch(f'{base}/move?to={target}', public)
+        with pytest.raises(FetchError):
+            run()
+        assert len(fetcher.connected) == 1, target
+    # 이름이 두 번째에는 사내 주소를 가리킴 (DNS 바꿔치기)
+    fetcher, run = fetch(f'{base}/move?to=/b.mp3', {"files.test": [["93.184.216.34"], ["127.0.0.1"]]})
+    with pytest.raises(FetchError, match="사내 주소"):
+        run()
+    # 끝없이 옮겨 감 · 웹 페이지 · 파일이 아닌 주소
+    for path, reason in [("/loop.mp3", "너무 여러 번"), ("/page.mp3", "바로 가리키는"), ("/", "바로 가리키는")]:
+        with pytest.raises(FetchError, match=reason):
+            fetch(base + path, public)[1]()
+    # 사내 대역을 적었으면 됨
+    assert fetch(f'http://inside.test:{port}/a.mp3', public, private_nets=[ipaddress.ip_network("10.0.0.0/24")])[1]().size == 300_000
+    # 시간 상한
+    opened = fetch(f'{base}/a.mp3', public, timeout_sec=0)[1]()
+    with pytest.raises(FetchError, match="시간"):
+        opened.read(1000)
+
+
+async def test_url_over_http(make_web, media_config, tmp_path, file_server):
+    port = file_server.server_port
+    public = {"files.test": ["93.184.216.34"], "inside.test": ["10.0.0.5"]}
+    async with make_web() as web:
+        assert (await web.post("/api/uploads/url", url="http://files.test/a.mp3")).status_code == 403             # url_hosts 가 비면 꺼짐
+    media_config["web"]["search"].update({"url_hosts": [f'files.test:{port}'], "url_max_mb": 1})
+    async with make_web() as web:
+        web.desk.fetcher = TestFetcher(port, public)
+
+        async def fetch(path:str)->dict:
+            response = await web.post("/api/uploads/url", url=f'http://files.test:{port}{path}')
+            assert response.status_code == 202, response.text
+            while True:
+                state = (await web.client.get("/api/uploads/url")).json()["fetch"]
+                if state["state"] == "done":
+                    return state
+                await asyncio.sleep(0.02)
+        state = await fetch("/녹음.mp3")
+        assert state["error"] == "" and state["file"]["name"] == "녹음.mp3" and state["file"]["mode"] == "av" and state["file"]["size"] == 300_000
+        assert len(left_files(tmp_path / "올린파일")) == 1
+        await web.post("/api/uploads/drop", file_id=state["file"]["file_id"])
+        assert "끊겼" in (await fetch("/cut.mp3"))["error"]                                                      # 알린 크기보다 덜 옴
+        assert "받을 수 없는 형식" in (await fetch("/a.exe"))["error"]
+        assert left_files(tmp_path / "올린파일") == []
+        bad = await web.post("/api/uploads/url", url="http://evil.test/a.mp3")
+        assert bad.status_code == 403 and "허락되지 않은 서버" in bad.json()["error"]
+
+
+#----------------------------------------------------------------------
+# 7. 화면 파일
+#----------------------------------------------------------------------
+def test_static_find_js():
+    from da_app.web import STATIC_DIR
+    with open(os.path.join(STATIC_DIR, "find.js"), encoding="utf-8") as f:
+        script = f.read()
+    for dangerous in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "DOMParser",
+                      "createContextualFragment"]:
+        assert dangerous not in script, dangerous
+    with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    for name in re.findall(r'\$\("([a-z-]+)"\)', script):                                                       # 화면에 없는 칸을 찾지 않는지
+        assert f'id="{name}"' in page, name

@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_serializer      # pip install pydantic
 
-__all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "DocumentText", "Evidence",
-           "IndexFailure", "IndexReport", "MpowerState",
+__all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "DocumentText", "Evidence",
+           "IndexFailure", "IndexReport", "MpowerState", "time_range",
            "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
 
 
@@ -49,6 +49,27 @@ class FileIndexState(BaseModel):
 #######################################################################################################
 # 검색 · 원문
 #######################################################################################################
+#----------------------------------------------------------------------
+# [bong][2026-12-24] 음성 · 동영상의 시간을 글로 (UI-001 3단계)
+# -in : start_ms = 200000, end_ms = 230000
+# -out: text:str = '3분 20초 ~ 3분 50초' (시간이 없으면 '')
+#----------------------------------------------------------------------
+def time_range(start_ms:int | None, end_ms:int | None)->str:
+    if start_ms is None:
+        return ""
+
+    def spell(value_ms:int)->str:
+        minutes, seconds = divmod(value_ms // 1000, 60)
+        hours, minutes = divmod(minutes, 60)
+        if hours > 0:
+            return f'{hours}시간 {minutes}분 {seconds}초'
+        return f'{minutes}분 {seconds}초'
+
+    if end_ms is None:
+        return spell(start_ms)
+    return f'{spell(start_ms)} ~ {spell(end_ms)}'
+
+
 class SearchHit(BaseModel):
     chunk_id:str                        # 'd_…:3'
     doc_id:str
@@ -61,6 +82,8 @@ class SearchHit(BaseModel):
     body_hash:str = ""
     score:float = 0.0                   # 리랭커 점수 (리랭커가 빠지면 합친 순위 점수)
     tokens:int = 0                      # [bong][2026-12-22] 조각의 토큰 수 (0=모름) => 같은 절로 넓힐 때 상한 계산 (DA-001 T020d)
+    start_ms:int | None = None          # [bong][2026-12-24] 음성 · 동영상이면 그 말 · 화면이 나오는 시간 (UI-001 3단계)
+    end_ms:int | None = None
     folder_key:str = ""                 # [bong][2026-12-19] 문서중앙화 문서만 : 권한을 다시 물을 때 쓰는 폴더 · 파일 (DA-006)
     file_id:str = ""
 
@@ -71,6 +94,35 @@ class SearchResult(BaseModel):
     degraded:list[str] = []             # 빠진 기능 ['embed', 'rerank']
     hits:list[SearchHit] = []
     timings_ms:dict[str, float] = {}
+
+
+# [bong][2026-12-24] 찾은 도면 · 사진 하나 (UI-001 2단계)
+class MediaHit(BaseModel):
+    doc_id:str
+    title:str = ""
+    path:str = ""                       # 원본 파일 경로
+    kind:str = ""                       # 'cad' | 'cad3d' | 'image' | 'video'
+    format:str = ""                     # 'dxf' | 'jpeg' …
+    page:int | None = None              # 여러 장짜리 그림에서 몇째 장인지
+    start_ms:int | None = None          # [bong][2026-12-24] 동영상 장면이 나오는 시간 (UI-001 3단계)
+    end_ms:int | None = None
+    score:float = 0.0                   # 비슷한 정도 (-1 ~ 1). 맞을 확률이 아님
+
+
+# [bong][2026-12-24] 도면 · 사진 찾기 결과. hits = 적힌 글자로 찾은 것, media_hits = 생김새로 찾은 것
+class MediaResult(BaseModel):
+    degraded:list[str] = []
+    hits:list[SearchHit] = []
+    media_hits:list[MediaHit] = []
+    model_hits:list[MediaHit] = []      # [bong][2026-12-24] 생김새로 찾은 3D 캐드 (UI-001 4단계, 도면 · 사진과 따로)
+
+
+# [bong][2026-12-24] 파일로 비슷한 것을 찾은 결과
+class SimilarResult(BaseModel):
+    status:Literal["ok", "degraded", "no_media"] = "ok"
+    degraded:list[str] = []
+    hits:list[MediaHit] = []
+    model_hits:list[MediaHit] = []      # [bong][2026-12-24] 3D 캐드 (UI-001 4단계)
 
 
 class DocumentText(BaseModel):

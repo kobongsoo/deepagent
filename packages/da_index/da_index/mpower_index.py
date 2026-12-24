@@ -278,7 +278,8 @@ class MpowerIndexer(Indexer):
         # 1) 받아서 글을 뽑음 (with 를 나가면 원본은 지워진다)
         content = await self.source.index_file(folder_key=file.folder_key, file_id=file.file_id)
         with private_temp_folder() as work_dir:
-            path = os.path.join(work_dir, safe_file_name(file.name))
+            # [bong][2026-12-24] 이름을 먼저 합침(NFC) => 자모로 풀린 이름은 60자 자르기에서 일찍 잘려 청크 머리 줄의 제목이 깨진다
+            path = os.path.join(work_dir, safe_file_name(nfc(file.name)))
             with open(path, "wb") as f:
                 f.write(content)
             parsed = await self.parser.parse(path)

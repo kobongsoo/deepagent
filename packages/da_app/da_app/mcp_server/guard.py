@@ -7,6 +7,7 @@ import re
 import time
 from collections import deque
 
+from ..config import av_settings, media_settings
 from ..mpower_setup import is_internal_address
 from ..policy import locked_mark
 
@@ -100,9 +101,16 @@ def check_mcp_clients(config:dict):
     if config.get("trace", {}).get("allow_external", False):
         raise McpRefused("외부 추적([trace].allow_external)이 켜져 있어 시작하지 않습니다 (문서 글이 밖으로 나갑니다)"
                          + locked_mark(config=config, full_key="trace.allow_external"))
-    for name, key in [("임베딩", "embed"), ("리랭커", "rerank")]:
-        if not is_internal_address(url=config[key]["url"], internal_hosts=mpower.get("internal_hosts", [])):
-            raise McpRefused(f'{name} 서버([{key}].url)가 이 컴퓨터나 사내에 있지 않아 시작하지 않습니다 (검색어 · 문서 글이 밖으로 나갑니다). '
+    addresses = [("임베딩", "embed", config["embed"]["url"]), ("리랭커", "rerank", config["rerank"]["url"])]
+    media = media_settings(config)                         # [bong][2026-12-24] 도면 · 사진 그림을 보내는 곳 (UI-001 2단계)
+    if media is not None:
+        addresses.append(("도면 · 사진 임베딩", "store.uni.media", media["url"]))
+    av = av_settings(config)                               # [bong][2026-12-24] 녹음 소리를 보내는 곳 (UI-001 3단계)
+    if av is not None:
+        addresses.append(("받아쓰기", "store.uni.media.av", av["stt_url"]))
+    for name, key, url in addresses:
+        if not is_internal_address(url=url, internal_hosts=mpower.get("internal_hosts", [])):
+            raise McpRefused(f'{name} 서버([{key}])가 이 컴퓨터나 사내에 있지 않아 시작하지 않습니다 (검색어 · 문서 글이 밖으로 나갑니다). '
                              "사내 서버면 [mpower].internal_hosts 에 이름을 적으세요")
 
 

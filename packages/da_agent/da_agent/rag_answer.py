@@ -19,7 +19,7 @@ import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from da_core import SearchHit
+from da_core import SearchHit, time_range
 
 # [bong][2026-12-23] 사용자 지침 (DA-016)
 from .memory_prompt import memory_section
@@ -139,6 +139,8 @@ def _number_evidence(hits:list[SearchHit])->tuple:
             break
         mark = f'E{len(pieces) + 1}'
         place = " > ".join([hit.title] + hit.path)
+        if hit.start_ms is not None:            # [bong][2026-12-24] 녹음 · 동영상이면 시간도 답에 쓸 수 있게 (UI-001 3단계)
+            place += f' ({time_range(hit.start_ms, hit.end_ms)})'
         body = hit.text[:room]
         room -= len(body)
         pieces.append(f'[{mark}] {place}\n{body}')

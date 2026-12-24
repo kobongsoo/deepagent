@@ -11,3 +11,4 @@ from .mongo_store import *
 from .mpower_link import *
 from .recorder import *
 from .reranker import *
+from .uni_store import *             # [bong][2026-12-24] UNI-INDEX 저장 · 검색 (UI-001 1단계)

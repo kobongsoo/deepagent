@@ -26,7 +26,8 @@ def cut_by_rerank(hits:list[SearchHit], keep_ratio:float, min_keep:int)->list[Se
     for index, hit in enumerate(hits):
         is_front = index < min_keep                         # 앞 순위는 늘 남김
         is_close = hit.score >= top_score * keep_ratio      # 1위와 점수 차이가 크지 않음
-        if is_front or is_close:
+        is_speech = hit.start_ms is not None                # [bong][2026-12-24] 받아쓴 말은 틀린 글자가 많아 리랭커 점수를 믿지 않음 (UI-001 3단계)
+        if is_front or is_close or is_speech:
             kept.append(hit)
     return kept
 
