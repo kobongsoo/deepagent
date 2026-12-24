@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, model_serializer      # pip install pydan
 
 __all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "DocumentText", "Evidence",
            "IndexFailure", "IndexReport", "MpowerState", "time_range",
-           "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
+           "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
 
 
 #######################################################################################################
@@ -237,12 +237,25 @@ class GradeNote(BaseModel):
         return self.grade in ["C", "S", "O"] and self.checked_chars < self.total_chars
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-25] 저장할 이름 · 폴더가 어디서 온 말인지 (DA-023)
+# - user : 사용자가 한 말에 있음 / document : 사용자 말에 없고 읽은 문서 글에 있음 / model : 모델이 지음 / unknown : 확인 못 함
+#----------------------------------------------------------------------
+class ProvenanceNote(BaseModel):
+    origins:dict[str, Literal["user", "document", "model", "unknown"]] = {}      # {'file_name': 'document'}
+
+    # 경고할 칸 이름들 (문서 글에서 온 것)
+    def tainted(self)->list[str]:
+        return [name for name, origin in self.origins.items() if origin == "document"]
+
+
 class ToolSpec(BaseModel):
     name:str                                                        # 도구 이름 'search_docs'
     side_effect:Literal["read", "write", "external"] = "read"       # write · external 은 승인 대상
     outside_time_budget:bool = False                                # True 면 질문 시간 상한에 넣지 않음 (긴 색인)
     for_subagents:bool = True                                       # 하위 에이전트에도 줄지
     review_arg:str = ""                                             # [bong][2026-12-23] 저장하기 전에 등급을 검사할 글이 든 인자 이름 ('' 이면 검사 안 함, DA-015)
+    guarded_args:list[str] = []                                     # [bong][2026-12-25] 어디서 온 말인지 볼 인자 이름들 ['file_name', 'folder'] (DA-023)
 
 
 class BlockInfo(BaseModel):
@@ -276,6 +289,7 @@ class ToolCallRecord(BaseModel):
     grade_checked_chars:int = 0
     grade_keywords:list[str] = []               # [trace].save_text = true 일 때만 기록
     reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음)
+    provenance:dict[str, str] = {}              # [bong][2026-12-25] 칸 이름 → 출처 {'file_name': 'document'} (DA-023, 검사하지 않았으면 기록에 칸 없음. 값은 남기지 않음)
 
     # 검사 결과 옮겨 적기 (None 이면 그대로)
     def set_grade(self, note:GradeNote | None):
@@ -294,6 +308,8 @@ class ToolCallRecord(BaseModel):
                 row.pop(name, None)
         if self.reason == "":
             row.pop("reason", None)
+        if len(self.provenance) == 0:           # [bong][2026-12-25] DA-023
+            row.pop("provenance", None)
         return row
 
 
@@ -314,6 +330,10 @@ class AgentResult(BaseModel):
     evidence:list[Evidence] = []                # 답이 인용한 문서
     citation_ok:bool | None = None              # 인용이 모두 실제 도구 결과에 있었는지 (인용이 없으면 None)
     bad_citations:list[str] = []                # 도구 결과에 없던 인용
+    # [bong][2026-12-25] 인용한 근거 글에 답의 금액 · 날짜 · 퍼센트가 있는지 (DA-022, citation_ok 와 따로 봄)
+    citation_content:bool | None = None         # True = 모두 있음, False = 없는 값이 있음, None = 확인 안 함 (볼 값이나 근거 글이 없음)
+    content_checked:int = 0                     # 견준 값 수
+    content_mismatches:list[str] = []           # 근거에 없던 값 ['12만원'] (답에 적힌 글 => 기록에는 save_text 일 때만)
     evidence_seen:int = 0                       # [bong][2026-12-22] 이 질문에서 도구가 돌려준 근거 문서 수 => 근거를 받고도 인용하지 않은 답을 가리려고 (DA-012)
     degraded:list[str] = []
     tool_calls:list[ToolCallRecord] = []

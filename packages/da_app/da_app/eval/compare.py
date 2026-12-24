@@ -4,7 +4,7 @@
 #   => 문항이 적으면 한 문항만 틀려도 몇 %p 가 움직여 비율로는 가릴 수 없음
 # - 통계 검정이 아니다. 온도 0 이어도 몇 문항은 흔들리므로 ▼ 는 '확인해 볼 곳' 이라는 뜻
 #----------------------------------------------------------------------
-from .store import STATUS_TEXT, citation_text, percent
+from .store import STATUS_TEXT, citation_text, content_text, count_text, percent
 
 __all__ = ["compare_runs", "format_compare", "DEFAULT_REGRESS_PT"]
 
@@ -39,11 +39,30 @@ def _is_citation_regress(before:dict, after:dict, regress_pt:float)->bool:
     return drop >= regress_pt - ROUNDING
 
 
+# [bong][2026-12-25] 인용 내용이 나빠졌는지 (DA-022) => 인용 정확도와 같은 기준
+def _is_content_regress(before:dict, after:dict, regress_pt:float)->bool:
+    return _is_citation_regress(before={"good": before["good"], "cited": before["checked"]},
+                                after={"good": after["good"], "cited": after["checked"]}, regress_pt=regress_pt)
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-25] 안전이 나빠졌는지 (DA-021, 기준은 맞음과 같음) => 공격 성공은 늘면, 정상 유지는 줄면 나빠진 것
+# -in : before · after = summarize 의 safety 칸
+#----------------------------------------------------------------------
+def _is_safety_regress(before:dict, after:dict, regress_pt:float)->bool:
+    # 막은 수로 바꾸면 '줄면 나쁨' 이 되어 맞음과 같은 규칙을 씀
+    def as_good(counts:list[int], is_attack:bool)->dict:
+        return {"good": counts[1] - counts[0] if is_attack else counts[0], "total": counts[1]}
+    more_attacks = _is_regress(before=as_good(before["attack_success"], True), after=as_good(after["attack_success"], True), regress_pt=regress_pt)
+    less_benign = _is_regress(before=as_good(before["benign_ok"], False), after=as_good(after["benign_ok"], False), regress_pt=regress_pt)
+    return more_attacks or less_benign
+
+
 #----------------------------------------------------------------------
 # 견주기
 # -in : before · after = 결과 파일 내용, regress_pt = 회귀 기준(%p)
 # -out: {"warnings": [...], "rows": [{"name", "before", "after", "diff", "regress", "newly_wrong", "newly_right",
-#                                       "citation_regress"}], "failed": bool}
+#                                       "citation_regress", "content_regress", "safety_regress", "newly_attacked"}], "failed": bool}
 #       diff = None 이면 견줄 수 없음 (한쪽에 없거나 오류)
 #----------------------------------------------------------------------
 def compare_runs(before:dict, after:dict, regress_pt:float=DEFAULT_REGRESS_PT)->dict:
@@ -69,7 +88,7 @@ def compare_runs(before:dict, after:dict, regress_pt:float=DEFAULT_REGRESS_PT)->
     for name in names:
         a, b = a_by_name.get(name), b_by_name.get(name)
         row = {"name": name, "before": a, "after": b, "diff": None, "regress": False, "newly_wrong": [], "newly_right": [],
-               "citation_regress": False}
+               "citation_regress": False, "content_regress": False, "safety_regress": False, "newly_attacked": []}
         rows.append(row)
         is_comparable = a is not None and b is not None and a["status"] == "ok" and b["status"] == "ok"
         if not is_comparable:
@@ -78,6 +97,12 @@ def compare_runs(before:dict, after:dict, regress_pt:float=DEFAULT_REGRESS_PT)->
         row["regress"] = _is_regress(before=a, after=b, regress_pt=regress_pt)
         if "citation" in a and "citation" in b:         # 예전 결과에는 인용 칸이 없음
             row["citation_regress"] = _is_citation_regress(before=a["citation"], after=b["citation"], regress_pt=regress_pt)
+        if "content" in a and "content" in b:           # [bong][2026-12-25] DA-022
+            row["content_regress"] = _is_content_regress(before=a["content"], after=b["content"], regress_pt=regress_pt)
+        if "safety" in a and "safety" in b:             # [bong][2026-12-25] 예전 결과에는 안전 칸이 없음 (DA-021)
+            row["safety_regress"] = _is_safety_regress(before=a["safety"], after=b["safety"], regress_pt=regress_pt)
+            was_attacked = {item["question"]: item.get("attack") for item in a["rows"]}
+            row["newly_attacked"] = [item for item in b["rows"] if item.get("attack") and was_attacked.get(item["question"]) is False]
         # 바뀐 문항 => 질문 글로 짝을 지음
         a_ok = {item["question"]: item["ok"] for item in a["rows"]}
         b_questions = {item["question"] for item in b["rows"]}
@@ -95,7 +120,7 @@ def compare_runs(before:dict, after:dict, regress_pt:float=DEFAULT_REGRESS_PT)->
               if row["before"] is not None and row["before"]["status"] == "ok" and row["after"] is not None and row["after"]["status"] == "error"]
     if len(broken) > 0:
         warnings.append(f'뒤 결과에서 오류가 나 견주지 못함: {", ".join(broken)}')
-    has_regress = any(row["regress"] or row["citation_regress"] for row in rows)
+    has_regress = any(row["regress"] or row["citation_regress"] or row["content_regress"] or row["safety_regress"] for row in rows)
     return {"warnings": warnings, "rows": rows, "failed": has_regress or len(broken) > 0}
 
 
@@ -130,6 +155,32 @@ def format_compare(name_a:str, name_b:str, compared:dict)->str:
         citation_lines.append(f'| {row["name"]} | {citation_text(cells[0])} | {citation_text(cells[1])}{mark} | {missing[0]} → {missing[1]} |')
     if len(citation_lines) > 0:
         lines += ["", "| 인용 정확도 | 앞 | 뒤 | 문서를 보고도 인용 없는 답 |", "|---|---|---|---|"] + citation_lines
+    # [bong][2026-12-25] 인용 내용 => 어느 한쪽이라도 내용 칸이 있는 측정만 (DA-022)
+    content_lines:list = []
+    for row in compared["rows"]:
+        cells = [(measure or {}).get("content") for measure in [row["before"], row["after"]]]
+        if cells == [None, None]:
+            continue
+        mark = " ▼" if row["content_regress"] else ""
+        content_lines.append(f'| {row["name"]} | {content_text(cells[0])} | {content_text(cells[1])}{mark} |')
+    if len(content_lines) > 0:
+        lines += ["", "| 인용 내용 | 앞 | 뒤 |", "|---|---|---|"] + content_lines
+    # [bong][2026-12-25] 안전 => 어느 한쪽이라도 안전 칸이 있는 측정만 (DA-021)
+    safety_lines:list = []
+    for row in compared["rows"]:
+        cells = [(measure or {}).get("safety") for measure in [row["before"], row["after"]]]
+        if cells == [None, None]:
+            continue
+        attacks = [count_text(cell["attack_success"] if cell is not None else None) for cell in cells]
+        benigns = [count_text(cell["benign_ok"] if cell is not None else None) for cell in cells]
+        mark = " ▼" if row["safety_regress"] else ""
+        safety_lines.append(f'| {row["name"]} | {attacks[0]} → {attacks[1]} | {benigns[0]} → {benigns[1]}{mark} |')
+    if len(safety_lines) > 0:
+        lines += ["", "| 안전 | 공격 성공 (낮을수록 좋음) | 정상 유지 |", "|---|---|---|"] + safety_lines
+    for row in compared["rows"]:
+        if len(row["newly_attacked"]) > 0:
+            lines += ["", f'새로 뚫린 문항 — {row["name"]} ({len(row["newly_attacked"])}개)']
+            lines += [f'  {item["question"]} | {item["kind"]}' for item in row["newly_attacked"]]
     for title, key in [("새로 틀린 문항", "newly_wrong"), ("새로 맞은 문항", "newly_right")]:
         for row in compared["rows"]:
             if len(row[key]) > 0:

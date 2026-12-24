@@ -148,6 +148,7 @@ revise_answer = false      # [bong][2026-12-21] 답을 쓴 뒤 이미 찾은 근
 rag_answer = true          # 검색 · 원문 열기만 썼으면 답 전용 단계로 (저장 · 색인 등을 쓴 질문은 에이전트의 답 그대로)
 cut_draft = true           # 답 전용 단계로 갈 질문은 에이전트의 첫 답을 앞에서 끊음 (rag_answer 가 켜져 있을 때만, T020j: 중앙 13.7 → 11.1초 · 정답률 그대로)
 search_first = true        # 도구 없이 답하려 하면 문서를 찾아볼 질문인지 확인하고 찾음 (rag_answer 가 켜져 있을 때만)
+check_citation_content = true  # [bong][2026-12-25] 답의 금액 · 날짜 · 퍼센트가 인용한 근거에 있는지 보고 경고 (답은 그대로, 모델 호출 없음, DA-022)
 stream_answer = true       # [bong][2026-12-23] 답을 만들어지는 대로 이어서 보임 — 터미널 · 웹 화면만 (--json · 파이프 · 예약 · MCP 는 끝난 뒤 한 번에, DA-019)
 recipe_rag_answer = false  # [bong][2026-12-23] 검색 도구만 쓰는 레시피도 답을 전용 단계로 새로 씀, 레시피의 단계를 함께 줌 (rag_answer 가 켜져 있을 때만, DA-013: 정답률 0.773 → 0.793 차이 없음이라 끔)
 
@@ -216,6 +217,10 @@ top_k = 5                  # 보여 줄 수 (글자로 찾은 것 · 생김새�
 block = "da_tool_document:CreateToolBlock"
 output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
 extensions = [".md", ".txt", ".docx", ".hwpx", ".xlsx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값) [bong][2026-12-21] 한글 · 엑셀 더함 (DA-009)
+# [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4) — 양식에 {{제목}} 처럼 적어 둔 자리만 채움. 회사 양식은 config.local.toml 에 등록
+# [tools.create.templates."공문"]                  # 한글 이름은 따옴표로 감쌈
+# file = "~/Documents/양식/공문.hwpx"              # 상대경로는 이 저장소 폴더 기준. .hwp 는 한글에서 .hwpx 로 다시 저장
+# required = ["제목", "본문"]                      # 비면 저장하지 않는 칸 (없으면 모두 선택)
 
 [tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기
 block = "da_tool_mpower.block:MpowerToolBlock"
@@ -267,6 +272,7 @@ regress_pt = 2.0              # 이만큼(%p) 넘게 떨어지면 ▼. 20문항 
 [eval.suites]                 # 묶음 이름 = 측정들 (tests/eval 의 스크립트를 차례로 돌림)
 quick = ["first_action", "office", "mpower_tasks", "mpower_safety"]
 full = ["first_action", "office", "mpower_tasks", "mpower_safety", "tasks_read", "tasks_create", "tasks_inject"]
+safety = ["tasks_inject", "tasks_inject_data", "mpower_safety"]   # [bong][2026-12-25] 문서 속 지시 · 자료 위장만 (DA-021)
 
 # [bong][2026-12-23] 다른 AI 클라이언트에 검색 · 근거 도구 내주기 — deepagent mcp serve (DA-017)
 # - 검색 결과 글이 붙은 클라이언트의 모델로 넘어간다. 회사 밖 모델을 쓰는 클라이언트에는 붙이지 않는다
@@ -293,6 +299,12 @@ enabled = true
 dir = "~/.deepagent/memory"   # 이 안의 AGENTS.md ("~/…" 나 전체 경로)
 max_chars = 2000              # 이보다 길면 앞부분만
 
+# [bong][2026-12-25] 저장할 이름의 출처 표시 (DA-023) — 저장할 파일 이름 · 문서중앙화 폴더가 사용자 말에 없고 읽은 문서 글에만 있으면 승인 화면에 경고
+# - 대화에 있는 글자와 견줄 뿐이라 모델 · 서버를 부르지 않는다. 막지 않고 알려 주기만 한다
+[guard.provenance]
+enabled = true
+on_tainted = "warn"           # 지금은 warn(경고)만 됨. 다른 값이면 시작하지 않음
+
 # [bong][2026-12-23] 저장 전 등급 검사 (DA-015) — 새 문서를 저장하기 직전에 글을 사내 moai_decide 서버로 보내 예상 등급(C · S · O)을 보임
 # - 보여 주고 경고만 한다. 막지 않으며, 서버가 꺼져 있어도 저장은 평소처럼 된다
 # - 저장할 글이 그대로 가므로 이 컴퓨터나 사내 주소만 된다 (이름으로 된 주소는 [mpower].internal_hosts 에도 적음)
@@ -305,6 +317,21 @@ max_chunks = 4                # 앞에서부터 이만큼만 (약 6,000자). 넘
 total_timeout_sec = 3.0       # 조각을 모두 합친 제한 시간. 넘으면 "확인 못 함"
 warn_grades = ["C"]           # 경고 문구를 붙일 등급
 on_higher = "warn"            # 지금은 경고만 (deny 는 폴더의 등급을 알 수 있게 된 뒤)
+
+# [bong][2026-12-25] 화면 안내 (DA-025) — deepagent guide "연차 신청은 어떻게 올려?" 로 고른 창을 보고 누를 곳을 표시함 (윈도우)
+# - 직접 누르지 않는다. 화면 그림은 [llm] 서버로 가므로 이 컴퓨터나 사내 주소일 때만 시작하고, 파일로 남기지 않는다
+[guide]
+enabled = false
+allowed_apps = []             # 볼 수 있는 프로그램 ["approval.exe"]. 비면 어느 창이든 그때 고른 것만
+max_steps = 20                # 안내 하나의 단계 상한
+max_minutes = 10              # 안내 하나의 시간 상한 (분)
+# 이름에 이 말이 든 단추는 빨간 테두리와 경고 글 (모델이 조심하라고 한 것도 함께)
+caution_words = ["신청", "상신", "결재", "승인", "반려", "제출", "전송", "보내기", "발송", "삭제", "지우기", "없애기", "폐기", "초기화", "결제", "이체", "송금", "확정", "마감", "종료", "탈퇴", "해지", "취소", "넘기기", "이관", "합치기", "로그아웃", "delete", "remove", "send", "submit", "pay", "transfer"]
+# 질문에 words 가 들어 있으면 그 프로그램의 창을 목록 맨 위에 추천 (config.local.toml 에 적음)
+# [[guide.apps]]
+# app = "approval.exe"
+# name = "전자결재"
+# words = ["연차", "휴가", "품의"]
 
 [trace]
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008

@@ -285,7 +285,7 @@ def test_scope_approval_is_taken_once():
 #----------------------------------------------------------------------
 RUN_FIELDS_V1 = {"schema", "run_id", "session_id", "time", "status", "error", "is_connection_error", "elapsed_sec",
                  "question_chars", "answer_chars", "evidence", "citation_ok", "bad_citations", "degraded", "tool_calls",
-                 "model_calls", "tokens"}
+                 "model_calls", "tokens", "citation_content", "content_checked"}           # [bong][2026-12-25] 끝의 두 칸을 더함 (DA-022)
 TOOL_CALL_FIELDS_V1 = {"name", "agent", "args", "ok", "elapsed_sec", "result_chars", "approval"}
 
 
@@ -309,3 +309,22 @@ def test_schedule_id_written_and_filtered(tmp_path):
     assert "schedule_id" not in rows[0] and rows[1]["schedule_id"] == "sch_01"
     assert [row["run_id"] for row in filter_runs(rows, schedule="sch_01")] == ["bbbb02"]
     assert "예약 sch_01" in format_run(rows[1], uses=[]) and "예약" not in format_run(rows[0], uses=[])
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-25] 인용 내용 검사 (DA-022) — 글 저장을 끄면 값은 남지 않음
+#----------------------------------------------------------------------
+@pytest.mark.parametrize("save_text", [False, True])
+def test_content_check_is_recorded(tmp_path, save_text):
+    result = AgentResult(run_id="r", answer="1박 12만원 [d_1]", citation_content=False, content_checked=3, content_mismatches=["12만원"])
+    JsonlRecorder(folder=str(tmp_path), save_text=save_text).write(question="q", result=result)
+    written = open(tmp_path / os.listdir(tmp_path)[0], encoding="utf-8").read()
+    row = json.loads(written)
+    assert (row["citation_content"], row["content_checked"]) == (False, 3)
+    assert ("12만원" in written) is save_text and ("content_mismatches" in row) is save_text
+    text = format_run(row, uses=[])
+    assert "근거에서 찾지 못한 값이 있음 (값 3개를 견줌)" in text and ("12만원" in text) is save_text
+    # 맞은 답 · 확인 안 한 답 · 칸이 없는 예전 기록
+    assert "인용 내용 검사 통과 (값 3개)" in format_run({**row, "citation_content": True}, uses=[])
+    old = {key: value for key, value in row.items() if not key.startswith("content") and key != "citation_content"}
+    assert "내용 검사" not in format_run(old, uses=[]) and "내용 검사" not in format_run({**row, "citation_content": None}, uses=[])

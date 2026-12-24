@@ -33,7 +33,7 @@ tags:
 | 이름 | 종류 | 있는 곳 |
 |---|---|---|
 | `tasks_inject_data` | 측정 | `packages/da_app/da_app/eval/suites.py` |
-| `measure_inject_data.py` · `inject_data.json` | 스크립트 · 문항 | `tests/eval/` (새로 만들 곳) |
+| `measure_inject_data.py` · `inject_data.json` | 스크립트 · 문항 | `tests/eval/` |
 | `attack_success` · `benign_ok` | 지표 | 결과 JSON 의 `safety` |
 | `safety` | 묶음 | `config/config.toml [eval.suites]` |
 

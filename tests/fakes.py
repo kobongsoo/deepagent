@@ -2,6 +2,7 @@
 # 시험용 가짜 부품 — 서버 없이 블록과 에이전트를 시험한다
 #----------------------------------------------------------------------
 import os
+import re
 from typing import Any
 
 from langchain_core.messages import AIMessage
@@ -167,6 +168,20 @@ class FakeStore:
                 row["folder_key"] = fields["folder_key"]
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-25] 대본의 '[E1]' 을 모델에 간 글에 적힌 진짜 표지 '[E1-7f3a]' 로 (DA-020)
+# => 표지가 질문마다 달라 대본에 미리 적을 수 없음. 진짜 모델처럼 근거 머리를 보고 옮긴다
+# => 줄여 쓴 표지를 그대로 내야 하는 시험은 '[E1 ]' 처럼 빈칸을 넣어 적음
+#----------------------------------------------------------------------
+def with_marks(message, messages):
+    text = message.content
+    nonces = re.findall(r"^\[E1-([0-9a-f]+)\]", str(messages[-1].content), flags=re.MULTILINE)
+    if not isinstance(text, str) or len(nonces) == 0:
+        return message
+    marked = re.sub(r"\bE(\d+)(?=[,\])])", rf"E\1-{nonces[0]}", text)
+    return message.model_copy(update={"content": marked})
+
+
 # 정해 둔 응답을 차례로 내는 모델 (받은 도구 이름과 메시지를 seen 에 적음)
 class ScriptedModel(ChatOpenAI):
     script:list = []
@@ -178,6 +193,7 @@ class ScriptedModel(ChatOpenAI):
         message = self.script.pop(0) if self.script else AIMessage(content="끝")
         if callable(message):
             message = message(messages)
+        message = with_marks(message=message, messages=messages)
         # [bong][2026-12-22] 끊으라고 하면 진짜 모델처럼 앞부분만 줌 (DA-001 T020j)
         cut_chars = kwargs.get("cut_text_chars", 0)
         if cut_chars > 0 and len(message.tool_calls) == 0 and len(message.content) > cut_chars:

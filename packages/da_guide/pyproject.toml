@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_guide — 화면 안내 : 고른 창을 보고 누를 곳을 표시 (DA-025)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_guide
+#----------------------------------------------------------------------
+[project]
+name = "da_guide"
+version = "0.1.0"
+description = "deepagent 화면 안내 — 누를 곳을 표시만 함 (직접 누르지 않음)"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx", "pillow", "comtypes; sys_platform == 'win32'"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_guide", "da_guide.windows"]

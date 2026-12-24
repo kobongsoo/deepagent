@@ -198,6 +198,20 @@ def _prepare_grade_tool(config:dict):
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-25] 저장할 이름 · 폴더의 출처를 볼지 (DA-023, [guard.provenance])
+# => 막는 줄 알았는데 경고만 하는 일이 없게, warn 이 아닌 값이면 시작하지 않음
+# -out: is_enabled:bool (절이 없으면 True)
+#----------------------------------------------------------------------
+def check_provenance_settings(config:dict)->bool:
+    section = {"enabled": True, "on_tainted": "warn", **config.get("guard", {}).get("provenance", {})}
+    if not isinstance(section["enabled"], bool):
+        raise ConfigError(f'[guard.provenance].enabled 는 true · false 여야 함:{section["enabled"]!r}')
+    if section["on_tainted"] != "warn":
+        raise ConfigError(f'[guard.provenance].on_tainted 는 지금 "warn" 만 됨:{section["on_tainted"]!r}')
+    return section["enabled"]
+
+
+#----------------------------------------------------------------------
 # [bong][2026-12-24] 도면 · 사진을 색인하고 찾는지 (UI-001 2단계)
 # -out: media:dict = [store.uni.media] 절 (꺼져 있거나 저장 방식이 uni 가 아니면 None, 켰는데 값이 없으면 ConfigError)
 #----------------------------------------------------------------------
@@ -311,4 +325,10 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     recipe_dirs = config.get("recipes", {}).get("dirs")             # [bong][2026-12-23] 레시피 폴더는 목록 (DA-013)
     if isinstance(recipe_dirs, list) and all(isinstance(folder, str) for folder in recipe_dirs):
         config["recipes"]["dirs"] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in recipe_dirs]
+    # [bong][2026-12-25] 한글 양식 파일 (DA-009 US4) => 상대경로는 다른 값처럼 저장소 폴더 기준, 틀린 모양은 블록이 알림
+    templates = config["tools"].get("create", {}).get("templates", {})
+    if isinstance(templates, dict):
+        for setting in templates.values():
+            if isinstance(setting, dict) and isinstance(setting.get("file"), str) and setting["file"].strip() != "":
+                setting["file"] = os.path.normpath(os.path.join(root, os.path.expanduser(setting["file"].strip())))
     return config

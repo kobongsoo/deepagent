@@ -1,9 +1,11 @@
 #----------------------------------------------------------------------
 # 점검 — 서버 · DB · 파서 · tool calling 이 설정대로 되는지 하나씩 확인
 #----------------------------------------------------------------------
+import asyncio
 import io
 import json
 import os
+import sys
 import wave
 
 import httpx
@@ -107,10 +109,15 @@ async def _check_parser(app:App)->str:
 
 async def _check_tools(app:App)->str:
     names:list = []
+    problems:list = []
     for loaded in app.load_blocks():
         for spec in loaded.info.tools:
             names.append(spec.name)
-    return ", ".join(names)
+        problems.extend(loaded.block.problems())
+    detail = ", ".join(names)
+    for problem in problems:                            # [bong][2026-12-25] 못 쓰는 한글 양식 등 (DA-009 US4)
+        detail += f'\n      주의: {problem}'
+    return detail
 
 
 # 커넥터 프로그램 — 판과 약속 번호까지 보임. 꺼져 있어도 /connect 할 때 켜지므로 실패로 보지 않음
@@ -182,6 +189,66 @@ def _value_text(value)->str:
     return json.dumps(value, ensure_ascii=False)
 
 
+#######################################################################################################
+# [bong][2026-12-25] 화면 안내 점검 세 가지 (DA-025 FR-019) — 꺼져 있으면 '꺼짐' 한 줄만
+#######################################################################################################
+# 모델이 그림을 받는지 => 지어낸 작은 그림의 색을 물음 (사용자의 화면은 보내지 않음)
+async def _check_guide_model(app:App)->str:
+    from da_guide.picker import ModelPicker, to_data_url
+    from PIL import Image
+
+    from .guide_cli import check_guide_allowed, guide_settings
+    settings = guide_settings(app.config)
+    if not settings["enabled"]:
+        return "꺼짐 ([guide].enabled)"
+    check_guide_allowed(config=app.config, settings=settings)       # 밖의 주소면 그림을 보내기 전에 멈춤
+    llm = app.config["llm"]
+    picker = ModelPicker(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""), caution_words=())
+    content = [{"type": "text", "text": "이 그림은 무슨 색인가? 한 낱말로만 답하라."},
+               {"type": "image_url", "image_url": {"url": to_data_url(Image.new("RGB", (64, 64), "red"))}}]
+    try:
+        answer = await asyncio.to_thread(picker.ask, [{"role": "user", "content": content}])
+    finally:
+        picker.close()
+    if not any(word in answer.lower() for word in ["빨", "적색", "red"]):
+        raise RuntimeError("모델이 그림을 알아보지 못함 (그림을 받는 모델이어야 함)")
+    return f'{llm["model"]} — 그림을 받음'
+
+
+# 창을 찍을 수 있는지 · 단추 이름을 읽을 수 있는지 => 작업 표시줄이 아니라 지금 열린 창 하나로 보고, 결과에 제목은 적지 않음
+def _guide_windows()->tuple:
+    from da_guide.windows.window import WindowsScreen
+    source = WindowsScreen()
+    return source, source.list_windows()
+
+
+async def _check_guide_capture(app:App)->str:
+    if sys.platform != "win32":
+        return "윈도우에서만 씀"
+    from da_guide.types import GuideError
+    source, windows = _guide_windows()
+    for window in windows:
+        try:
+            source.grab(window)
+            return f'창을 찍을 수 있음 (열린 창 {len(windows)}개)'
+        except GuideError:                              # 관리자 권한 창일 수 있어 다음 창으로
+            continue
+    return "열린 창이 없어 확인하지 못함"
+
+
+async def _check_guide_elements(app:App)->str:
+    if sys.platform != "win32":
+        return "윈도우에서만 씀"
+    source, windows = _guide_windows()
+    counts = [len(source.read_elements(window)[0]) for window in windows]
+    if len(counts) == 0:
+        return "열린 창이 없어 확인하지 못함"
+    readable = sum(count > 0 for count in counts)
+    if readable == 0:
+        raise RuntimeError("열린 창에서 단추 이름을 읽지 못함 (표시 없이 말로만 안내함)")
+    return f'창 {len(counts)}개 가운데 {readable}개에서 단추 이름을 읽음'
+
+
 #----------------------------------------------------------------------
 # 모두 점검
 # -in : tracing_before = 시작할 때 켜져 있던 외부 추적 환경변수 이름들
@@ -190,7 +257,9 @@ def _value_text(value)->str:
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
               (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
-              ("사용자 지침", _check_memory)]
+              ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model)]
+    if app.config.get("guide", {}).get("enabled") is True:      # [bong][2026-12-25] DA-025
+        checks += [("화면 안내 창 찍기", _check_guide_capture), ("화면 안내 단추 이름", _check_guide_elements)]
     if "mpower" in app.config["tools"]["enabled"]:      # 쓰지 않는 사람에게는 보이지 않음
         checks.append(("문서중앙화 커넥터", _check_connector))
     rows = await _run_checks(app=app, checks=checks)

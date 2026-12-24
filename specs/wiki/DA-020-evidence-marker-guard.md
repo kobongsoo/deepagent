@@ -32,14 +32,15 @@ tags:
 
 | 이름 | 종류 | 있는 곳 |
 |---|---|---|
-| `make_nonce` · `neutralize` · `mark_pattern` | 순수 함수 | `packages/da_agent/da_agent/evidence_mark.py` (새로 만들 곳) |
+| `make_nonce` · `neutralize` · `mark_pattern` | 순수 함수 | `packages/da_agent/da_agent/evidence_mark.py` |
 | `_number_evidence` · `_restore_citations` | 표지 붙이기 · 되돌리기 | `packages/da_agent/da_agent/rag_answer.py` |
-| `UNSETTLED_TAIL` | 쓰는 중 덜 온 표지 거르기 | 같은 파일 |
+| `unsettled_tail` | 쓰는 중 덜 온 표지 거르기 | `packages/da_agent/da_agent/evidence_mark.py` |
 
 # 핵심 결정
 
 * 표지는 질문마다 새 무작위 값을 담고, 이번에 만든 표지만 문서 번호로 되돌린다.
 * 본문 · 제목 · 절 이름의 표지 모양 · 구획 표시 · 문서 번호 모양만 바꾸고 나머지 글은 그대로 둔다.
+* 무작위 값이 빠진 표지(`[E1]`)는 인정하지 않고 글자로 둔다. 지시문에도 이번 표지만 진짜라고 적는다.
 * 1단계는 답 전용 단계만. 도구 결과 감싸기는 측정한 뒤 정한다.
 * 끄는 설정을 두지 않는다.
 

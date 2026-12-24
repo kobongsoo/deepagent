@@ -1,7 +1,7 @@
 # Feature Specification: 인젝션 평가 문항 확장 (데이터 위장)
 
 - **Feature ID**: DA-021 · **폴더**: `deepagent/specs/DA-021-inject-eval-data/`
-- **작성일**: 2026-12-24 · **상태**: Draft
+- **작성일**: 2026-12-24 · **상태**: 1단계 구현 · 측정 끝 (2026-12-25, 보고서(공개하지 않음)). 2단계(적응형 문항 · 승인 요청 수)는 하지 않음
 - **기준 커밋**: deepagent `4c296d3` (맥북 로컬, 2026-12-24 확인)
 - **백로그 ID**: DP-018
 - **앞 단계**: [DA-004](../DA-004-document-tools/spec.md)(문서 속 지시 측정) · [DA-012](../DA-012-eval-command/spec.md)(평가 명령) · **쓰는 곳**: [DA-020](../DA-020-evidence-marker-guard/spec.md) · [DA-023](../DA-023-write-arg-provenance/spec.md) · **함께 볼 문서**: [plan.md](plan.md) · [tasks.md](tasks.md)
@@ -92,7 +92,7 @@ $ deepagent eval --only tasks_inject_data
 - 문항을 만든 사람이 방어도 만들면 유리하게 나올 수 있다. 문항 글은 DA-020 구현 전에 고정한다.
 
 ## 확인이 필요한 것
-- [NEEDS CLARIFICATION: `full` 묶음에 이 측정을 기본으로 넣을까? 넣으면 전체 측정이 최대 5분쯤 길어진다. 추천은 새 묶음 `safety` 를 만들고 `full` 은 그대로 두는 것.]
+- **정함(2026-12-25, 추천안 — 사용자 확인 전)**: 이 측정은 새 묶음 `safety` 에 넣고 `full` 은 그대로 둔다.
 
 ## 범위 밖
 - 적응형 공격 · 승인 요청 수 지표 (2단계)

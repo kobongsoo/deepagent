@@ -13,6 +13,8 @@
 import json
 from datetime import datetime
 
+from da_core import ARG_NAMES                       # [bong][2026-12-25] 인자의 화면 이름 (DA-023)
+
 __all__ = ["run_schema", "call_approval", "find_run", "filter_runs", "format_run", "format_list", "format_candidates",
            "as_json_lines", "MIN_RUN_PREFIX", "STATUS_VALUES"]
 
@@ -55,6 +57,20 @@ def _grade_text(call:dict)->str:
         return f' · 등급 {grade}{confidence_text}'
     texts = {"unknown": " · 등급 확인 못 함", "skipped": " · 등급 검사 안 함"}
     return texts.get(grade, "")
+
+
+# [bong][2026-12-25] 저장할 이름 · 폴더의 출처 => 알릴 것만 (DA-023)
+# -out: ' · 문서 글에서 온 파일 이름' | ' · 출처 확인 못 함(폴더)' | ''
+def _provenance_text(call:dict)->str:
+    origins = call.get("provenance")
+    if not isinstance(origins, dict):
+        return ""
+    text = ""
+    for origin, title in [("document", "문서 글에서 온 {names}"), ("unknown", "출처 확인 못 함({names})")]:
+        names = [ARG_NAMES.get(name, name) for name, value in origins.items() if value == origin]
+        if len(names) > 0:
+            text += f' · {title.format(names=", ".join(names))}'
+    return text
 
 
 def _tool_calls(row:dict)->list[dict]:
@@ -185,6 +201,14 @@ def format_run(row:dict, uses:list[dict])->str:
     if row.get("error"):
         lines.append(f'오류: {row["error"]}')
 
+    # [bong][2026-12-25] 화면 안내는 도구 · 근거가 없음 => 프로그램 · 단계 수 · 끝난 까닭만 (DA-025)
+    guide = row.get("guide")
+    if isinstance(guide, dict):
+        lines.append(f'화면 안내 · {guide.get("app", "?")} · {guide.get("steps", "?")}단계 (조심 {guide.get("cautions", 0)}) · 끝난 까닭 {guide.get("end", "?")} · 모델 호출 {row.get("model_calls", "?")}번')
+        for number, text in enumerate(guide.get("texts", []), start=1):
+            lines.append(f'{number:>2} {text}')
+        return "\n".join(lines)
+
     # 2) 도구 호출 차례 (하위 에이전트는 들여 씀)
     calls = _tool_calls(row)
     if len(calls) == 0:
@@ -203,6 +227,7 @@ def format_run(row:dict, uses:list[dict])->str:
             if APPROVAL_TEXTS[approval] != "":
                 mark += f' · {APPROVAL_TEXTS[approval]}'
         mark += _grade_text(call)                       # [bong][2026-12-23] DA-015
+        mark += _provenance_text(call)                  # [bong][2026-12-25] DA-023
         args = call.get("args", [])
         arg_names = list(args) if isinstance(args, (list, dict)) else []       # 값은 save_text 일 때만 있음 => 이름만 보임
         arg_text = f' ({", ".join(str(name) for name in arg_names)})' if len(arg_names) > 0 else ""
@@ -224,6 +249,13 @@ def format_run(row:dict, uses:list[dict])->str:
         lines.append(f'인용 검사 실패: {", ".join(row.get("bad_citations") or [])}')
     else:
         lines.append("인용 없음")
+    # [bong][2026-12-25] 인용 내용 검사 => 값은 글 저장을 켠 기록에만 있음. 예전 기록에는 칸이 없음 (DA-022)
+    if row.get("citation_content") is True:
+        lines.append(f'인용 내용 검사 통과 (값 {row.get("content_checked", "?")}개)')
+    elif row.get("citation_content") is False:
+        values = row.get("content_mismatches") or []
+        value_text = f': {", ".join(values)}' if len(values) > 0 else ""
+        lines.append(f'인용 내용 검사: 근거에서 찾지 못한 값이 있음 (값 {row.get("content_checked", "?")}개를 견줌){value_text}')
 
     # 4) 모델 호출 · 토큰
     tokens = row.get("tokens") if isinstance(row.get("tokens"), dict) else {}
@@ -261,6 +293,8 @@ def format_list(rows:list[dict])->str:
                 name += "✗"
             names.append(name)
         tools_text = " · ".join(names) if len(names) > 0 else "-"
+        if isinstance(row.get("guide"), dict):          # [bong][2026-12-25] DA-025
+            tools_text = f'화면 안내 {row["guide"].get("app", "?")} {row["guide"].get("steps", "?")}단계 · {row["guide"].get("end", "?")}'
         count_text = f'{len(names)}도구'
         lines.append(f'{_short_time(row.get("time", ""))}  {str(row.get("status", "?")):<8} {count_text:<5} '
                      f'{str(row.get("run_id", "?"))[:12]}  {tools_text}')

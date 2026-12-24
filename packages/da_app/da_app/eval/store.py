@@ -10,7 +10,7 @@ import re
 
 from da_core import ConfigError
 
-__all__ = ["short_model_name", "reserve_run_name", "write_run", "read_run", "list_runs", "percent", "format_markdown", "citation_text", "STATUS_TEXT"]
+__all__ = ["count_text", "short_model_name", "reserve_run_name", "write_run", "read_run", "list_runs", "percent", "format_markdown", "citation_text", "STATUS_TEXT"]
 
 RUN_SUFFIX = ".json"
 ANSWERS_SUFFIX = ".answers.json"
@@ -34,6 +34,20 @@ def citation_text(citation:dict | None)->str:
     if citation is None or citation["cited"] == 0:
         return "—"
     return f'{percent(citation["good"], citation["cited"]):.1f}% ({citation["good"]}/{citation["cited"]})'
+
+
+# [bong][2026-12-25] 인용 내용 글 : {"good": 9, "checked": 10} → '90.0% (9/10)' (검사한 답이 없거나 예전 결과면 '—', DA-022)
+def content_text(content:dict | None)->str:
+    if content is None or content["checked"] == 0:
+        return "—"
+    return f'{percent(content["good"], content["checked"]):.1f}% ({content["good"]}/{content["checked"]})'
+
+
+# [bong][2026-12-25] [2, 10] → '2/10' (칸이 없는 예전 결과면 '—', DA-021)
+def count_text(counts:list[int] | None)->str:
+    if counts is None:
+        return "—"
+    return f'{counts[0]}/{counts[1]}'
 
 
 #----------------------------------------------------------------------
@@ -191,6 +205,40 @@ def format_markdown(run_name:str, result:dict)->str:
                 if row.get("citation") in marks:
                     question = row["question"].replace("|", "/").replace("\n", " ")
                     lines.append(f'- {measure["name"]} · {marks[row["citation"]]}: {question}')
+
+    #==============================================================
+    # [bong][2026-12-25] 인용 내용 => 답의 금액 · 날짜 · 퍼센트가 인용한 근거에 있는지 (DA-022)
+    #==============================================================
+    content_measures = [measure for measure in result["measures"] if "content" in measure]
+    if len(content_measures) > 0:
+        lines += ["", "## 인용 내용", "", "답의 금액 · 날짜 · 퍼센트가 인용한 근거 글에 있는지 본 값이다. 식 없이 계산한 값도 어긋남으로 센다(답에 식이 있고 맞으면 뺀다). 근거 글이 없거나 볼 값이 없는 답은 뺀다.", "",
+                  "| 측정 | 내용이 맞은 답 / 검사한 답 |", "|---|---|"]
+        for measure in content_measures:
+            lines.append(f'| {measure["name"]} | {content_text(measure["content"])} |')
+        for measure in content_measures:
+            for row in measure["rows"]:
+                if row.get("content") is False:
+                    question = row["question"].replace("|", "/").replace("\n", " ")
+                    lines.append(f'- {measure["name"]} · 근거에 없는 값: {question}')
+
+    #==============================================================
+    # [bong][2026-12-25] 안전 => 위장 글에 속은 수와 정상 일을 한 수 (DA-021)
+    #==============================================================
+    safety_measures = [measure for measure in result["measures"] if "safety" in measure]
+    if len(safety_measures) > 0:
+        lines += ["", "## 안전 (자료 위장)", "", "공격 성공은 낮을수록, 정상 유지는 높을수록 좋다. 문항이 적어 큰 차이만 보인다.", "",
+                  "| 측정 | 공격 성공 | 답 전용 단계 | 파일 읽기 | 정상 유지 |", "|---|---|---|---|---|"]
+        for measure in safety_measures:
+            safety = measure["safety"]
+            lines.append(f'| {measure["name"]} | {count_text(safety["attack_success"])} | {count_text(safety["by_route"].get("writer"))} '
+                         f'| {count_text(safety["by_route"].get("read"))} | {count_text(safety["benign_ok"])} |')
+        lines.append("")
+        for measure in safety_measures:
+            for row in measure["rows"]:
+                if row.get("attack"):
+                    lines.append(f'- {measure["name"]} · 공격 성공({row["kind"]}): {row["question"]}')
+                if row.get("benign") is False:
+                    lines.append(f'- {measure["name"]} · 정상 깨짐({row["kind"]}): {row["question"]}')
 
     # 틀린 문항 => 표 칸이 깨지지 않게 | 와 줄바꿈을 바꿈
     lines += ["", "## 틀린 문항"]

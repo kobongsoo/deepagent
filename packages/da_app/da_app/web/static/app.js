@@ -251,6 +251,10 @@ function showAnswer(data, isError) {
   if (data.bad_citations && data.bad_citations.length > 0) {
     turn.body.appendChild(make("div", "notice", "[주의] 도구 결과에 없는 근거를 인용했습니다: " + data.bad_citations.join(", ")));
   }
+  // [bong][2026-12-25] 인용 내용 검사 (DA-022)
+  if (data.content_mismatches && data.content_mismatches.length > 0) {
+    turn.body.appendChild(make("div", "notice", "[주의] 인용한 근거에서 찾지 못한 값: " + data.content_mismatches.join(", ") + " — 계산한 값이 아니라면 원문을 확인하세요"));
+  }
   if (data.status === "limit") {
     turn.body.appendChild(make("div", "notice", "[주의] " + data.error + "에 걸려 답이 부족할 수 있습니다"));
   }
@@ -301,6 +305,12 @@ function showApproval(data) {
     title.appendChild(make("span", "grade-badge grade-" + data.grade.grade, names[data.grade.grade] || "예상 등급 " + data.grade.grade));
     for (const line of data.grade.lines) card.appendChild(make("div", "grade-line", line));
     if (data.grade.warn) card.classList.add("grade-warn");
+  }
+
+  // [bong][2026-12-25] 저장할 이름이 사용자 말이 아니라 문서 글에서 왔을 때 (DA-023) : 버튼 바로 위에 보이고 승인 버튼을 강조하지 않음
+  if (data.provenance) {
+    for (const line of data.provenance.lines) card.appendChild(make("div", "provenance-line", line));
+    card.classList.add("grade-warn");
   }
 
   const buttons = make("div", "approval-buttons");

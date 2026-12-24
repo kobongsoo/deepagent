@@ -1,7 +1,7 @@
 ---
 type: Spec
 title: "DA-009 한글(HWPX) · 엑셀(XLSX) 문서로 저장하기"
-description: 초안을 한글(.hwpx) · 엑셀(.xlsx)로 바꿔 내 PC(create_document)와 문서중앙화 내 폴더(mpower_save)에 저장. 2단계 공문 양식 칸 채우기, 나중에 양식에 맞춘 초안으로 확장.
+description: 초안을 한글(.hwpx) · 엑셀(.xlsx)로 바꿔 내 PC(create_document)와 문서중앙화 내 폴더(mpower_save)에 저장. 등록한 한글 양식의 칸 채우기(내 PC), 나중에 양식에 맞춘 초안으로 확장.
 resource: ../DA-009-hwpx-create/spec-v3.md
 sources:
 - id: s1
@@ -41,13 +41,15 @@ tags:
 | `markdown_to_hwpx` · `markdown_to_xlsx` | 변환 함수 | `hwpx_file.py` · `xlsx_file.py` (같은 폴더) |
 | `make_zip` · `ContentError` | zip · XML 공용 도우미 | `office_parts.py` (같은 폴더) |
 | `file_writer` | mpower_save 가 쓰는 포트 | `packages/da_tool_mpower/da_tool_mpower/save_block.py` |
-| `fill_template` | 양식 칸 채우기(2단계) | `packages/da_tool_document/da_tool_document/hwpx_template.py` |
+| `HwpxTemplate` | 양식 칸 찾기 · 채우기 | `packages/da_tool_document/da_tool_document/hwpx_template.py` |
+| `TemplateStore` | 등록한 양식 목록, 모델이 쓴 글을 칸으로 나누기 | `template_store.py` (같은 폴더) |
 | `[tools.create].extensions` · `templates` | 설정 | `config/config.toml` |
 
 # 핵심 결정
 
 * 새 블록 없이 create_document · mpower_save 에 형식을 더한다. 승인 · 새 파일만 · 덮어쓰기 없음 규칙은 그대로다.
 * 세 변환이 같은 Markdown 파서를 써서 승인 화면의 글과 파일이 맞게 한다. 엑셀은 표 밖의 글도 A열에 넣는다.
+* 양식은 `{{칸}}` 자리만 바꾸고 칸 밖 XML 은 그대로 둔다. 자리만 채운 말('미지정')은 저장 전에 돌려보낸다. 이름 · 요일 지어냄은 승인 화면에서 사람이 본다.
 * 엑셀에 수식을 만들지 않는다. `=` 로 시작하는 칸은 글자다.
 * 변환기는 표준 라이브러리만 쓰고 커넥터에 복사한다(DA-007). 엠파워 쪽 검사 · 확인 화면은 커넥터 MC-008.
 * pptx 는 보류, `.md` 는 이미 된다.

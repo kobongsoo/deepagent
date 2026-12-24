@@ -63,9 +63,38 @@ class JsonlRecorder:
             row["question"] = question
         else:
             del row["answer"]
+            del row["content_mismatches"]                           # [bong][2026-12-25] 어긋난 값도 답의 글 => 결과와 개수만 (DA-022)
             for tool_call in row["tool_calls"]:
                 tool_call["args"] = sorted(tool_call["args"])       # 값은 빼고 인자 이름만
                 tool_call.pop("grade_keywords", None)               # [bong][2026-12-23] 근거 낱말도 문서의 글 (DA-015)
+        self._append(row=row, now=now)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 화면 안내 하나 적기 (DA-025 FR-018)
+    # => 창 제목 · 질문 · 말풍선 글은 save_text 일 때만. 화면 그림은 어느 때도 받지 않음
+    # -in : run = da_guide 의 GuideRun (이 패키지는 da_guide 를 모르므로 칸만 읽음), started = 시작 시각
+    #------------------------------------------------------------------
+    def write_guide(self, run_id:str, question:str, title:str, run, started:datetime):
+        now = datetime.now().astimezone()
+        status = "error"
+        if run.end in ["done", "stopped"]:
+            status = "ok"
+        elif run.end in ["max_steps", "max_minutes"]:
+            status = "limit"
+        row = {"schema": RUN_SCHEMA_VERSION, "run_id": run_id, "source": "guide", "status": status, "time": now.isoformat(timespec="seconds"),
+               "started": started.isoformat(timespec="seconds"), "elapsed_sec": round((now - started).total_seconds(), 1), "question_chars": len(question),
+               "tool_calls": [], "model_calls": run.model_calls,
+               "guide": {"app": run.app, "steps": len(run.steps), "cautions": sum(step.is_caution for step in run.steps), "end": run.end}}
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
+        if self.save_text:
+            row["question"] = question
+            row["guide"]["title"] = title
+            row["guide"]["texts"] = [step.text for step in run.steps]
+        self._append(row=row, now=now)
+
+    # [bong][2026-12-25] 한 줄 붙이기 (write 에서 떼어 냄)
+    def _append(self, row:dict, now:datetime):
         try:
             os.makedirs(self.folder, exist_ok=True)
             file_path = os.path.join(self.folder, f'runs-{now:%Y%m%d}.jsonl')

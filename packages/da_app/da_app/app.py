@@ -18,7 +18,7 @@ from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
-from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, media_settings, store_backend, uni_store_settings
+from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, media_settings, store_backend, uni_store_settings
 from .grade_setup import make_grade_checker
 from .memory_file import load_memory, memory_settings, read_memory_file
 from .mpower_answer import IndexedReader
@@ -152,6 +152,7 @@ class App:
         self.mpower_reader = IndexedReader(reader=self.mpower, open_retriever=self.open_mpower_retriever, use_log=use_log,
                                            settings=config["tools"].get("mpower", {}))
 
+        self.check_provenance = check_provenance_settings(config)      # [bong][2026-12-25] 저장할 이름 · 폴더의 출처를 볼지 (DA-023)
         self.grade_checker = make_grade_checker(config)     # [bong][2026-12-23] 저장 전 등급 검사 (꺼져 있으면 None, DA-015)
         # [bong][2026-12-23] 이미 있는 문서의 등급 확인 도구가 쓸 검사기 => 주소 · 키는 같고 더 길게 봄 (DA-018)
         grade_tool = config["tools"].get("grade", {})
@@ -274,6 +275,7 @@ class App:
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
                         checkpointer=checkpointer, grade_checker=self.grade_checker,
                         read_memory=self._memory_reader(use_memory=use_memory),
+                        check_provenance=self.check_provenance,          # [bong][2026-12-25] DA-023
                         model_slots=model_slots)                # [bong][2026-12-24] 함께 쓸 동시 호출 자리 (DA-013 2단계)
 
     # 지침을 읽는 함수 고르기 (읽지 않을 때는 None)

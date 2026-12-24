@@ -37,8 +37,16 @@
 - [x] T018 deepagent · 커넥터 변환기를 같은 표본으로 해시 비교(SC-005) — 12-21: `tests/samples/office/hashes.json`(푼 내용 해시 32개)을 두 저장소가 함께 씀, 커넥터 사본과 파일 내용 비교 시험, 진짜 커넥터 연동 시험
 - [x] T019 (2026-12-21) 만들기 측정에 hwpx 5 · xlsx 5 · 엠파워 저장 4문항 — 18/24(75%), SC-006 미달. 저장을 시도한 18문항은 형식 · 위치 모두 맞음, 틀린 6문항은 검색 뒤 내용을 되물음 (보고서 2차 추가) — tests/eval/measure_office.py
 
-## Phase 7: US4 — 한글 양식 칸 채우기 (P2) — v2 T014~T018 그대로
-## Phase 8: US5 — 템플릿 목록 (P3) — v2 T019 그대로
+## Phase 7: US4 — 한글 양식 칸 채우기 (P2) — v2 T014~T018, 2026-12-25
+- [x] v2 T014 시험 양식 2종 — 실제 서식 대신 지어낸 공문 · 출장보고서를 코드로 만듦 — tests/hwpx_samples.py. 실제 한글 문서 103개로도 확인(저장소에 넣지 않음)
+- [x] v2 T015 시험 — tests/test_hwpx_template.py (57개)
+- [x] v2 T016 칸 채우기 — hwpx_template.py (`HwpxTemplate`)
+- [x] v2 T017 설정 읽기 · `create_document(template=)` — template_store.py · create_block.py
+- [x] v2 T018 양식 등록 방법 — 따로 README 를 두지 않고 사용설명서 4.12 에 적음
+- [x] 실제 모델 측정 — tests/eval/measure_template.py · report/한글양식채우기_평가보고서_20261225.md
+- [ ] 사내에서 실제로 쓰는 양식, 한글 편집기 · 윈도우에서 열기 확인 (사람)
+## Phase 8: US5 — 템플릿 목록 (P3) — v2 T019, 2026-12-25
+- [x] `deepagent tools` 에 양식 · 칸, 못 쓰는 양식의 까닭. `doctor` 에도 주의 — toolblock.py(`detail_lines` · `problems`) · cli.py · doctor.py
 
 ## Phase 9: Polish
 - [x] T020 사용설명서 4.12 에 한글 · 엑셀 절, 엠파워 저장 형식 — report/CLI_사용설명서_*.md

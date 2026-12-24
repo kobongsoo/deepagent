@@ -33,7 +33,7 @@ tags:
 | 이름 | 종류 | 있는 곳 |
 |---|---|---|
 | `ToolSpec.guarded_args` | 보호할 인자 이름 | `packages/da_core/da_core/contracts.py` |
-| `check_args` | 출처 견주기 | `packages/da_agent/da_agent/provenance.py` (새로 만들 곳) |
+| `check_args` | 출처 견주기 | `packages/da_agent/da_agent/provenance.py` |
 | `ProvenanceNote` | 결과 | `packages/da_core/da_core/contracts.py` |
 | `[guard.provenance]` | 설정 | `config/config.toml` |
 
@@ -42,6 +42,7 @@ tags:
 * 출처는 사용자 말 · 문서 글 · 모델이 지음 · 확인 못 함 네 가지. 문서 글일 때만 경고한다.
 * 사용자 지침 메모리와 레시피는 사용자 말, 하위 에이전트의 결과는 문서 글로 본다.
 * 대화 요약은 사용자 말로 보지 않는다.
+* 저장 도구 자신의 결과는 문서 글로 보지 않는다(방금 지은 이름을 되돌려 주므로).
 * 문서중앙화 저장은 승인 카드가 없어, 브라우저 확인 화면이 뜨기 전에 알린다.
 * 거부는 DA-021 로 잰 뒤 2단계에서 정한다.
 

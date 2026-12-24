@@ -12,6 +12,7 @@ from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock, ToolSpec, i
 
 # [bong][2026-12-21] 확장자로 변환기를 고르는 함수 (한글 · 엑셀 추가, DA-009)
 from .office_writer import WRITABLE_EXTENSIONS, ContentError, write_file
+from .template_store import TEMPLATE_EXTENSION, TemplateStore         # [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4)
 from .write_file import clean_file_name, resolve_output_dir, save_new_file
 
 __all__ = ["CreateToolBlock"]
@@ -21,60 +22,97 @@ DEFAULT_EXTENSIONS = WRITABLE_EXTENSIONS          # 만들 수 있는 형식 전
 # [bong][2026-12-21] 승인 화면에 보일 형식 이름 (DA-009)
 KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑셀 시트"}
 
+# [bong][2026-12-25] 등록한 양식이 있을 때만 도구 설명 뒤에 붙이는 글 (DA-009 US4)
+# => 양식을 쓰지 않는 설치에서는 도구 설명 · 인자가 예전과 똑같다 (모델의 도구 고르기가 흔들리지 않게)
+TEMPLATE_GUIDE = """
+    template: 정해진 양식으로 쓸 때만 넣는 양식 이름. 사용자가 아래 양식의 문서를 파일로 달라고 하면 그 양식을 쓰고, 아니면 비워 둔다.
+        양식을 쓰면 파일은 .hwpx 이고, content 는 칸마다 '## 칸이름' 줄을 쓰고 그 아래에 그 칸에 들어갈 글만 쓴다.
+        칸 안의 소제목은 '###', 표는 넣을 수 없다.
+        사용자가 알려 주지 않은 이름 · 기관 · 담당자 · 붙임 칸은 '## 칸이름' 줄까지 통째로 뺀다. 빠진 칸은 양식에 빈칸으로 남는다.
+        쓸 수 있는 양식:
+"""
+
 
 class CreateToolBlock(ToolBlock):
 
     def __init__(self):
         self.output_dir:str = ""                    # build_tools 에서 정함
         self.extensions:list[str] = []
+        self.templates = TemplateStore(settings={})             # [bong][2026-12-25] 등록한 한글 양식들 (DA-009 US4)
 
     def info(self)->BlockInfo:
-        create_spec = ToolSpec(name="create_document", side_effect="write", for_subagents=False, review_arg="content")     # [bong][2026-12-23] review_arg : DA-015
+        create_spec = ToolSpec(name="create_document", side_effect="write", for_subagents=False, review_arg="content",     # [bong][2026-12-23] review_arg : DA-015
+                               guarded_args=["file_name"])                      # [bong][2026-12-25] DA-023 (저장 폴더는 설정이 정하고 인자에 없음)
         return BlockInfo(name="create", description="새 문서를 파일로 저장", tools=[create_spec])
 
     def prompt_rules(self)->str:
         # 비워 둠 => 언제 쓰는지는 도구 설명에만 적는다 (이유는 read_block.py 와 같음)
         return ""
 
+    # [bong][2026-12-25] deepagent tools 에 보일 양식 목록 (DA-009 US5)
+    def detail_lines(self)->list[str]:
+        return [f'양식: {line}' for line in self.templates.lines()]
+
+    # [bong][2026-12-25] 못 쓰는 양식 => deepagent doctor · tools 가 알림
+    def problems(self)->list[str]:
+        return list(self.templates.problems)
+
     #------------------------------------------------------------------
     # 저장하기 전 검사 => 승인을 묻기 전과 저장 직전에 똑같이 쓴다
     # -in : file_name = '안내문', content = '# 안내…'
     # -out: (name:str = '안내문.md', data:bytes = 저장할 파일 내용, error:str = '' 또는 거부 이유)
     # [bong][2026-12-19] .docx 면 워드 파일로 바꿈 => 못 바꾸는 글이면 승인을 묻기 전에 알 수 있게 여기서 바꾼다
+    # [bong][2026-12-25] -option : template = '공문' 이면 그 양식의 칸을 채움 (default='' → 새 문서, DA-009 US4)
+    #                    -out: note:str = 승인 화면에 보일 양식 설명 (양식을 쓰지 않으면 '')
     #------------------------------------------------------------------
-    def _prepare(self, file_name:str, content:str)->tuple[str, bytes, str]:
-        name, error = clean_file_name(file_name=file_name, extensions=self.extensions)
+    def _prepare(self, file_name:str, content:str, template:str="")->tuple[str, bytes, str, str]:
+        name, data, error, note = "", b"", "", ""
+        is_template = template.strip() != ""
+        extensions = self.extensions
+        if is_template:                             # 양식은 한글 파일뿐 => 확장자를 빼면 .hwpx, 다른 확장자는 거부
+            extensions = [TEMPLATE_EXTENSION]
+        name, error = clean_file_name(file_name=file_name, extensions=extensions)
         if error != "":
-            return "", b"", error
+            return "", b"", error, ""
         text = content.replace("\r\n", "\n")
         if text.strip() == "":
-            return "", b"", "저장할 내용이 비어 있습니다."
+            return "", b"", "저장할 내용이 비어 있습니다.", ""
         if any(is_hidden_character(character) for character in text):
-            return "", b"", "내용에 화면에 보이지 않는 제어 글자가 있어 저장하지 않았습니다."
+            return "", b"", "내용에 화면에 보이지 않는 제어 글자가 있어 저장하지 않았습니다.", ""
         if os.path.lexists(os.path.join(self.output_dir, name)):
-            return "", b"", f'같은 이름의 파일이 이미 있어 저장하지 않았습니다: {name} — 덮어쓸 수 없습니다. 다른 이름을 사용자에게 물어보세요.'
+            return "", b"", f'같은 이름의 파일이 이미 있어 저장하지 않았습니다: {name} — 덮어쓸 수 없습니다. 다른 이름을 사용자에게 물어보세요.', ""
         if not text.endswith("\n"):
             text += "\n"
         # [bong][2026-12-21] 형식마다 변환기를 고르는 것은 write_file 이 함 (.hwpx · .xlsx 추가, DA-009)
         try:
-            data = write_file(name=name, text=text)
+            if is_template:
+                filled = self.templates.fill(name=template, text=text)
+                data = filled.data
+                note = f"양식 '{nfc(template.strip())}' 의 칸 {len(filled.filled_fields)}개를 채움"
+                if len(filled.empty_fields) > 0:
+                    note += f' (비워 둔 칸: {", ".join(filled.empty_fields)})'
+            else:
+                data = write_file(name=name, text=text)
         except ContentError as e:                   # 사용자에게 보여도 되는 까닭 (엑셀 칸 글자 수 넘음 등)
-            return "", b"", str(e)
+            return "", b"", str(e), ""
         except ValueError:                          # 파일에 넣을 수 없는 글자 (짝이 깨진 이모지 등)
-            return "", b"", "내용에 파일로 저장할 수 없는 글자가 있어 저장하지 않았습니다."
-        return name, data, ""
+            return "", b"", "내용에 파일로 저장할 수 없는 글자가 있어 저장하지 않았습니다.", ""
+        return name, data, "", note
 
     #------------------------------------------------------------------
     # 승인받을 이유 => 저장할 수 없는 호출이면 묻지 않음 (도구가 오류로 알리고 끝남)
     #------------------------------------------------------------------
     def approval_reason(self, tool_name:str, args:dict, user_texts:list[str])->str:
         content = str(args.get("content") or "")
-        name, data, error = self._prepare(file_name=str(args.get("file_name") or ""), content=content)
+        name, data, error, note = self._prepare(file_name=str(args.get("file_name") or ""), content=content,
+                                                template=str(args.get("template") or ""))
         if error != "":
             return ""
         kind = ""
         kind_name = KIND_NAMES.get(os.path.splitext(name)[1].lower(), "")     # [bong][2026-12-21] 한글 · 엑셀도 (DA-009)
-        if kind_name != "":
+        if note != "":                              # [bong][2026-12-25] 양식을 채운 파일 (DA-009 US4)
+            kind = f', {note}'
+        elif kind_name != "":
             kind = f', 아래 글을 {kind_name}로 바꿔 저장'
         if name.lower().endswith(".xlsx"):
             kind += " — 표는 칸으로, 표 밖의 글은 A열에 한 줄씩, 계산식은 만들지 않음"
@@ -88,15 +126,17 @@ class CreateToolBlock(ToolBlock):
         if len(self.extensions) == 0 or has_unknown:
             raise ConfigError(f'[tools.create].extensions 에는 {" · ".join(DEFAULT_EXTENSIONS)} 만 적을 수 있음:{self.extensions}')
 
-        @tool
-        async def create_document(file_name:str, content:str)->str:
-            """사용자가 파일로 저장하라고 할 때만, 새 문서를 파일로 저장한다. 있는 파일은 고치거나 지울 수 없다.
+        # [bong][2026-12-25] 등록한 한글 양식 읽기 => 못 쓰는 양식은 그것만 끄고 알림 (DA-009 US4)
+        self.templates = TemplateStore(settings=context.settings.get("templates", {}))
+        has_templates = len(self.templates.names()) > 0
+        if has_templates and TEMPLATE_EXTENSION not in self.extensions:
+            raise ConfigError(f'[tools.create].templates 를 쓰려면 extensions 에 {TEMPLATE_EXTENSION} 가 있어야 함')
+        for problem in self.templates.problems:
+            context.notify(f'[주의] {problem}')
 
-            Args:
-                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx — 엑셀은 표 중심 문서에)
-                content: 저장할 Markdown 내용 전체
-            """
-            name, data, error = self._prepare(file_name=file_name, content=content)
+        # 검사 → 저장 (양식이 있을 때와 없을 때의 도구가 함께 씀)
+        async def save(file_name:str, content:str, template:str)->str:
+            name, data, error, _ = self._prepare(file_name=file_name, content=content, template=template)
             if error != "":
                 return f'오류: {error}'
             try:
@@ -109,4 +149,28 @@ class CreateToolBlock(ToolBlock):
             context.notify(f'[저장] {nfc(path)}')
             return f'저장했습니다: {nfc(path)} — 색인은 하지 않았습니다. 사용자에게 저장한 경로를 알려 주세요.'
 
-        return [create_document]
+        @tool
+        async def create_document(file_name:str, content:str)->str:
+            """사용자가 파일로 저장하라고 할 때만, 새 문서를 파일로 저장한다. 있는 파일은 고치거나 지울 수 없다.
+
+            Args:
+                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx — 엑셀은 표 중심 문서에)
+                content: 저장할 Markdown 내용 전체
+            """
+            return await save(file_name=file_name, content=content, template="")
+
+        if not has_templates:
+            return [create_document]
+
+        #==============================================================
+        # [bong][2026-12-25] 양식이 있을 때 => 같은 이름의 도구에 template 인자를 더함 (DA-009 US4)
+        #==============================================================
+        description = create_document.description + TEMPLATE_GUIDE
+        for line in self.templates.lines():
+            description += f'        - {line}\n'
+
+        @tool("create_document", description=description)
+        async def create_with_template(file_name:str, content:str, template:str="")->str:
+            return await save(file_name=file_name, content=content, template=template)
+
+        return [create_with_template]

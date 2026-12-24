@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 
 from ..config import EVAL_BASE_URL_ENV, EVAL_MEMORY_ENV, EVAL_MODEL_ENV
-from .adapters import adapt, summarize
+from .adapters import adapt, safety_text, summarize
 from .store import percent, write_run
 from .suites import Measure, script_path
 
@@ -145,6 +145,9 @@ def run_measures(measures:list[Measure], run:dict, script_dir:str, out_dir:str, 
         write_run(out_dir=out_dir, run_name=run_name, result=result, keep_answers=keep_answers)
         if row["status"] == "ok":
             notify(f'      {row["good"]}/{row["total"]}  {percent(row["good"], row["total"]):.1f}%  {row["seconds"]:.0f}초')
+            if "safety" in row:                         # [bong][2026-12-25] DA-021
+                for line in safety_text(row["safety"]):
+                    notify(f'      {line}')
         else:
             last_line = row["error"].split("\n")[-1]
             notify(f'      {"건너뜀" if row["status"] == "skipped" else "오류"}: {last_line}')

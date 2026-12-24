@@ -58,6 +58,14 @@ class ToolBlock:
     async def answer_hits(self, scope, query:str)->list | None:
         return None
 
+    # [bong][2026-12-25] deepagent tools 에서 도구 설명 아래에 더 보일 줄들 (등록한 양식 등, DA-009 US5)
+    def detail_lines(self)->list[str]:
+        return []
+
+    # [bong][2026-12-25] 블록은 켜졌지만 일부를 못 쓰는 까닭들 => deepagent doctor · tools 가 알림
+    def problems(self)->list[str]:
+        return []
+
     # 시스템 프롬프트에 더할 사용 규칙 ('- …' 줄들)
     def prompt_rules(self)->str:
         return ""

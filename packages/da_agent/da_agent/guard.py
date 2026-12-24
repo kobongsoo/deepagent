@@ -12,12 +12,13 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
-from da_core import GradeNote, RunScope, ToolCallRecord, ToolSpec, current_scope, grade_lines
+from da_core import GradeNote, RunScope, ToolCallRecord, ToolSpec, current_scope, grade_lines, provenance_lines
 
 # [bong][2026-12-22] 버려질 첫 답 끊기 (DA-001 T020j)
 from .answer_stream import AgentText, pick_mode      # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import is_draft_cut
 from .memory_prompt import memory_section
+from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
 from .rag_answer import is_rag_only, needs_search
 
 __all__ = ["RunGuard", "review_grade"]
@@ -240,12 +241,13 @@ class RunGuard(AgentMiddleware):
     # -option : cut_draft = True 면 답 전용 단계로 갈 질문의 첫 답을 끊음 (T020j, default=False)
     # -option : allowed = [bong][2026-12-23] 레시피로 돌 때 쓸 수 있는 도구 이름들 (None 이면 제한 없음), recipe_name = 그 이름 (DA-013)
     # -option : settings = [bong][2026-12-23] [agent] 설정 => 만들어지는 글을 보여도 되는지 고름 (DA-019)
+    # -option : check_provenance = [bong][2026-12-25] True 면 승인을 여기서 묻지 않는 저장(문서중앙화)의 이름 · 폴더 출처를 봄, recipe_steps = 레시피의 단계 (사용자 말로 봄, DA-023)
     # -option : reserve = 남겨 둘 모델 호출 수 (default=0) => 하위 에이전트는 주 에이전트가 답할 몫을 남긴다
     #------------------------------------------------------------------
     def __init__(self, agent_name:str, max_model_calls:int, max_tool_calls:int, specs:dict[str, ToolSpec],
                  notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
                  cut_draft:bool=False, grade_checker=None, allowed:set[str] | None=None, recipe_name:str="",
-                 settings:dict | None=None):
+                 settings:dict | None=None, check_provenance:bool=False, recipe_steps:str=""):
         super().__init__()
         self.agent_name = agent_name
         self.max_model_calls = max_model_calls - reserve
@@ -258,6 +260,8 @@ class RunGuard(AgentMiddleware):
         self.recipe_name = recipe_name
         self.settings = settings if settings is not None else {}
         self.grade_checker = grade_checker              # [bong][2026-12-23] 저장 전 등급 검사기 (없으면 None, DA-015)
+        self.check_provenance = check_provenance
+        self.recipe_steps = recipe_steps
 
     #------------------------------------------------------------------
     # 모델 호출마다 => 마지막 한 번은 도구를 빼고 불러, 빈손으로 끝나지 않고 답하게 한다
@@ -451,6 +455,17 @@ class RunGuard(AgentMiddleware):
             if grade is not None:
                 for line in grade_lines(grade):
                     self.notify(f'       {line}')
+        #==============================================================
+        # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023) => 등급과 같은 길 : 승인을 물은 도구는 그때 본 것을 꺼내고,
+        # 문서중앙화 저장은 확인 화면이 뜨기 전에 여기서 보고 알림
+        #==============================================================
+        provenance = scope.take_provenance(name=name, args=args)
+        is_external = spec is not None and spec.side_effect == "external"
+        if provenance is None and is_external and self.check_provenance:
+            provenance = check_call(spec=spec, args=args, messages=request.state.get("messages", []), specs=self.specs,
+                                    memory_text=scope.memory_text, extra_user_text=self.recipe_steps)
+            for line in provenance_lines(note=provenance, args=args):
+                self.notify(f'       {line}')
         is_outside_budget = spec is not None and spec.outside_time_budget
         start_time = time.monotonic()
         if is_outside_budget:
@@ -484,6 +499,8 @@ class RunGuard(AgentMiddleware):
         record = ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=is_ok, elapsed_sec=round(elapsed_sec, 2),
                                 result_chars=result_chars, approval=approval)
         record.set_grade(grade)                                     # [bong][2026-12-23] DA-015
+        if provenance is not None:                                  # [bong][2026-12-25] DA-023
+            record.provenance = dict(provenance.origins)
         scope.tool_calls.append(record)
         self.notify(f'       → {name} {"완료" if is_ok else "실패"} · {elapsed_sec:.1f}초')
         return result

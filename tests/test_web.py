@@ -105,6 +105,7 @@ async def test_ask_sends_progress_then_answer_and_keeps_conversation(setup):
     assert kinds(events).index("tool_start") < kinds(events).index("tool_end") < kinds(events).index("answer")
     answer = events[-1]["data"]
     assert answer["answer"] == f'1박 7만원입니다 [{doc_id}]' and answer["citation_ok"] is True
+    assert answer["content_mismatches"] == []
     assert answer["evidence"][0]["doc_id"] == doc_id and answer["run"] == run_id
     assert setup.terminal == []                          # 알림은 모두 탭으로 (터미널로 새지 않음)
     first_session = tab.agent_session_id
@@ -596,3 +597,10 @@ async def test_http_recipes(setup, tmp_path):
         for body, code in [({"question": "x", "recipe": 3}, 400), ({"question": "x", "recipe": "없음"}, 400), ({"question": "", "recipe": ""}, 400),
                            ({"question": "", "recipe": "확인"}, 202)]:
             assert (await client.post(f'{server.base}/api/sessions/{session}/ask', json=body)).status_code == code, body
+
+
+# [bong][2026-12-25] 인용한 근거에 없는 값은 답 글과 따로 보냄 (DA-022)
+def test_answer_data_has_content_mismatches():
+    from da_app.web.session import answer_data
+    data = answer_data(AgentResult(answer="1박 12만원 [d_1]", citation_content=False, content_mismatches=["12만원"]))
+    assert data["answer"] == "1박 12만원 [d_1]" and data["content_mismatches"] == ["12만원"]

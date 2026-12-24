@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .contracts import Evidence, GradeNote, SearchHit, ToolCallRecord
+from .contracts import Evidence, GradeNote, ProvenanceNote, SearchHit, ToolCallRecord
 
 __all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key"]
 
@@ -40,6 +40,9 @@ class RunScope:
 
     # [bong][2026-12-22] 이번 질문에서 찾은 조각 글 => 답 전용 단계가 근거로 씀 (DA-001 T020h)
     hits:list[SearchHit] = field(default_factory=list)
+
+    # [bong][2026-12-25] 답 전용 단계가 실제로 본 근거 (같은 절로 넓힌 글) => 그 답을 썼을 때만 채움. 비어 있으면 hits 가 답의 근거 (DA-022)
+    answer_hits:list[SearchHit] = field(default_factory=list)
 
     # [bong][2026-12-22] 쓰다가 끊은 답을 마저 쓰는 함수 (DA-001 T020j) => None 이면 끊은 답이 없음
     finish_draft:Callable | None = None
@@ -76,11 +79,21 @@ class RunScope:
     # [bong][2026-12-23] 승인을 물을 때 본 등급도 같은 열쇠로 둠 => 도구가 돌 때 꺼내 기록 (DA-015)
     approved_grades:dict[str, list[GradeNote]] = field(default_factory=dict)
 
-    def note_approved(self, name:str, args:dict, grade:GradeNote | None=None):
+    # [bong][2026-12-25] 승인을 물을 때 본 출처도 같은 열쇠로 (DA-023)
+    approved_provenances:dict[str, list[ProvenanceNote]] = field(default_factory=dict)
+
+    def note_approved(self, name:str, args:dict, grade:GradeNote | None=None, provenance:ProvenanceNote | None=None):
         key = approval_key(name=name, args=args)
         self.approved_calls[key] = self.approved_calls.get(key, 0) + 1
         if grade is not None:
             self.approved_grades.setdefault(key, []).append(grade)
+        if provenance is not None:
+            self.approved_provenances.setdefault(key, []).append(provenance)
+
+    # [bong][2026-12-25] 승인을 물을 때 본 출처 (없으면 None, 한 번 꺼내면 지움, DA-023)
+    def take_provenance(self, name:str, args:dict)->ProvenanceNote | None:
+        notes = self.approved_provenances.get(approval_key(name=name, args=args), [])
+        return notes.pop(0) if len(notes) > 0 else None
 
     # [bong][2026-12-23] 등급을 확인하는 도구가 본 등급 => 도구가 끝난 뒤 가드가 꺼내 기록 (DA-018)
     def note_grade(self, name:str, args:dict, grade:GradeNote):

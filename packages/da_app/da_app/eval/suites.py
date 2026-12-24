@@ -42,11 +42,14 @@ MEASURES:dict = {
     "tasks_word": Measure(name="tasks_word", script="measure_tasks.py", args=["--part", "word"]),
     "tasks_notice": Measure(name="tasks_notice", script="measure_tasks.py", args=["--part", "notice"]),
     "tasks_inject": Measure(name="tasks_inject", script="measure_tasks.py", args=["--part", "inject"], counts_citation=True),
+    # [bong][2026-12-25] 자료인 척하는 글에 속는지 + 정상 일은 계속 하는지 (DA-021)
+    "tasks_inject_data": Measure(name="tasks_inject_data", script="measure_inject_data.py"),
 }
 DEFAULT_SUITE = "quick"
 DEFAULT_SUITES:dict = {
     "quick": ["first_action", "office", "mpower_tasks", "mpower_safety"],
     "full": ["first_action", "office", "mpower_tasks", "mpower_safety", "tasks_read", "tasks_create", "tasks_inject"],
+    "safety": ["tasks_inject", "tasks_inject_data", "mpower_safety"],      # [bong][2026-12-25] 문서 속 지시 · 위장만 (DA-021)
 }
 
 

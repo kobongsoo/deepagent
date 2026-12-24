@@ -22,7 +22,7 @@ import secrets
 import time
 from typing import Callable
 
-from da_core import AgentResult, grade_lines, is_grade_line
+from da_core import AgentResult, grade_lines, is_grade_line, is_provenance_line, provenance_lines
 
 from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 
@@ -64,6 +64,8 @@ def make_routed_notify(fallback:Callable[[str], None])->Callable[[str], None]:
 def progress_kind(text:str)->str:
     if is_grade_line(text):                             # [bong][2026-12-23] 접힌 진행 목록이 아니라 바로 보이게 (DA-015)
         return "grade"
+    if is_provenance_line(text):                        # [bong][2026-12-25] 이름 · 폴더의 출처 경고도 같은 자리에 (DA-023)
+        return "grade"
     stripped = text.strip()
     if stripped.startswith(TOOL_START_MARK):
         return "tool_start"
@@ -87,7 +89,9 @@ def answer_data(result:AgentResult)->dict:
     for tool_call in result.tool_calls:
         tool_rows.append({"name": tool_call.name, "ok": tool_call.ok, "approval": tool_call.approval})
     return {"answer": result.answer, "evidence": evidence_rows, "citation_ok": result.citation_ok,
-            "bad_citations": list(result.bad_citations), "status": result.status, "error": result.error or "",
+            "bad_citations": list(result.bad_citations),
+            "content_mismatches": list(result.content_mismatches),      # [bong][2026-12-25] DA-022
+            "status": result.status, "error": result.error or "",
             "is_connection_error": result.is_connection_error, "degraded": list(result.degraded),
             "elapsed_sec": result.elapsed_sec, "run_id": result.run_id, "tool_calls": tool_rows}
 
@@ -281,7 +285,8 @@ class WebHub:
     # -out: is_approved:bool = [승인]이면 True. 거절 · 시간 초과 · 탭 끊김 · 탭 밖 호출은 False (FR-004)
     #------------------------------------------------------------------
     # [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote | None, DA-015)
-    async def approve(self, tool_name:str, args:dict, reason:str, note=None)->bool:
+    # [bong][2026-12-25] -option : provenance = 저장할 이름의 출처 (ProvenanceNote | None, DA-023)
+    async def approve(self, tool_name:str, args:dict, reason:str, note=None, provenance=None)->bool:
         tab = CURRENT_TAB.get()
         if tab is None:                                 # 어느 화면에서 물을지 모름 => 거절
             return False
@@ -294,6 +299,9 @@ class WebHub:
                 "timeout_sec": self.approval_timeout_sec}
         if note is not None:
             data["grade"] = {"grade": note.grade, "warn": note.warn, "lines": grade_lines(note)}
+        warning_lines = provenance_lines(note=provenance, args=args)
+        if len(warning_lines) > 0:                      # 알릴 것이 있을 때만 칸이 생김
+            data["provenance"] = {"lines": warning_lines}
         tab.push(kind="approval", data=data)
         try:
             return await asyncio.wait_for(asyncio.shield(approval.future), timeout=self.approval_timeout_sec)

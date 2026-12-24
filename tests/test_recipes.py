@@ -8,13 +8,14 @@ import unicodedata
 from types import SimpleNamespace
 
 import pytest
+import re
 from langchain_core.messages import AIMessage
 
 from da_adapters import JsonlRecorder, read_runs
 from da_agent import DocAgent
 from da_agent.agent import NO_TOOL_ANSWER_NOTICE
 from da_agent.guard import NO_TOOL_NOTICE, RECIPE_NOTICE
-from da_agent.rag_answer import WRITER_PROMPT
+from da_agent.rag_answer import writer_prompt
 from da_app import cli
 from da_app.app import App
 from da_app.config import DEFAULT_CONFIG_PATH, load_config
@@ -356,7 +357,7 @@ async def test_writer_follows_recipe(setup):
     result = await setup.agent(*script, recipe=rule("search_docs", steps=steps), rag_answer=True).ask("'확인' 레시피를 실행해 줘", topic="숙박비 한도")
     assert result.answer == f'| 한도 | 7만원 [{doc_id}] |' and result.route == "rag" and result.citation_ok is True
     prompt, request = [message.text for message in setup.model.seen[-1]["messages"]]
-    assert "[레시피 단계]\n" + steps in prompt and prompt.index("근거 번호를 [E1]") < prompt.index("[레시피 단계]")
+    assert "[레시피 단계]\n" + steps in prompt and prompt.index("근거 번호를 [E1-") < prompt.index("[레시피 단계]")
     assert request.endswith("[질문]\n숙박비 한도") and "레시피" not in request
 
 
@@ -376,7 +377,8 @@ async def test_writer_needs_question(setup):
 async def test_writer_without_recipe_unchanged(setup):
     await setup.indexer.index(f'{setup.root}/규정', ["all"])
     await setup.agent(call("search_docs", query="숙박비"), AIMessage(content="초안"), AIMessage(content="7만원 [E1]"), rag_answer=True).ask("숙박비 한도")
-    assert setup.model.seen[-1]["messages"][0].text == WRITER_PROMPT
+    prompt, request = [message.text for message in setup.model.seen[-1]["messages"]]
+    assert prompt == writer_prompt(re.search(r"\[E1-([0-9a-f]{4})\]", request).group(1))        # [bong][2026-12-25] DA-020
 
 
 #######################################################################################################

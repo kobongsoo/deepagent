@@ -7,7 +7,7 @@ name = "da_app"
 version = "0.1.0"
 description = "deepagent 설정 읽기 · 블록 등록 · CLI"
 requires-python = ">=3.12"
-dependencies = ["da_core", "da_adapters", "da_index", "da_retrieve", "da_tool_rag", "da_tool_index", "da_tool_mpower", "da_tool_document", "da_agent", "starlette", "uvicorn", "mcp", "pyyaml"]
+dependencies = ["da_core", "da_adapters", "da_index", "da_retrieve", "da_tool_rag", "da_tool_index", "da_tool_mpower", "da_tool_document", "da_agent", "da_guide", "starlette", "uvicorn", "mcp", "pyyaml"]
 
 [project.scripts]
 deepagent = "da_app.cli:main"

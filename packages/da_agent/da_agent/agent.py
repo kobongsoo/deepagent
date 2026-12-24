@@ -30,17 +30,18 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from openai import APIConnectionError      # langchain-openai 가 함께 설치함 (시간 초과 오류도 이것의 하위 종류)
 
-from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory      # [bong][2026-12-21] 거절도 기록 (DA-008)
+from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
 from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
-from .citation import check_citations
+from .citation import check_citation_content, check_citations
 from .guard import SUBAGENT_TOOL, RunGuard, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
 from .memory_prompt import is_memory_guide
 from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, is_rag_only, needs_search,
                          previous_question, write_rag_answer)
+from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
 from .revise import NOT_FOUND_WORDS, collect_evidence_text, revise_answer, should_revise
 
 __all__ = ["DocAgent", "make_chat_model"]
@@ -136,10 +137,12 @@ class DocAgent:
     #           => 검사했으면 approver 에 note=GradeNote 를 더해 부름 (note 를 받지 못하는 approver 면 빼고)
     # -option : read_memory = [bong][2026-12-23] 사용자 지침을 읽는 함수 () → UserMemory (default=None → 지침 없음, DA-016). 질문마다 부름
     # -option : model_slots = [bong][2026-12-24] 다른 에이전트와 함께 쓸 동시 호출 자리 (default=None → 새로). 웹의 레시피가 상한을 넘지 않게 (DA-013)
+    # -option : check_provenance = [bong][2026-12-25] True 면 저장할 이름 · 폴더가 문서 글에서 온 말인지 봄 (DA-023, default=False)
+    #           => approver 가 provenance 를 받으면 ProvenanceNote 를 더해 부름
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
                  approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None,
-                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None):
+                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None, check_provenance:bool=False):
         assert model is not None, f'model is empty'
         self.model_url = str(getattr(model, "openai_api_base", ""))      # 오류 안내에 보일 서버 주소
         self.settings = settings
@@ -149,6 +152,9 @@ class DocAgent:
         self.read_memory = read_memory
         self.shown_notices:list = []                    # 이미 알린 지침 알림 => 같은 알림을 질문마다 되풀이하지 않음
         self.approver_takes_note = approver is not None and "note" in inspect.signature(approver).parameters
+        self.check_provenance = check_provenance
+        self.approver_takes_provenance = approver is not None and "provenance" in inspect.signature(approver).parameters
+        self.provenance_by_action:dict[str, object] = {}        # 도구 이름 + 인자 → 출처 (승인을 물을 때 꺼냄)
         self.approval_by_call:dict[str, str] = {}       # 도구 호출 id → 승인이 필요한 이유 ('' 이면 바로 실행)
         self.reason_by_action:dict[str, str] = {}       # 도구 이름 + 인자 → 이유 (승인 화면에 보일 글 찾기용)
         self.memory = checkpointer if checkpointer is not None else InMemorySaver()     # 대화 기록 (기본은 메모리에만)
@@ -217,7 +223,8 @@ class DocAgent:
                              specs=specs, notify=self.notify, model_slots=self.model_slots, reserve=reserve,
                              cut_draft=cut_draft, grade_checker=self.grade_checker, allowed=allowed,
                              recipe_name=recipe["name"] if recipe is not None else "",
-                             settings=self.settings)
+                             settings=self.settings, check_provenance=self.check_provenance,      # [bong][2026-12-25] DA-023
+                             recipe_steps=recipe["steps"] if recipe is not None else "")
             summarizer = SummarizationMiddleware(
                 model=model, backend=backend,
                 trigger=("tokens", int(self.settings.get("summarize_at_tokens", 24000))),
@@ -261,7 +268,17 @@ class DocAgent:
                 reason = block.approval_reason(tool_name=tool_call["name"], args=tool_call.get("args") or {},
                                                user_texts=user_texts)
                 self.approval_by_call[call_id] = reason
-                self.reason_by_action[_action_key(tool_call["name"], tool_call.get("args") or {})] = reason
+                action_key = _action_key(tool_call["name"], tool_call.get("args") or {})
+                self.reason_by_action[action_key] = reason
+                #==============================================================
+                # [bong][2026-12-25] 저장할 이름의 출처 (DA-023) => 대화 기록을 볼 수 있는 곳이 여기뿐이라 미리 보아 둠
+                # => 승인을 묻지 않는 호출(문서중앙화 저장)은 도구가 돌기 직전에 guard 가 봄
+                #==============================================================
+                if reason != "" and self.check_provenance:
+                    recipe = self.settings.get("recipe")
+                    self.provenance_by_action[action_key] = check_call(
+                        spec=self.specs.get(tool_call["name"]), args=tool_call.get("args") or {}, messages=request.state["messages"],
+                        specs=self.specs, memory_text=current_scope().memory_text, extra_user_text=recipe["steps"] if recipe is not None else "")
             return self.approval_by_call[call_id] != ""
         return needs_approval
 
@@ -411,6 +428,9 @@ class DocAgent:
         if name in self.specs:
             note = await review_grade(checker=self.grade_checker, spec=self.specs[name], args=args, scope=scope, notify=self.notify)
         extra = {"note": note} if note is not None and self.approver_takes_note else {}
+        provenance = self.provenance_by_action.pop(_action_key(name, args), None)       # [bong][2026-12-25] DA-023
+        if provenance is not None and self.approver_takes_provenance:
+            extra["provenance"] = provenance
         decision = self.approver(name, args, reason, **extra)
         # [bong][2026-12-21] 웹 화면은 버튼을 누를 때까지 기다리는 코루틴을 돌려준다 (DA-010 T005)
         # => 동기 함수(터미널)를 그대로 받으면서, 기다리는 동안 서버의 다른 요청이 멈추지 않게 await
@@ -418,10 +438,12 @@ class DocAgent:
             decision = await decision
         is_approved = decision is True                  # True 만 허락 (None · 그 밖의 값은 거절)
         if is_approved:
-            scope.note_approved(name=name, args=args, grade=note)
+            scope.note_approved(name=name, args=args, grade=note, provenance=provenance)
             return {"type": "approve"}
         record = ToolCallRecord(name=name, args=args, ok=False, approval="rejected_user")
         record.set_grade(note)
+        if provenance is not None:
+            record.provenance = dict(provenance.origins)
         scope.tool_calls.append(record)
         return {"type": "reject", "message": "사용자가 거절했습니다. 다시 시도하지 말고 하지 않았다고 알리세요."}
 
@@ -606,6 +628,7 @@ class DocAgent:
 
         await self._replace_answer(answer=answer, messages=messages, session_id=session_id, result=result)
         result.route = route
+        scope.answer_hits = hits                # [bong][2026-12-25] 이 답이 본 근거로 값을 견주게 (DA-022)
         return True
 
     #------------------------------------------------------------------
@@ -684,6 +707,25 @@ class DocAgent:
                 return _message_text(message).strip()
         return ""
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 답의 값이 인용한 근거에 있는지 보고 결과에 적기 (DA-022) => 답은 바꾸지 않음
+    # => 검사가 잘못돼도 답은 그대로 나가고 '확인 안 함'(None) 으로 남음
+    #------------------------------------------------------------------
+    def _check_content(self, result:AgentResult, scope:RunScope):
+        if not self.settings.get("check_citation_content", True):
+            return
+        hits = scope.hits
+        if len(scope.answer_hits) > 0:
+            hits = scope.answer_hits
+        try:
+            is_right, checked, mismatches = check_citation_content(answer=result.answer, hits=hits, question=scope.question)
+        except Exception as e:
+            self.notify(f'[info] 인용 내용 검사를 건너뜀: {type(e).__name__}')
+            return
+        result.citation_content = is_right
+        result.content_checked = checked
+        result.content_mismatches = mismatches
+
     # 장부의 값을 결과로 옮기고 인용 검사
     def _fill_result(self, result:AgentResult, scope:RunScope):
         known = self.evidence_by_session.setdefault(result.session_id, [])
@@ -699,6 +741,7 @@ class DocAgent:
         result.tokens = {"input": scope.tokens_in, "output": scope.tokens_out}
         if result.status == "error":
             return
+        self._check_content(result=result, scope=scope)         # [bong][2026-12-25] DA-022
         if scope.limit_reason:
             result.status = "limit"
             result.error = scope.limit_reason

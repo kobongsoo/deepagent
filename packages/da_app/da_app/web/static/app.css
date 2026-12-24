@@ -156,6 +156,7 @@ html, body {
 .grade-unknown, .grade-skipped { background: none; border: 1px dashed var(--muted); color: var(--muted); }
 .grade-line { margin-top: 10px; font-size: 13px; }
 .grade-line + .grade-line { margin-top: 4px; }
+.provenance-line { margin-top: 10px; font-size: 13px; color: var(--bad); font-weight: 600; }
 .approval.grade-warn { border-color: var(--bad); }
 .approval.grade-warn .grade-line + .grade-line { color: var(--bad); font-weight: 600; }
 .approval.grade-warn .approval-buttons button:not(.reject) { background: #fff; color: var(--accent); }

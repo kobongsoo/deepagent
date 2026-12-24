@@ -104,15 +104,17 @@ def test_agent_text_holds_short_talk_and_call_text():
 
 
 def test_showable_text_is_prefix_of_final():
-    docs = {"E1": "d_aaaaaaaaaaaaaaaa", "E2": "d_aaaaaaaaaaaaaaaa", "E3": "d_bbbbbbbbbbbbbbbb"}
-    raw = "한도는 7만원(세금 별도)이다 [E1] [E2]. 서울은 (10,000원) 더 [E1, E3](E3).\n\n- 예외 [주의] [E9] 끝 [E3]"
-    final = _restore_citations(raw, docs)
-    shown = [_showable_text(raw[:end], docs) for end in range(len(raw) + 1)]
+    # [bong][2026-12-25] 표지에 무작위 값이 붙음 (DA-020) => 한 글자씩 흘려도 표지 조각이 보이지 않아야 함
+    docs = {"E1-7f3a": "d_aaaaaaaaaaaaaaaa", "E2-7f3a": "d_aaaaaaaaaaaaaaaa", "E3-7f3a": "d_bbbbbbbbbbbbbbbb"}
+    raw = ("한도는 7만원(세금 별도)이다 [E1-7f3a] [E2-7f3a]. 서울은 (10,000원) 더 [E1-7f3a, E3-7f3a](E3-7f3a).\n\n"
+           "- 예외 [주의] [E9-7f3a] 끝 [E3-7f3a]")
+    final = _restore_citations(raw, docs, nonce="7f3a")
+    shown = [_showable_text(raw[:end], docs, nonce="7f3a") for end in range(len(raw) + 1)]
     assert all(final.startswith(text) for text in shown)    # 버리고 다시 쓰는 일이 없음
-    assert "E1" not in "".join(shown) and shown[-2] != ""
-    assert _showable_text("근거 없는 글 " * 10, docs) == ""
-    assert _showable_text("| 표 | 칸 |\n" * 20, docs) != ""      # 표처럼 근거가 맨 끝에만 붙는 긴 답
-    assert _showable_text("문서에서 찾지 못했습니다 [E1]. 끝", docs) == ""
+    assert "[E" not in "".join(shown) and "(E" not in "".join(shown) and "7f" not in "".join(shown) and shown[-2] != ""
+    assert _showable_text("근거 없는 글 " * 10, docs, "7f3a") == ""
+    assert _showable_text("| 표 | 칸 |\n" * 20, docs, "7f3a") != ""      # 표처럼 근거가 맨 끝에만 붙는 긴 답
+    assert _showable_text("문서에서 찾지 못했습니다 [E1-7f3a]. 끝", docs, "7f3a") == ""
 
 
 #----------------------------------------------------------------------
@@ -127,7 +129,7 @@ async def test_writer_answer_grows_and_draft_never_shows(setup):
         result, screen = await ask(agent, "숙박비 한도는?")
         assert result.route == "rag" and f'[{doc_id}]' in result.answer
         assert len(screen.events) > 5 and screen.resets() == 0
-        assert "초안입니다" not in screen.all_text() and "[E1]" not in screen.all_text()
+        assert "초안입니다" not in screen.all_text() and "[E1" not in screen.all_text()
 
 
 async def test_same_result_with_and_without_stream(setup):

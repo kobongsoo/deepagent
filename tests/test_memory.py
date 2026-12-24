@@ -8,12 +8,13 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import re
 from langchain_core.messages import AIMessage
 
 from da_adapters import JsonlRecorder, read_runs
 from da_agent import DocAgent
 from da_agent.memory_prompt import memory_section
-from da_agent.rag_answer import WRITER_PROMPT, write_rag_answer
+from da_agent.rag_answer import WRITER_PROMPT, write_rag_answer, writer_prompt
 from da_app import cli
 from da_app.app import App
 from da_app.config import DEFAULT_CONFIG_PATH, EVAL_MEMORY_ENV, load_config
@@ -198,7 +199,8 @@ async def test_rag_answer_prompt():
     for memory_text in ["", RULE]:
         model = scripted(AIMessage(content="7만원 [E1]"))
         await write_rag_answer(model=model, question="한도는?", hits=[hit], messages=[], memory_text=memory_text)
-        assert system_text(model.seen[0]) == WRITER_PROMPT + memory_section(memory_text)
+        nonce = re.search(r"\[E1-([0-9a-f]{4})\]", model.seen[0]["messages"][-1].content).group(1)       # [bong][2026-12-25] DA-020
+        assert "{mark_example}" in WRITER_PROMPT and system_text(model.seen[0]) == writer_prompt(nonce) + memory_section(memory_text)
 
 
 # 에이전트가 검색만 한 질문이면 답 전용 단계까지 지침이 감

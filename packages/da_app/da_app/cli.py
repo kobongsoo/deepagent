@@ -31,7 +31,7 @@ import sys
 from datetime import datetime, timezone
 
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
-from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, grade_lines, is_grade_line, remove_hidden_characters
+from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, grade_lines, is_grade_line, is_provenance_line, provenance_lines, remove_hidden_characters
 
 from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection, stream_enabled
 from .config import check_db_name, find_old_settings, load_config
@@ -107,6 +107,10 @@ def _make_parser()->argparse.ArgumentParser:
     commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
     commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
 
+    # [bong][2026-12-25] DA-025 : 고른 창을 보고 누를 곳을 표시 (직접 누르지 않음)
+    guide_parser = commands.add_parser("guide", parents=[common], help="프로그램 창을 보고 누를 곳을 표시 (윈도우, 직접 누르지 않음)")
+    guide_parser.add_argument("question", help='하고 싶은 일 (예: "연차 신청은 어떻게 올려?")')
+    guide_parser.add_argument("--window", help="창 제목에 든 말 (하나만 맞으면 묻지 않고 그 창을 봄)")
     # [bong][2026-12-21] 브라우저 화면 (DA-010) => 127.0.0.1 에서만, 실행마다 새 토큰
     web_parser = commands.add_parser("web", parents=[common], help="브라우저 화면으로 묻고 답하기 (이 컴퓨터에서만)")
     web_parser.add_argument("--port", type=int, default=None, help="이번만 쓸 포트 (기본: [web].port, 쓰는 중이면 다음 빈 포트)")
@@ -121,7 +125,7 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
-    history_parser.add_argument("--source", default="", choices=["", "mcp"], help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017)")
+    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide"], help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
     # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
@@ -224,13 +228,16 @@ def _approval_lines(args:dict)->list[str]:
 # -out: ok:bool = 'y' 라고 답하면 True
 #----------------------------------------------------------------------
 # [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote, 검사하지 않았으면 None, DA-015)
-def _ask_approval(tool_name:str, args:dict, reason:str, note=None)->bool:
+# [bong][2026-12-25] -option : provenance = 저장할 이름의 출처 (ProvenanceNote, 검사하지 않았으면 None, DA-023)
+def _ask_approval(tool_name:str, args:dict, reason:str, note=None, provenance=None)->bool:
     print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
     for line in _approval_lines(args):
         print(line, file=sys.stderr)
     if note is not None:                                # 긴 글 뒤, 묻는 줄 바로 위 => 지나치지 않게
         for line in grade_lines(note):
             print(f'  {line}', file=sys.stderr)
+    for line in provenance_lines(note=provenance, args=args):
+        print(f'  {line}', file=sys.stderr)
     return _read_yes("  실행할까요? [y/N] ")
 
 
@@ -286,6 +293,8 @@ def _print_answer(result:AgentResult, as_json:bool, printer=None):
     # 알릴 것들
     if len(result.bad_citations) > 0:
         print(f'[주의] 도구 결과에 없는 근거를 인용했습니다: {", ".join(result.bad_citations)}', file=sys.stderr)
+    if len(result.content_mismatches) > 0:      # [bong][2026-12-25] DA-022
+        print(f'[주의] 인용한 근거에서 찾지 못한 값: {", ".join(result.content_mismatches)} — 계산한 값이 아니라면 원문을 확인하세요', file=sys.stderr)
     if result.status == "limit":
         print(f'[주의] {result.error}에 걸려 답이 부족할 수 있습니다', file=sys.stderr)
     if len(result.degraded) > 0:
@@ -879,6 +888,10 @@ class Commands:
                 first_line = description_by_name[spec.name].strip().split("\n")[0]
                 rows.append({"block": loaded.info.name, "tool": spec.name, "side_effect": spec.side_effect,
                              "description": first_line})
+            # [bong][2026-12-25] 등록한 양식 · 못 쓰는 양식 (DA-009 US5) => 블록의 마지막 도구 아래에, 없으면 줄이 늘지 않음
+            details = loaded.block.detail_lines() + [f'주의: {problem}' for problem in loaded.block.problems()]
+            if len(details) > 0:
+                rows[-1]["details"] = details
         # [bong][2026-12-23] 관리자 정책이 막은 블록 (DA-014 FR-012) => 정책이 없으면 줄이 늘지 않음
         report = policy_report(self.config)
         if report is not None:
@@ -896,6 +909,8 @@ class Commands:
                 print(f'{row["tool"]}  (정책으로 잠김 — {row["description"]})')
                 continue
             print(f'{row["tool"]}  (블록 {row["block"]}, {row["side_effect"]})\n    {row["description"]}')
+            for detail in row.get("details", []):
+                print(f'    {detail}')
         return EXIT_OK
 
     #------------------------------------------------------------------
@@ -1115,7 +1130,8 @@ def main(argv:list[str] | None=None)->int:
 def _main(args)->int:
 
     def notify(text:str):
-        if not args.quiet or is_grade_line(text):       # [bong][2026-12-23] 저장할 글의 등급은 --quiet 여도 보임 (DA-015)
+        # [bong][2026-12-23] 저장할 글의 등급은 --quiet 여도 보임 (DA-015). [bong][2026-12-25] 이름 · 폴더의 출처 경고도 (DA-023)
+        if not args.quiet or is_grade_line(text) or is_provenance_line(text):
             print(text, file=sys.stderr, flush=True)
 
     # [bong][2026-12-21] 웹 화면은 진행 알림을 질문한 탭으로 보냄 (탭 밖의 알림만 터미널로, DA-010)
@@ -1147,6 +1163,9 @@ def _main(args)->int:
         if args.command == "mcp":                        # [bong][2026-12-23] DA-017
             from .mcp_cli import run_mcp
             return run_mcp(config=config, recorder=_make_recorder(config), notify=notify)
+        if args.command == "guide":                      # [bong][2026-12-25] 문서 DB 가 필요 없음 (DA-025)
+            from .guide_cli import run_guide
+            return run_guide(config=config, args=args, recorder=_make_recorder(config), notify=notify)
         if args.command == "eval":                       # [bong][2026-12-22] 측정은 하위 프로세스가 함 (DA-012)
             from .eval_cli import run_eval
             return run_eval(config=config, args=args, notify=notify)

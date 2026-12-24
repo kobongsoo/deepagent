@@ -6,6 +6,7 @@ from .errors import *
 from .grade import *                # [bong][2026-12-23] 저장 전 등급 검사 결과 → 화면 글 (DA-015)
 from .pathutil import *
 from .ports import *
+from .provenance import *           # [bong][2026-12-25] 저장할 이름의 출처 → 화면 글 (DA-023)
 from .runscope import *
 from .tempfiles import *
 from .textutil import *

@@ -64,3 +64,11 @@ def test_recorder_hides_text_by_default(tmp_path):
     assert "비밀" not in text and json.loads(text)["tool_calls"][0]["args"] == ["query"]
     JsonlRecorder(folder=str(tmp_path), save_text=True).write(question="비밀 질문", result=result)
     assert "비밀 질문" in next(tmp_path.glob("runs-*.jsonl")).read_text(encoding="utf-8")
+
+
+# [bong][2026-12-25] 인용한 근거에 없는 값 => 답과 떨어진 자리(stderr)에 (DA-022)
+def test_content_mismatch_goes_to_stderr(capsys):
+    cli._print_answer(result=AgentResult(answer="1박 12만원 [d_1]", citation_content=False, content_mismatches=["12만원"]), as_json=False)
+    captured = capsys.readouterr()
+    assert captured.out == "1박 12만원 [d_1]\n"
+    assert captured.err == "[주의] 인용한 근거에서 찾지 못한 값: 12만원 — 계산한 값이 아니라면 원문을 확인하세요\n"

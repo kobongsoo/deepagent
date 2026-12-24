@@ -17,6 +17,8 @@ starlette==1.10.0       # [bong][2026-12-21] 웹 화면 서버 (DA-010)
 uvicorn==0.55.0         # [bong][2026-12-21] 웹 화면 서버 실행 (DA-010)
 mcp==2.3.0              # [bong][2026-12-23] 검색 도구 MCP 서버 (DA-017)
 pyyaml==6.0.4            # [bong][2026-12-23] 레시피 머리말 (DA-013)
+pillow==13.0.0          # [bong][2026-12-25] 화면 안내의 그림 다루기 (DA-025, MIT-CMU)
+comtypes==1.5.0; sys_platform == "win32"      # [bong][2026-12-25] 화면 안내의 단추 이름 읽기 (DA-025, MIT)
 pytest==9.2.0
 pytest-asyncio==1.5.0
 
@@ -32,5 +34,6 @@ pytest-asyncio==1.5.0
 -e packages/da_tool_shell
 -e packages/da_tool_document
 -e packages/da_tool_mpower
+-e packages/da_guide
 -e packages/da_agent
 -e packages/da_app

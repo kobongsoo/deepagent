@@ -33,7 +33,8 @@ tags:
 | 이름 | 종류 | 있는 곳 |
 |---|---|---|
 | `check_citation_content` | 검사 함수 | `packages/da_agent/da_agent/citation.py` |
-| `extract_facts` | 값 뽑기 | `packages/da_agent/da_agent/korean_facts.py` (새로 만들 곳) |
+| `extract_facts` | 값 뽑기 | `packages/da_agent/da_agent/korean_facts.py` |
+| `proven_results` | 계산식 확인 | `packages/da_agent/da_agent/calculation.py` |
 | `citation_content` · `content_mismatches` | 결과 칸 | `packages/da_core/da_core/contracts.py` |
 | `check_citation_content` | 설정 | `config/config.toml [agent]` |
 
@@ -41,6 +42,7 @@ tags:
 
 * 답을 바꾸거나 막지 않고 경고만 한다.
 * 결과는 맞음 · 어긋남 · 확인 안 함 세 가지. 근거 글이 없으면 맞다고 하지 않는다.
+* 답에 적은 계산식이 맞고 식의 금액이 근거 · 질문에 있으면 그 결과는 경고하지 않는다.
 * 답 전용 단계가 실제로 쓴 넓힌 근거와 견준다.
 * 어긋난 값은 글 저장을 켰을 때만 기록에 남긴다.
 * 부정어 검사는 오탐률을 잰 뒤 정한다.
