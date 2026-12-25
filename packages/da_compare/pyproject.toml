@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_compare — 상품 비교 : 사용자가 넣은 쇼핑 목록 캡처를 읽어 견주고 후보 3개를 고름 (DA-027)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_compare
+#----------------------------------------------------------------------
+[project]
+name = "da_compare"
+version = "0.1.0"
+description = "deepagent 상품 비교 — 캡처한 목록을 읽어 단위 가격과 평점으로 견줌 (쇼핑 사이트에 접속하지 않음)"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx", "pillow"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_compare"]

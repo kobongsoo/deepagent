@@ -22,13 +22,14 @@ import secrets
 import time
 from typing import Callable
 
-from da_core import AgentResult, grade_lines, is_grade_line, is_provenance_line, provenance_lines
+from da_core import AgentResult, degraded_text, grade_lines, is_degraded_line, is_grade_line, is_provenance_line, provenance_lines
 
 from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 
 from ..app import is_mpower_connection_changed, next_read_connection
 from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
 from ..recipes import RecipeError, recipe_question
+from .web_form import WebFormTurn                  # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
 
 __all__ = ["CURRENT_TAB", "MAX_QUESTION_CHARS", "Approval", "WebHub", "WebTab", "answer_data", "make_routed_notify", "progress_kind"]
 
@@ -66,6 +67,8 @@ def progress_kind(text:str)->str:
         return "grade"
     if is_provenance_line(text):                        # [bong][2026-12-25] 이름 · 폴더의 출처 경고도 같은 자리에 (DA-023)
         return "grade"
+    if is_degraded_line(text):                          # [bong][2026-12-25] 검색 서버에 연결 안 됨
+        return "notice"
     stripped = text.strip()
     if stripped.startswith(TOOL_START_MARK):
         return "tool_start"
@@ -92,7 +95,8 @@ def answer_data(result:AgentResult)->dict:
             "bad_citations": list(result.bad_citations),
             "content_mismatches": list(result.content_mismatches),      # [bong][2026-12-25] DA-022
             "status": result.status, "error": result.error or "",
-            "is_connection_error": result.is_connection_error, "degraded": list(result.degraded),
+            "is_connection_error": result.is_connection_error, "degraded": [degraded_text(name) for name in result.degraded],      # [bong][2026-12-25] 이름 대신 글로
+           
             "elapsed_sec": result.elapsed_sec, "run_id": result.run_id, "tool_calls": tool_rows}
 
 
@@ -136,6 +140,7 @@ class WebTab:
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
         self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
         self.evidence:dict[str, dict] = {}              # 이 탭의 답에 나온 근거 (doc_id → 값) => 근거 보기는 이 안에서만
+        self.form:WebFormTurn | None = None             # [bong][2026-12-25] 지금 묻거나 채우는 화면 레시피 (DA-026)
         self.event_number = 0                           # 이벤트 번호 (화면에서 차례 확인용)
 
     # 이벤트 하나 쌓기 -in : kind = 'tool_start' 등, data = 보낼 값
@@ -170,6 +175,7 @@ class WebHub:
         self.recipes = None                             # [bong][2026-12-24] WebRecipes — agent 를 만든 뒤 넣는다 (None 이면 레시피 없음, DA-013)
         self.tabs:dict[str, WebTab] = {}
         self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
+        self.forms:list[WebFormTurn] = []               # [bong][2026-12-25] 돌고 있거나 크롬 창이 아직 열린 화면 레시피 (DA-026)
         self.closing = False                            # 서버를 끄는 중 => 화면 연결(SSE)을 바로 닫음
 
     # 새 탭 대화 -out: WebTab
@@ -214,6 +220,9 @@ class WebHub:
             except RecipeError as e:
                 return "", str(e)
         run_id = "r_" + secrets.token_hex(6)
+        if recipe is not None and recipe.is_web_form:   # [bong][2026-12-25] 에이전트 · 대화 저장소를 거치지 않음 (DA-026)
+            tab.run_task = asyncio.create_task(self._run_web_form(tab=tab, text=question, run_id=run_id, recipe=recipe))
+            return run_id, ""
         tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe))
         return run_id, ""
 
@@ -271,6 +280,29 @@ class WebHub:
             tab.push(kind="failed", data=data)          # 'error' 는 브라우저 EventSource 의 연결 오류 이름이라 피함
         else:
             tab.push(kind="answer", data=data)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 화면 레시피 하나 돌리기 (DA-026 3단계) => 넘기면 이 차례는 끝나고, 크롬 창은 사용자가 닫을 때까지 남음
+    #------------------------------------------------------------------
+    async def _run_web_form(self, tab:WebTab, text:str, run_id:str, recipe):
+        form = WebFormTurn(tab=tab, config=self.recipes.config, recipe=recipe, recorder=self.recorder, timeout_sec=self.approval_timeout_sec)
+        self.forms = [old for old in self.forms if old.is_alive()] + [form]
+        tab.form = form
+        tab.push(kind="start", data={"run": run_id, "question": text, "recipe": recipe.name, "is_web_form": True})
+        form.start(text=text)
+        try:
+            await form.wait_turn()
+        except asyncio.CancelledError:                  # [멈춤] · 새 대화 · 서버 끄기
+            form.stop()
+            tab.push(kind="stopped", data={"run": run_id, "text": "화면 레시피를 멈췄습니다. 열린 브라우저 창도 닫습니다"})
+        finally:
+            tab.form = None
+
+    # 화면 레시피의 물음에 답하기 -out: 'ok' | 'gone' | 'bad'
+    def answer_form(self, tab:WebTab, question_id:str, answer)->str:
+        if tab.form is None:
+            return "gone"
+        return tab.form.answer(question_id=question_id, answer=answer)
 
     # 지금 질문 멈추기 -out: stopped:bool = 멈출 것이 있었으면 True
     def stop(self, tab:WebTab)->bool:
@@ -342,10 +374,14 @@ class WebHub:
         self.closing = True
         for tab in self.tabs.values():
             self.stop(tab)
+        for form in self.forms:                         # [bong][2026-12-25] 이미 넘긴 것도 => 크롬을 닫고 임시 프로필을 지움
+            form.stop()
 
     # 화면 연결이 끊김 => 기다리던 승인은 거절 (FR-004)
     def on_disconnect(self, tab:WebTab):
         self._reject_pending(tab=tab, text="화면 연결이 끊겨 거절했습니다")
+        if tab.form is not None:                        # [bong][2026-12-25] 묻는 중이었으면 그만둠 (DA-026)
+            tab.form.on_disconnect()
 
     # 탭에 남은 승인 요청을 모두 거절로 닫기
     def _reject_pending(self, tab:WebTab, text:str="거절했습니다"):

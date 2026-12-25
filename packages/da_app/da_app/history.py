@@ -213,10 +213,18 @@ def format_run(row:dict, uses:list[dict])->str:
     web_form = row.get("web_form")
     if isinstance(web_form, dict):
         login_text = {"auto": "자동", "person": "직접"}.get(web_form.get("login"), "안 함")
+        # [bong][2026-12-25] 쇼핑 레시피는 담겼다는 글이 화면에 나왔는지 (DA-028)
+        result_text = {"added": "장바구니에 담김", "unknown": "담겼는지 확인 못 함"}.get(web_form.get("cart"), "실제로 올렸는지는 모름")
         lines.append(f'화면 레시피 · {web_form.get("steps_done", "?")}/{web_form.get("steps_total", "?")}단계 · 끝난 까닭 {web_form.get("end", "?")} · 로그인 {login_text} · '
-                     f'승인 {"함" if web_form.get("approved") else "안 함"} · 채우기 {_seconds(web_form.get("fill_sec"))} · 실제로 올렸는지는 모름')
+                     f'승인 {"함" if web_form.get("approved") else "안 함"} · 채우기 {_seconds(web_form.get("fill_sec"))} · {result_text}')
         for name, text in web_form.get("values", {}).items():
             lines.append(f'   {name}: {text}')
+        return "\n".join(lines)
+
+    # [bong][2026-12-25] 상품 비교 (DA-027)
+    compare = row.get("compare")
+    if isinstance(compare, dict):
+        lines.append(f'상품 비교 · 그림 {compare.get("images", "?")}장 · 상품 {compare.get("products", "?")}개 · 끝난 까닭 {compare.get("end", "?")}')
         return "\n".join(lines)
 
     # 2) 도구 호출 차례 (하위 에이전트는 들여 씀)
@@ -307,6 +315,8 @@ def format_list(rows:list[dict])->str:
             tools_text = f'화면 안내 {row["guide"].get("app", "?")} {row["guide"].get("steps", "?")}단계 · {row["guide"].get("end", "?")}'
         if isinstance(row.get("web_form"), dict):       # [bong][2026-12-25] DA-026
             tools_text = f'화면 레시피 {row["web_form"].get("steps_done", "?")}/{row["web_form"].get("steps_total", "?")}단계 · {row["web_form"].get("end", "?")}'
+        if isinstance(row.get("compare"), dict):        # [bong][2026-12-25] DA-027
+            tools_text = f'상품 비교 그림 {row["compare"].get("images", "?")}장 상품 {row["compare"].get("products", "?")}개 · {row["compare"].get("end", "?")}'
         count_text = f'{len(names)}도구'
         lines.append(f'{_short_time(row.get("time", ""))}  {str(row.get("status", "?")):<8} {count_text:<5} '
                      f'{str(row.get("run_id", "?"))[:12]}  {tools_text}')

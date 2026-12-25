@@ -12,6 +12,7 @@ _spec = importlib.util.spec_from_file_location("fake_form_site", SITE_FILE)
 fake_site = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fake_site)
 
+TEST_LOGIN = f"id: {fake_site.TEST_ID}\npassword: '{fake_site.TEST_PASSWORD}'\n"        # 지어낸 계정의 로그인.yaml
 NAME = "휴가신청시험"
 SKILL = f"""---
 name: {NAME}

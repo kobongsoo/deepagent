@@ -591,7 +591,8 @@ async def test_http_recipes(setup, tmp_path):
         assert (await client.get(f'{server.base}/api/recipes', headers={"X-DA-Token": "틀림".encode()})).status_code == 403
         rows = (await client.get(f'{server.base}/api/recipes')).json()["recipes"]
         by_name = {row["name"]: row for row in rows}
-        assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": ""}
+        assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": "",
+                                  "is_web_form": False, "is_shop": False, "has_login": False}
         assert "머리말" in by_name["깨짐"]["error"] and "꺼져 있음" in by_name["꺼진도구"]["error"]
         session = (await client.post(f'{server.base}/api/sessions')).json()["session"]
         for body, code in [({"question": "x", "recipe": 3}, 400), ({"question": "x", "recipe": "없음"}, 400), ({"question": "", "recipe": ""}, 400),
@@ -604,3 +605,36 @@ def test_answer_data_has_content_mismatches():
     from da_app.web.session import answer_data
     data = answer_data(AgentResult(answer="1박 12만원 [d_1]", citation_content=False, content_mismatches=["12만원"]))
     assert data["answer"] == "1박 12만원 [d_1]" and data["content_mismatches"] == ["12만원"]
+
+
+# [bong][2026-12-25] 검색 서버를 못 쓰면 답이 다 되기 전에 바로 알림 · 이름 대신 글로
+async def test_degraded_is_told_before_the_answer(setup, monkeypatch):
+    from da_core import PortError
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+
+    async def broken(texts):
+        raise PortError("embed", "연결 안 됨")
+    monkeypatch.setattr(setup.embedder, "embed", broken)
+    hub = setup.hub(call("search_docs", query="숙박비"), AIMessage(content="1박 7만원"))
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="숙박비 한도는?")
+    events = await collect(tab, until="answer")
+    notices = [event["data"]["text"] for event in events if event["kind"] == "notice"]
+    assert len(notices) == 1 and "임베딩" in notices[0] and "사내망" in notices[0]
+    assert any("사내망" in text for text in events[-1]["data"]["degraded"])
+    assert notices[0].strip() == "[주의] " + events[-1]["data"]["degraded"][0]
+
+
+# 답이 없는 주소(설명서용 192.0.2.1)에서 오래 기다리지 않음
+async def test_unreachable_servers_give_up_soon():
+    import time
+
+    from da_adapters import VllmEmbedder, VllmReranker
+    from da_core import PortError
+    start_time = time.monotonic()
+    with pytest.raises(PortError):
+        await VllmReranker(url="http://192.0.2.1:9/rerank", model="x").rerank("질문", ["글"])
+    assert time.monotonic() - start_time < 6
+    with pytest.raises(PortError):
+        await VllmEmbedder(url="http://192.0.2.1:9/embed", model="x", dim=3, retries=1).embed(["글"])
+    assert time.monotonic() - start_time < 12

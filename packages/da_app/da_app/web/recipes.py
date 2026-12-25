@@ -9,6 +9,7 @@
 #----------------------------------------------------------------------
 from ..recipes import RecipeError, check_tools, find_recipe, list_recipes
 from ..recipes.store import write_tools
+from ..web_form_cli import check_web_recipe, is_shop_recipe        # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
 
 __all__ = ["WebRecipes"]
 
@@ -29,17 +30,25 @@ class WebRecipes:
         for recipe in list_recipes(self.config):
             error = recipe.error
             writes:list = []
-            if error == "":
+            if error == "" and recipe.is_web_form:      # [bong][2026-12-25] 에이전트가 아니라 따로 돎
+                error = check_web_recipe(config=self.config, recipe=recipe)
+            elif error == "":
                 try:
                     check_tools(config=self.config, recipe=recipe)
                     writes = write_tools(config=self.config, recipe=recipe)
                 except RecipeError as e:
                     error = str(e)
-            rows.append({"name": recipe.name, "description": recipe.description, "tools": recipe.allowed_tools, "writes": writes, "error": error})
+            rows.append({"name": recipe.name, "description": recipe.description, "tools": recipe.allowed_tools, "writes": writes, "error": error,
+                         "is_web_form": recipe.is_web_form, "is_shop": recipe.is_web_form and is_shop_recipe(recipe), "has_login": recipe.has_login})
         return rows
 
-    # 이름으로 열기 -out: (recipe, agent)
+    # 이름으로 열기 -out: (recipe, agent) (화면 레시피는 agent 가 None => 부르는 쪽이 따로 돌림)
     def open(self, name:str)->tuple:
         recipe = find_recipe(config=self.config, name=name)
+        if recipe.is_web_form:                          # [bong][2026-12-25] DA-026 3단계
+            error = check_web_recipe(config=self.config, recipe=recipe)
+            if error != "":
+                raise RecipeError(error)
+            return recipe, None
         check_tools(config=self.config, recipe=recipe)
         return recipe, self.make_agent(recipe)

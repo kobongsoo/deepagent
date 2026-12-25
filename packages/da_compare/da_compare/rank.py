@@ -1,0 +1,161 @@
+#----------------------------------------------------------------------
+# 순위와 후보 3개 (FR-011 ~ 015) — 숫자로만 계산한다. 모델을 부르지 않으며 같은 표에서는 늘 같은 결과가 나온다
+#
+# 호출 예시
+# result = compare_products(products=products, min_reviews=10)
+# result.picks[0].kind, result.picks[0].no, result.picks[0].reason
+#----------------------------------------------------------------------
+import statistics
+from collections import Counter
+
+from .amount import unit_label, unit_size
+from .checks import find_outliers, list_price_warning, mark_duplicates, match_unit_prices
+from .types import CompareResult, Pick, Product
+
+__all__ = ["compare_products", "CHECK_REASONS"]
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+PRIOR_REVIEWS = 50                      # 평점을 목록 평균 쪽으로 당기는 힘 (리뷰가 50개면 평균과 반반)
+NOT_MATCHING = "확인 필요: 적힌 단위 가격과 맞지 않음"
+OUTLIER = "확인 필요: 다른 상품보다 5배 넘게 비싸거나 쌈"
+CHECK_REASONS = (NOT_MATCHING, OUTLIER)  # 사용자가 [값이 맞음]을 누르면 풀리는 까닭
+
+
+# 배송비까지 더한 값 (모르면 상품 값만)
+def _total(product:Product)->int:
+    return product.price + (product.delivery or 0)
+
+
+# 견주기 전에 뺄 까닭 (없으면 '')
+def _early_reason(product:Product)->str:
+    if product.is_removed:
+        return "직접 뺌"
+    if product.duplicate_of is not None:
+        return "앞 그림과 겹침"
+    if product.price is None:
+        return "가격을 못 읽음"
+    if product.is_cut and "price" not in product.edited:
+        return "화면 끝에서 잘림"
+    return ""
+
+
+#----------------------------------------------------------------------
+# 견줄 단위 정하기 => 가장 많은 단위. 절반도 안 되면 '' (상품 값 그대로 견줌)
+#----------------------------------------------------------------------
+def _choose_base(products:list[Product])->str:
+    counts = Counter(product.amount.base for product in products if product.amount is not None)
+    if len(counts) == 0:
+        return ""
+    base, count = counts.most_common(1)[0]
+    return base if count * 2 >= len(products) else ""
+
+
+#----------------------------------------------------------------------
+# 상품 견주기
+# -in : products = 읽은 상품 모두 (duplicate_of 를 여기서 다시 적음), min_reviews = 이보다 적으면 후보에서 뺌
+# -out: CompareResult
+#----------------------------------------------------------------------
+def compare_products(products:list[Product], min_reviews:int)->CompareResult:
+    result = CompareResult()
+    mark_duplicates(products)
+
+    # 1) 값이 없거나 겹친 것 빼기
+    left:list = []
+    for product in products:
+        reason = _early_reason(product)
+        if reason != "":
+            result.excluded[product.no] = reason
+            continue
+        warning = list_price_warning(product)
+        if warning != "":
+            result.warnings[product.no] = warning
+        left.append(product)
+    if len(left) == 0:
+        return result
+
+    # 2) 같은 단위로 맞추기
+    base = _choose_base(left)
+    same_unit:list = []
+    if base == "":
+        result.notes.append("용량을 알 수 없는 상품이 많아 상품 값 그대로 견줬습니다")
+        same_unit = left
+        costs = {product.no: float(_total(product)) for product in left}
+        plain_costs = {product.no: float(product.price) for product in left}
+    else:
+        result.unit_text = unit_label(base)
+        for product in left:
+            if product.amount is None:
+                result.excluded[product.no] = "용량을 모름"
+            elif product.amount.base != base:
+                result.excluded[product.no] = f'단위가 다름 ({unit_label(product.amount.base)})'
+            else:
+                same_unit.append(product)
+        costs = {product.no: _total(product) / product.amount.value * unit_size(base) for product in same_unit}
+        plain_costs = {product.no: product.price / product.amount.value * unit_size(base) for product in same_unit}
+    result.unit_costs = costs
+
+    # 3) 이상한 값 빼기 (사용자가 가격을 고쳤거나 맞다고 한 것은 믿음). 튀는 값은 배송비를 뺀 값으로 봄
+    # 화면의 단위 가격과 맞은 상품은 이미 두 번 확인된 것이라 튀는 값이어도 믿음
+    mismatches, matched = match_unit_prices(same_unit)
+    outliers = find_outliers(plain_costs) - matched
+    usable:list = []
+    for product in same_unit:
+        is_trusted = product.is_confirmed or "price" in product.edited
+        if not is_trusted and base != "" and product.no in mismatches:
+            result.excluded[product.no] = NOT_MATCHING
+        elif not is_trusted and base != "" and product.no in outliers:
+            result.excluded[product.no] = OUTLIER
+        elif product.rating is None or product.reviews is None:
+            result.excluded[product.no] = "평점이나 리뷰 수가 없음"
+        elif product.reviews < min_reviews:
+            result.excluded[product.no] = f'리뷰 {min_reviews}개 미만'
+        else:
+            usable.append(product)
+    result.compared = len(usable)
+    if len(usable) == 0:
+        return result
+
+    result.picks = _pick(products=usable, costs=costs, unit_text=result.unit_text)
+    if any(product.delivery is None for product in usable):
+        result.notes.append("배송비가 안 보인 상품은 상품 값만으로 견줬습니다")
+    return result
+
+
+#----------------------------------------------------------------------
+# 후보 3개 고르기 => 이미 나온 상품이면 다음 순위
+# -in : costs = {번호: 단위 가격}, unit_text = '100g당' | ''
+#----------------------------------------------------------------------
+def _pick(products:list[Product], costs:dict, unit_text:str)->list[Pick]:
+    # 1) 평점을 목록 평균 쪽으로 당김 => 리뷰가 적을수록 많이 당겨짐
+    average = statistics.mean(product.rating for product in products)
+    fair:dict = {}
+    for product in products:
+        fair[product.no] = (product.rating * product.reviews + average * PRIOR_REVIEWS) / (product.reviews + PRIOR_REVIEWS)
+
+    # 2) 가격 순위 · 평점 순위 (같은 값이면 같은 순위)
+    price_ranks:dict = {}; rating_ranks:dict = {}
+    for product in products:
+        price_ranks[product.no] = 1 + sum(cost < costs[product.no] for no, cost in costs.items() if no in fair)
+        rating_ranks[product.no] = 1 + sum(other > fair[product.no] for other in fair.values())
+
+    # 3) 세 가지 차례. 마지막 번호는 값이 모두 같을 때도 차례가 흔들리지 않게
+    orders = [("종합 추천", sorted(products, key=lambda product: (price_ranks[product.no] + rating_ranks[product.no], costs[product.no], product.no))),
+              ("가장 싼 것", sorted(products, key=lambda product: (costs[product.no], -fair[product.no], product.no))),
+              ("평이 좋은 것", sorted(products, key=lambda product: (-fair[product.no], costs[product.no], product.no)))]
+    picks:list = []
+    chosen:set = set()
+    price_name = f'{unit_text} 가격' if unit_text != "" else "가격"
+    for kind, order in orders:
+        if order[0].no in chosen:                       # 가장 싼 것이 이미 종합 추천이면 '그다음으로 싼 것'
+            kind = "그다음으로 " + kind.removeprefix("가장 ")
+        for product in order:
+            if product.no in chosen:
+                continue
+            chosen.add(product.no)
+            reason = (f'{price_name} {len(products)}개 가운데 {price_ranks[product.no]}번째로 쌈 · 평점 {rating_ranks[product.no]}번째'
+                      f' (리뷰 {product.reviews:,}개를 감안한 평점 {fair[product.no]:.2f})')
+            picks.append(Pick(kind=kind, no=product.no, reason=reason))
+            break
+    return picks

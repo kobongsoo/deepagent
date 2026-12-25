@@ -248,7 +248,7 @@ def run_command(config, tmp_path, answers=("2", "y"), browser=None, phrases=PHRA
         if isinstance(answer, BaseException):
             raise answer
         return answer
-    options = {"is_terminal": True, "today": TODAY, "make_finder": lambda config: FakeFinder(phrases), "make_browser": lambda settings, recipe: browser,
+    options = {"can_ask": True, "today": TODAY, "make_finder": lambda config: FakeFinder(phrases), "make_browser": lambda settings, recipe: browser,
                "lock_path": str(tmp_path / "lock"), **options}
     code = run_web_recipe(config=config, recipe=find_recipe(config=config, name=NAME), text=SAID, recorder=JsonlRecorder(folder=config["trace"]["dir"], save_text=save_text),
                           notify=shown.append, read_line=read_line, show=shown.append, **options)
@@ -291,7 +291,7 @@ def test_browser_does_not_open_without_yes(tmp_path, capsys, answers, end):
 
 @pytest.mark.parametrize("section, options, words", [
     ({"enabled": False}, {}, "꺼져 있습니다"), ({"allowed_sites": []}, {}, "비어 있습니다"), ({"allowed_sites": ["127.0.0.1:1"]}, {}, "허용하지 않은 사이트"),
-    ({}, {"is_terminal": False}, "터미널에서 직접")])
+    ({}, {"can_ask": False}, "사람이 직접")])
 def test_command_is_refused(tmp_path, capsys, section, options, words):
     write_web_recipe(tmp_path / "recipes")
     code, _, browser = run_command(make_config(tmp_path, **section), tmp_path, answers=(), **options)
@@ -346,14 +346,18 @@ def test_other_ways_are_refused(tmp_path):
     config = make_config(tmp_path)
     recipe = find_recipe(config=config, name=NAME)
     assert recipe.is_web_form and recipe.has_login
-    with pytest.raises(RecipeError, match="터미널에서만"):
+    with pytest.raises(RecipeError, match="사람이 직접 시작할 때만"):
         check_tools(config=config, recipe=recipe)
-    with pytest.raises(RecipeError, match="터미널에서만"):       # 예약
+    with pytest.raises(RecipeError, match="사람이 직접 시작할 때만"):       # 예약
         open_read_only_recipe(config=config, name=NAME)
     desk = WebRecipes(config=config, make_agent=lambda recipe: pytest.fail("에이전트를 만들면 안 됨"))
-    assert "터미널에서만" in desk.rows()[0]["error"]
-    with pytest.raises(RecipeError):
+    assert desk.rows()[0]["error"] == "" and desk.rows()[0]["is_web_form"]
+    assert desk.open(NAME)[1] is None                    # 웹 화면도 에이전트 없이 따로 돌림 (3단계)
+    config["web_form"]["enabled"] = False
+    assert "꺼져 있습니다" in desk.rows()[0]["error"]
+    with pytest.raises(RecipeError, match="꺼져 있습니다"):
         desk.open(NAME)
+    config["web_form"]["enabled"] = True
     assert "올리지 않음" in format_recipes(config) and "로그인.yaml 을 빼세요" in format_recipes(config)
     shown = "\n".join(web_recipe_lines(recipe))
     assert "저장된 계정 있음" in shown and "휴가사유" in shown

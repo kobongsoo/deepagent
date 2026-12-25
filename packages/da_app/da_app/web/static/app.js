@@ -16,6 +16,7 @@ const STATUS_NAMES = { ok: "완료", degraded: "일부 기능 없이 완료", li
 let sessionId = "";             // 이 탭의 대화 id
 let currentTurn = null;         // 지금 답을 기다리는 질문 하나의 화면 조각
 let isBusy = false;             // 답하는 중인지
+let formTurn = null;            // [bong][2026-12-25] 화면 레시피가 쓰는 조각 (넘긴 뒤에도 창이 닫힌 알림이 여기로, DA-026)
 let eventSource = null;         // 지금 대화의 이벤트 연결 (DA-019)
 
 const logBox = document.getElementById("log");
@@ -99,7 +100,7 @@ function newTurn(question) {
   turn.appendChild(body);
   logBox.appendChild(turn);
   scrollDown();
-  return { element: turn, summary: summary, list: list, body: body, toolCount: 0, live: null, liveText: "" };
+  return { element: turn, summary: summary, list: list, body: body, notices: [], toolCount: 0, live: null, liveText: "" };
 }
 
 // 질문 없이 온 이벤트(연결 바뀜 안내 등)를 담을 조각
@@ -259,7 +260,10 @@ function showAnswer(data, isError) {
     turn.body.appendChild(make("div", "notice", "[주의] " + data.error + "에 걸려 답이 부족할 수 있습니다"));
   }
   if (data.degraded && data.degraded.length > 0) {
-    turn.body.appendChild(make("div", "notice", "[주의] 일부 기능을 쓰지 못했습니다: " + data.degraded.join(", ")));
+    // [bong][2026-12-25] 찾는 동안 이미 알린 것은 다시 적지 않음
+    for (const text of data.degraded) {
+      if (!turn.notices.includes("[주의] " + text)) turn.body.appendChild(make("div", "notice", "[주의] " + text));
+    }
   }
   // 거절한 도구는 실제로 돌지 않아 진행 알림이 없음 => 개수는 답 결과의 도구 기록으로
   const toolCount = (data.tool_calls || []).length;
@@ -352,6 +356,80 @@ function closeApproval(data) {
 
 
 //----------------------------------------------------------------------
+// [bong][2026-12-25] 화면 레시피 (DA-026 3단계) — 진행 줄 · 물음 · 확인 카드. 채우는 크롬 창은 따로 열림
+//----------------------------------------------------------------------
+function startForm() {
+  formTurn = ensureTurn();
+  formTurn.element.querySelector(".progress").hidden = true;      // 도구를 부르지 않으므로 줄을 바로 보임
+}
+
+function formBody() {
+  return (formTurn || ensureTurn()).body;
+}
+
+function addFormLine(data) {
+  formBody().appendChild(make("div", "form-line " + data.level, data.text));
+  scrollDown();
+}
+
+function showFormQuestion(data) {
+  const isConfirm = data.kind === "confirm";
+  const card = make("form", "approval form-question");
+  card.id = "form-" + data.id;
+  card.appendChild(make("div", "approval-title", data.prompt));
+  if (data.lines.length > 0) card.appendChild(make("pre", "", data.lines.join("\n")));
+
+  const buttons = make("div", "approval-buttons");
+  let input = null;
+  function addButton(text, className, answer) {
+    const button = make("button", className, text);
+    button.type = "button";
+    button.addEventListener("click", function () { sendFormAnswer(data.id, answer === null ? input.value : answer, card); });
+    buttons.appendChild(button);
+    return button;
+  }
+  if (isConfirm || data.kind === "yesno") {
+    addButton(isConfirm ? data.yes : "예", "", "y");
+    addButton(isConfirm ? "그만두기" : "아니오", "reject", "n");
+  } else {
+    input = make("input");
+    input.type = "text";
+    input.maxLength = 500;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", data.prompt);
+    if (data.kind === "choice") input.inputMode = "numeric";
+    buttons.appendChild(input);
+    addButton("답하기", "", null);
+  }
+  card.addEventListener("submit", function (event) {               // 글 칸에서 Enter
+    event.preventDefault();
+    if (input !== null) sendFormAnswer(data.id, input.value, card);
+  });
+  buttons.appendChild(make("span", "approval-result", Math.round(data.timeout_sec / 60) + "분 안에 답하지 않으면 그만둡니다"));
+  card.appendChild(buttons);
+  formBody().appendChild(card);
+  scrollDown();
+  if (input !== null) input.focus();
+}
+
+async function sendFormAnswer(questionId, answer, card) {
+  const parts = card.querySelectorAll("button, input");
+  if (parts[0].disabled) return;                                   // 두 번 누름
+  for (const part of parts) part.disabled = true;
+  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/form/" + encodeURIComponent(questionId), { answer: answer });
+  if (response.status !== 204) closeFormQuestion({ id: questionId, text: response.data.error || "답을 보내지 못했습니다" });
+}
+
+function closeFormQuestion(data) {
+  const card = document.getElementById("form-" + data.id);
+  if (!card) return;
+  card.classList.add("closed");
+  for (const part of card.querySelectorAll("button, input")) part.disabled = true;
+  card.querySelector(".approval-result").textContent = data.text || "답했습니다";
+}
+
+
+//----------------------------------------------------------------------
 // 근거 원문 보기 (오른쪽 칸)
 //----------------------------------------------------------------------
 async function showEvidence(docId, button) {
@@ -400,13 +478,27 @@ function listen() {
   function on(kind, handler) {
     source.addEventListener(kind, function (event) { handler(JSON.parse(event.data)); });
   }
-  on("start", function () { setBusy(true); });
+  on("start", function (data) {
+    setBusy(true);
+    if (data.is_web_form) startForm();
+  });
+  on("form_line", addFormLine);                        // [bong][2026-12-25] 화면 레시피 (DA-026)
+  on("form_question", showFormQuestion);
+  on("form_closed", closeFormQuestion);
+  on("form_done", finishTurn);
   on("tool_start", function (data) { addProgress("tool_start", data.text); });
   on("tool_end", function (data) { addProgress("tool_end", data.text); });
   on("progress", function (data) { addProgress("progress", data.text); });
   // [bong][2026-12-23] 문서중앙화 저장은 여기에 승인 카드가 없음 => 등급을 접지 않고 바로 보임 (DA-015)
   on("grade", function (data) {
     ensureTurn().body.appendChild(make("div", "notice", data.text.trim()));
+    scrollDown();
+  });
+  // [bong][2026-12-25] 검색 서버에 연결되지 않음 => 답을 기다리는 동안 바로 보임
+  on("notice", function (data) {
+    const turn = ensureTurn();
+    turn.notices.push(data.text.trim());
+    turn.body.appendChild(make("div", "notice", data.text.trim()));
     scrollDown();
   });
   on("answer_delta", function (data) { growAnswer(data.text); });
@@ -471,6 +563,12 @@ function showRecipeHint(error) {
     recipeHint.textContent = error || "";
     questionBox.placeholder = PLAIN_PLACEHOLDER;
   } else {
+    if (recipe.is_web_form) {                          // [bong][2026-12-25] DA-026
+      recipeHint.textContent = recipe.description + (recipe.is_shop ? " · 크롬 창을 열어 찾고, 고른 것만 장바구니에 담음(결제 안 함) · 로그인 " : " · 크롬 창을 열어 칸만 채움(올리지 않음) · 로그인 ") + (recipe.has_login ? "저장된 계정" : "직접");
+      recipeHint.title = recipeHint.textContent;
+      questionBox.placeholder = recipe.is_shop ? "하고 싶은 말을 적고 Enter (예: 사과 사 줘)" : "하고 싶은 말을 적고 Enter (예: 1월 11일부터 이틀간 가사일로 휴가신청)";
+      return;
+    }
     const saves = recipe.writes.length === 0 ? "읽기만" : "저장함(승인 필요): " + recipe.writes.join(", ");
     recipeHint.textContent = recipe.description + " · " + saves;
     questionBox.placeholder = "덧붙일 말을 적고 Enter (예: 의료비 지원). 없으면 그대로 보내기";
@@ -555,6 +653,7 @@ async function startNewChat() {
   newChatButton.disabled = false;
   if (sessionId === oldSessionId) return;              // 만들지 못함 => 앞 대화를 그대로 둠 (이유는 위쪽에 보임)
   currentTurn = null;
+  formTurn = null;
   logBox.replaceChildren(welcomeBox);
   closeEvidence();
   api("DELETE", "/api/sessions/" + encodeURIComponent(oldSessionId));

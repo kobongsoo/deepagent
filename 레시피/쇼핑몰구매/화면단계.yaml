@@ -1,0 +1,16 @@
+# 쇼핑 레시피 예시 (DA-028). 주소는 지어낸 것이라 이대로는 돌지 않습니다.
+# 쓰기 전에 그 쇼핑몰의 약관이 자동화 프로그램을 허락하는지 꼭 확인하세요.
+# 쿠팡(coupang.com)은 허락하지 않아 시작되지 않습니다 => 화면을 캡처해 웹 화면의 [비교] 탭에 넣으세요.
+version: 1
+start: https://login.shop.example/
+sites: [login.shop.example, www.shop.example]
+login: {site: login.shop.example, id_field: 아이디, password_field: 비밀번호, button: 로그인, done_site: www.shop.example}
+values:
+  상품: {kind: text, max: 50}          # 하고 싶은 말에서 뽑음 ("사과 사 줘" → 사과)
+steps:
+  - login
+  - fill: {label: 검색어, value: "{상품}"}
+  - click: {name: 검색}
+  - choose                             # 검색 결과를 읽어 후보 3개를 보이고 번호를 물음
+  - cart: {name: 장바구니 담기, done: 장바구니에 담았습니다}      # done = 담긴 뒤 화면에 나오는 글
+  - hand_over: [장바구니에서 상품 · 수량 · 배송비를 확인하세요, 결제는 직접 하세요]

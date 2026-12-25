@@ -30,7 +30,7 @@ def format_recipes(config:dict)->str:
         writes = write_tools(config=config, recipe=recipe)
         write_text = f' · 저장함: {", ".join(writes)}' if len(writes) > 0 else " · 읽기만"
         if recipe.is_web_form:                          # [bong][2026-12-25] DA-026
-            write_text = " · 웹 화면을 채움 (올리지 않음, 터미널에서만)"
+            write_text = " · 웹 화면을 채움 (올리지 않음, 사람이 시작할 때만)"
         lines.append(f'{recipe.name}  {recipe.description}\n    도구: {", ".join(recipe.allowed_tools)}{write_text}')
         for notice in recipe.notices:
             lines.append(f'    주의: {notice}')

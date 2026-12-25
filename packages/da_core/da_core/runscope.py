@@ -21,6 +21,7 @@ class RunScope:
     evidence:list[Evidence] = field(default_factory=list)           # 도구가 돌려준 문서들 => 인용 검사 기준
     tool_calls:list[ToolCallRecord] = field(default_factory=list)
     degraded:list[str] = field(default_factory=list)                # 빠진 기능
+    degraded_told:int = 0                                           # [bong][2026-12-25] 그중 화면에 알린 수
     model_calls:int = 0
     tool_call_count:int = 0
     tokens_in:int = 0
@@ -118,6 +119,13 @@ class RunScope:
         for name in names:
             if name not in self.degraded:
                 self.degraded.append(name)
+
+
+    # [bong][2026-12-25] 아직 알리지 않은 빠진 기능 (꺼내면 알린 것으로 침)
+    def take_new_degraded(self)->list[str]:
+        names = self.degraded[self.degraded_told:]
+        self.degraded_told = len(self.degraded)
+        return names
 
 
 # [bong][2026-12-21] 도구 이름 + 인자 → 열쇠 글 (DA-008)

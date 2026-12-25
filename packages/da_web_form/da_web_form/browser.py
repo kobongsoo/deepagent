@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from .blocked import is_blocked_name
+from .shop import ShopItem, find_item_link, has_price, is_same_name       # [bong][2026-12-25] DA-028
 from .types import BrowserClosed, LoginRule, LoginSecret, StepStopped, Target, WebFormError, is_safe_url, site_of
 
 __all__ = ["PlaywrightBrowser", "BrowserNotReady", "can_leak_to_log"]
@@ -33,6 +34,24 @@ TEXT_BOXES = ", ".join(['textarea:visible'] + ['input:visible' + "".join(f':not(
                        ["hidden", "checkbox", "radio", "button", "submit", "reset", "image", "file", "password"])])
 READ_NAMES = "e => [e.innerText, e.textContent, e.value, e.title, e.getAttribute('aria-label'), e.getAttribute('alt')].filter(x => typeof x === 'string')"
 READ_OPTIONS = "e => [...e.options].map(option => option.text.trim())"
+# [bong][2026-12-25] 상품 링크들 (DA-028) => 링크의 글과, 링크를 감싸며 가격이 적힌 가장 작은 상자의 글
+MAX_LIST_HEIGHT = 5000                  # 검색 결과를 찍을 높이 (너무 길면 읽는 데 오래 걸림)
+READ_LINKS = """() => [...document.querySelectorAll('a[href]')].filter(a => a.getClientRects().length > 0).slice(0, 2000).map(a => {
+  const lines = a.innerText.split('\\n').concat([a.title, a.getAttribute('aria-label') || ''], [...a.querySelectorAll('img')].map(i => i.alt));
+  let box = a;
+  for (let step = 0; step < 5 && box.parentElement && !/\\d\\s*원/.test(box.innerText); step++) box = box.parentElement;
+  return {href: a.href, lines: lines.map(x => x.trim()).filter(x => x), near: box.innerText.slice(0, 1000)};
+})"""
+# 담기 단추를 감싸며 가격이 적힌 가장 작은 상자의 글 (취소선이 그어진 값은 뺌)
+READ_NEAR_BUTTON = """e => {
+  const plain = box => [...box.querySelectorAll('*')].filter(x => x.getClientRects().length > 0).flatMap(x => {
+    for (let up = x; up && up !== box.parentElement; up = up.parentElement) if (getComputedStyle(up).textDecorationLine.includes('line-through')) return [];
+    return [...x.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent);
+  }).join(' ');
+  let box = e;
+  while (box.parentElement && !/\\d\\s*원/.test(plain(box))) box = box.parentElement;
+  return plain(box);
+}"""
 READ_SELECTED = "e => e.selectedOptions.length === 1 ? e.selectedOptions[0].text.trim() : ''"
 
 
@@ -59,9 +78,11 @@ class PlaywrightBrowser:
         self.browser = None
         self.context = None
         self.page = None
+        self.check_stop = lambda: None                  # 멈춰야 하면 KeyboardInterrupt 를 내는 함수 (웹 화면의 [멈춤] · 서버 끄기)
         self.temp_dir = ""                              # 임시 프로필이 만들어질 폴더 (끝나면 통째로 지움)
         self.has_new_window = False
         self.has_dialog = False
+        self.dialog_text = ""
         self.is_released = False                        # 사람에게 넘겼는지 => 그 뒤의 알림창은 건드리지 않음
 
     #------------------------------------------------------------------
@@ -124,6 +145,7 @@ class PlaywrightBrowser:
         if self.is_released:
             return
         self.has_dialog = True
+        self.dialog_text = dialog.message               # [bong][2026-12-25] 담겼다는 알림을 알림창으로 띄우는 곳 (DA-028)
         with contextlib.suppress(Exception):
             dialog.dismiss()
 
@@ -138,6 +160,7 @@ class PlaywrightBrowser:
     # 사용자가 창을 모두 닫을 때까지 기다림
     def wait_closed(self):
         while self.browser is not None and self.browser.is_connected() and self.context is not None and len(self.context.pages) > 0:
+            self.check_stop()
             try:
                 self.context.pages[0].wait_for_timeout(500)
             except IndexError:
@@ -207,6 +230,7 @@ class PlaywrightBrowser:
     def wait_for_site(self, site:str, seconds:float)->bool:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
+            self.check_stop()
             if self.site() == site:
                 with self._guard("화면이 다 열리지 않았습니다"):
                     self.page.wait_for_load_state("load")
@@ -242,6 +266,7 @@ class PlaywrightBrowser:
         deadline = time.monotonic() + self.step_timeout_sec
         many_since = None
         while True:
+            self.check_stop()
             found:list = []
             total = 0
             for frame in self.page.frames:
@@ -348,6 +373,53 @@ class PlaywrightBrowser:
                 box.select_option(index=options.index(text))
         if not is_there:
             raise StepStopped(f"{target.shown()} 에서 '{text}' 을(를) 고를 수 없습니다")
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 쇼핑 (DA-028)
+    #------------------------------------------------------------------
+    # 검색 결과의 그림 (파일로 남기지 않음) -out: PNG 내용
+    def list_picture(self)->bytes:
+        with self._guard("검색 결과를 볼 수 없습니다"):
+            self.page.wait_for_timeout(500)             # 검색을 누른 바로 뒤라 다음 화면으로 막 넘어가는 중일 수 있음
+            with contextlib.suppress(Exception):        # 광고 등으로 통신이 끝나지 않는 화면도 있어, 기다려 보기만 함
+                self.page.wait_for_load_state("networkidle", timeout=5000)
+            width, height = self.page.evaluate("[document.documentElement.clientWidth, document.documentElement.scrollHeight]")
+            return self.page.screenshot(full_page=True, scale="css", clip={"x": 0, "y": 0, "width": width, "height": min(height, MAX_LIST_HEIGHT)})
+
+    # 고른 상품의 화면 열기 => 단추를 누르지 않고 링크의 주소로 (새 창으로 열리는 곳이 많음) -out: 화면에 적힌 이름
+    def open_item(self, item:ShopItem, sites:list[str])->str:
+        with self._guard("검색 결과를 볼 수 없습니다"):
+            links = self.page.evaluate(READ_LINKS)
+        href, name, count = find_item_link(links=links, item=item)
+        if href == "":
+            raise StepStopped("고른 상품을 화면에서 찾지 못했습니다" if count == 0 else f'고른 상품과 이름 · 가격이 같은 것이 {count}개라 어느 것인지 모릅니다')
+        if not is_safe_url(href) or site_of(href) not in sites:
+            raise StepStopped(f'상품의 주소가 레시피에 없는 사이트입니다: {site_of(href)}')
+        self.open(href)
+        return name
+
+    # 이름 · 가격을 다시 보고 담기 단추를 한 번 누름 -out: 담겼다는 글이 나왔으면 True
+    def add_to_cart(self, target:Target, item:ShopItem, done:str)->bool:
+        button = self._find(lambda frame: self._by_name(frame, target), shown=target.shown())
+        with self._guard("상품 화면을 볼 수 없습니다"):
+            near_text = button.evaluate(READ_NEAR_BUTTON)
+            lines = [line.strip() for line in self.page.evaluate("document.body.innerText").split("\n")]
+            number_before = self.page.get_by_text(done).filter(visible=True).count()
+        if not any(is_same_name(line, item.name) for line in lines):
+            raise StepStopped("상품 화면의 이름이 고른 것과 달라 담지 않았습니다")
+        if not has_price(text=near_text, price=item.price):
+            raise StepStopped(f'상품 화면의 가격이 고를 때({item.price:,}원)와 달라 담지 않았습니다')
+        if number_before > 0:                           # 누르기 전부터 있는 글로는 담겼는지 알 수 없음
+            raise StepStopped(f"누르기 전부터 '{done}' 이(가) 보여 담겼는지 알 수 없습니다")
+        self.click(target)
+        deadline = time.monotonic() + self.step_timeout_sec
+        while time.monotonic() < deadline:
+            with self._guard("담은 뒤의 화면을 볼 수 없습니다"):
+                if done in self.dialog_text or self.page.get_by_text(done).filter(visible=True).count() > 0:
+                    self.forget_popups()
+                    return True
+                self.page.wait_for_timeout(POLL_MS)
+        return False
 
     # 채운 값이 그대로 있는지 (FR-020) => 화면의 글은 돌려주지 않고 같은지만
     def has_value(self, target:Target, text:str, is_select:bool)->bool:

@@ -21,6 +21,7 @@ name = "기본 보안 정책"                        # doctor 에 보일 이름
 "web.host" = "127.0.0.1"                      # 웹 화면은 이 컴퓨터에서만
 # "guide.enabled" = false                      # 화면 안내(deepagent guide)를 쓰지 못하게 [bong][2026-12-25] DA-025
 # "guide.allowed_apps" = ["approval.exe"]      # 쓰게 하되 이 프로그램의 창만 볼 수 있게
+# "compare.enabled" = false                    # 상품 비교(웹 화면의 [비교] 탭)를 쓰지 못하게 [bong][2026-12-25] DA-027
 # "web_form.enabled" = false                   # 화면 레시피(웹 양식 채우기)를 쓰지 못하게 [bong][2026-12-25] DA-026
 # "web_form.allowed_sites" = ["ezsso.bizmeka.com"]   # 쓰게 하되 이 사이트에서만
 # "web_form.allow_saved_login" = false         # 저장된 비밀번호를 쓰지 않고 늘 사람이 로그인하게

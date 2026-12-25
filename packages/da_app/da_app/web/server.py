@@ -27,6 +27,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
+from .compare import compare_routes                    # [bong][2026-12-25] DA-027
 from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
 from .session import WebHub
 
@@ -118,9 +119,10 @@ async def _forbidden(scope, receive, send, text:str):
 # -in : hub = WebHub, token = 이번 실행의 토큰
 # -in : read_evidence = 근거 하나(dict) → 화면에 보일 값(dict) 을 돌려주는 코루틴 함수
 # [bong][2026-12-24] -option : desk = MediaDesk (찾기 · 색인 탭, DA-024). None 이면 그 길을 만들지 않음 => 화면은 탭을 숨김
+# [bong][2026-12-25] -option : compare_desk = CompareDesk (비교 탭, DA-027). None 이면 탭을 숨김
 # -out: ASGI 앱 (GuardMiddleware 로 감싼 Starlette)
 #----------------------------------------------------------------------
-def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None):
+def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None):
 
     #------------------------------------------------------------------
     # GET / — 화면
@@ -233,6 +235,23 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         return Response(status_code=204)
 
     #------------------------------------------------------------------
+    # [bong][2026-12-25] POST /api/sessions/{s}/form/{id} — 화면 레시피의 물음에 답 {'answer': '2'} => 204, 끝난 물음이면 410 (DA-026)
+    #------------------------------------------------------------------
+    async def answer_form(request:Request):
+        tab = hub.tabs.get(request.path_params["session"])
+        if tab is None:
+            return JSONResponse({"error": "대화가 없습니다"}, status_code=404)
+        body, error = await _read_json(request)
+        if error:
+            return JSONResponse({"error": error}, status_code=400)
+        state = hub.answer_form(tab=tab, question_id=request.path_params["question"], answer=body.get("answer"))
+        if state == "bad":
+            return JSONResponse({"error": "답은 한 줄 글이어야 합니다 (500자까지)"}, status_code=400)
+        if state == "gone":
+            return JSONResponse({"error": "이미 끝난 물음입니다"}, status_code=410)
+        return Response(status_code=204)
+
+    #------------------------------------------------------------------
     # GET /api/sessions/{s}/evidence/{doc_id} — 근거 보기 (이 탭의 답에 나온 근거만, FR-006)
     #------------------------------------------------------------------
     async def evidence(request:Request):
@@ -255,11 +274,14 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         Route("/api/sessions/{session}/events", events, methods=["GET"]),
         Route("/api/sessions/{session}/stop", stop, methods=["POST"]),
         Route("/api/sessions/{session}/evidence/{doc_id}", evidence, methods=["GET"]),
+        Route("/api/sessions/{session}/form/{question}", answer_form, methods=["POST"]),
         Route("/api/approvals/{approval}", decide, methods=["POST"]),
         Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
     ]
     if desk is not None:                                # [bong][2026-12-24] DA-024
         routes += media_routes(desk=desk, read_json=_read_json)
+    if compare_desk is not None:                        # [bong][2026-12-25] DA-027
+        routes += compare_routes(desk=compare_desk, read_json=_read_json)
     starlette_app = Starlette(routes=routes)
     return GuardMiddleware(app=starlette_app, token=token)
 

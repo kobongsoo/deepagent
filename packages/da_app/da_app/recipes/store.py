@@ -190,9 +190,9 @@ def find_recipe(config:dict, name:str)->Recipe:
 # 레시피의 도구가 모두 켜져 있는지 (아니면 RecipeError) => 도구 하나가 빠진 채 반만 하지 않게 시작 전에 봄
 #----------------------------------------------------------------------
 def check_tools(config:dict, recipe:Recipe):
-    # [bong][2026-12-25] 화면 레시피는 터미널의 recipe run 이 따로 돌림 => 에이전트 · 웹 화면 · 예약으로 가는 길은 모두 여기서 막힘 (DA-026 FR-026)
+    # [bong][2026-12-25] 화면 레시피는 에이전트가 돌리지 않음 => 모델 · 예약으로 가는 길은 모두 여기서 막힘 (DA-026 FR-026). 웹 화면은 web/web_form.py 로 따로
     if recipe.is_web_form:
-        raise RecipeError(f'{recipe.name} 은(는) 화면 레시피라 터미널에서만 됩니다: deepagent recipe run {recipe.name} "하고 싶은 말"')
+        raise RecipeError(f'{recipe.name} 은(는) 화면 레시피라 사람이 직접 시작할 때만 됩니다 (웹 화면이나 터미널): deepagent recipe run {recipe.name} "하고 싶은 말"')
     known = _tool_effects(config)
     for name in recipe.allowed_tools:
         if name in known:

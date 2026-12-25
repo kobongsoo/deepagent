@@ -194,14 +194,29 @@ def _value_text(value)->str:
 #######################################################################################################
 # 모델이 그림을 받는지 => 지어낸 작은 그림의 색을 물음 (사용자의 화면은 보내지 않음)
 async def _check_guide_model(app:App)->str:
-    from da_guide.picker import ModelPicker, to_data_url
-    from PIL import Image
-
     from .guide_cli import check_guide_allowed, guide_settings
     settings = guide_settings(app.config)
     if not settings["enabled"]:
         return "꺼짐 ([guide].enabled)"
     check_guide_allowed(config=app.config, settings=settings)       # 밖의 주소면 그림을 보내기 전에 멈춤
+    return await _ask_picture_color(app)
+
+
+# [bong][2026-12-25] 상품 비교 (DA-027) => 화면 안내와 같은 방법으로 확인
+async def _check_compare_model(app:App)->str:
+    from .compare_setup import check_compare_allowed, compare_settings
+    settings = compare_settings(app.config)
+    if not settings["enabled"]:
+        return "꺼짐 ([compare].enabled)"
+    check_compare_allowed(app.config)
+    return await _ask_picture_color(app)
+
+
+# [bong][2026-12-25] _check_guide_model 에서 떼어 냄
+async def _ask_picture_color(app:App)->str:
+    from da_guide.picker import ModelPicker, to_data_url
+    from PIL import Image
+
     llm = app.config["llm"]
     picker = ModelPicker(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""), caution_words=())
     content = [{"type": "text", "text": "이 그림은 무슨 색인가? 한 낱말로만 답하라."},
@@ -263,7 +278,7 @@ async def _check_guide_elements(app:App)->str:
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
               (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
-              ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model),
+              ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
     if app.config.get("guide", {}).get("enabled") is True:      # [bong][2026-12-25] DA-025
         checks += [("화면 안내 창 찍기", _check_guide_capture), ("화면 안내 단추 이름", _check_guide_elements)]

@@ -12,7 +12,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
-from da_core import GradeNote, RunScope, ToolCallRecord, ToolSpec, current_scope, grade_lines, provenance_lines
+from da_core import GradeNote, RunScope, ToolCallRecord, ToolSpec, current_scope, degraded_line, grade_lines, provenance_lines
 
 # [bong][2026-12-22] 버려질 첫 답 끊기 (DA-001 T020j)
 from .answer_stream import AgentText, pick_mode      # [bong][2026-12-23] 답변 스트리밍 (DA-019)
@@ -502,5 +502,7 @@ class RunGuard(AgentMiddleware):
         if provenance is not None:                                  # [bong][2026-12-25] DA-023
             record.provenance = dict(provenance.origins)
         scope.tool_calls.append(record)
+        for degraded_name in scope.take_new_degraded():      # [bong][2026-12-25] 검색 서버가 안 되면 답이 다 되기 전에 바로 알림
+            self.notify(f'       {degraded_line(degraded_name)}')
         self.notify(f'       → {name} {"완료" if is_ok else "실패"} · {elapsed_sec:.1f}초')
         return result

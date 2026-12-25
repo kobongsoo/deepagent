@@ -8,6 +8,8 @@ import httpx
 
 from da_core import PortError
 
+CONNECT_SEC = 3                             # [bong][2026-12-25] 서버에 붙기를 기다리는 시간 (사내망 밖에서 오래 멈춰 있지 않게)
+
 __all__ = ["VllmReranker"]
 
 
@@ -21,7 +23,7 @@ class VllmReranker:
         self.url = url
         self.model_name = model
         self.retries = retries
-        self.client = httpx.AsyncClient(timeout=timeout_sec)
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=min(CONNECT_SEC, timeout_sec)))
 
     #------------------------------------------------------------------
     # 점수 매기기
@@ -44,6 +46,8 @@ class VllmReranker:
                     # 응답은 점수 높은 순이라 index 로 원래 자리를 찾는다
                     scores[result["index"]] = float(result["relevance_score"])
                 return scores
+            except httpx.ConnectTimeout as e:       # [bong][2026-12-25] 답이 없는 주소 => 다시 해도 같으므로 바로 포기
+                raise PortError("rerank", f'{type(e).__name__}: {e}') from e
             except Exception as e:
                 last_error = f'{type(e).__name__}: {e}'
                 continue

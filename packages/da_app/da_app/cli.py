@@ -31,7 +31,7 @@ import sys
 from datetime import datetime, timezone
 
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
-from da_core import AgentResult, ConfigError, MpowerError, PortError, find_existing_path, grade_lines, is_grade_line, is_provenance_line, provenance_lines, remove_hidden_characters
+from da_core import AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_provenance_line, provenance_lines, remove_hidden_characters
 
 from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection, stream_enabled
 from .config import check_db_name, find_old_settings, load_config
@@ -125,8 +125,8 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
-    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form"],
-                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026)")
+    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare"],
+                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
     # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
@@ -299,7 +299,7 @@ def _print_answer(result:AgentResult, as_json:bool, printer=None):
     if result.status == "limit":
         print(f'[주의] {result.error}에 걸려 답이 부족할 수 있습니다', file=sys.stderr)
     if len(result.degraded) > 0:
-        print(f'[주의] 일부 기능을 쓰지 못했습니다: {", ".join(result.degraded)}', file=sys.stderr)
+        print('[주의] 일부 기능을 쓰지 못했습니다: ' + " · ".join(degraded_text(name) for name in result.degraded), file=sys.stderr)
 
 
 # 결과 상태 → 종료 코드
@@ -931,10 +931,12 @@ class Commands:
         import uvicorn                                  # pip install uvicorn==0.55.0
 
         from .app import view_groups
-        from .web import MediaDesk, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
+        from .compare_setup import compare_settings
+        from .web import CompareDesk, MediaDesk, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
+        compare_settings(self.config)                   # [bong][2026-12-25] 틀린 값이면 서버를 띄우기 전에 알림 (DA-027)
         if self.args.port is not None:
             refuse_locked_argument(config=self.config, full_key="web.port", argument="--port")       # [bong][2026-12-23] DA-014
         host = settings["host"]
@@ -958,7 +960,8 @@ class Commands:
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
             desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
-            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk)
+            compare_desk = CompareDesk(config=self.config, recorder=hub.recorder)       # [bong][2026-12-25] 비교 탭 (DA-027)
+            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk)
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
                                            lifespan="off", timeout_graceful_shutdown=2)
             # Ctrl+C 를 받으면 화면 연결부터 닫게 (열린 SSE 를 기다리다 오류 글이 남지 않게)
@@ -983,6 +986,7 @@ class Commands:
             if settings["open_browser"] and not self.args.no_browser:
                 webbrowser.open(url)
             await task
+            await compare_desk.aclose()
             if desk.is_indexing():                      # [bong][2026-12-24] DA-024
                 print("색인하던 파일까지만 끝내고 닫습니다…", file=sys.stderr, flush=True)
             await desk.aclose()

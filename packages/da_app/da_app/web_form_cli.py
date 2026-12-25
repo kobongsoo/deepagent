@@ -1,7 +1,7 @@
 #----------------------------------------------------------------------
 # deepagent recipe run <화면 레시피> "하고 싶은 말" (DA-026) — 웹 양식의 칸을 채우고 사람에게 넘김
 # - 레시피 폴더에 화면단계.yaml 이 있으면 cli.py 가 에이전트 대신 이 길로 보낸다
-# - 사람이 터미널에서 시작할 때만 돈다. 예약 · MCP · 웹 화면 · 채팅의 모델은 부를 수 없다 (FR-026)
+# - 사람이 터미널이나 웹 화면(web/web_form.py)에서 시작할 때만 돈다. 예약 · MCP · 채팅의 모델은 부를 수 없다 (FR-026)
 # - 비밀번호는 레시피 폴더의 로그인.yaml 에서만 읽고, 모델 · 출력 · 기록에 넣지 않는다 (FR-008)
 #----------------------------------------------------------------------
 import os
@@ -11,15 +11,16 @@ from datetime import date, datetime
 
 from da_core import ConfigError
 from da_web_form import (LOGIN_FILE_NAME, STEPS_FILE_NAME, BrowserNotReady, ModelNotReady, PhraseFinder, PlaywrightBrowser, RecipeFileError, ValueMaker,
-                         WebFormError, WebFormRun, WebFormRunner, can_leak_to_log, card_lines, read_holidays, read_login, read_web_recipe)
+                         WebFormError, WebFormRun, WebFormRunner, can_leak_to_log, card_lines, forbidden_reason, read_holidays, read_login, read_web_recipe)
 
 from .config import PROJECT_ROOT
 from .memory_file import find_secret_lines
 from .policy import locked_mark
 from .recipes.store import WEB_FORM_TOOL, Recipe
 from .schedule.runner import _try_lock, _unlock
+from .shop_choice import ShopChooser, shop_model_reason      # [bong][2026-12-25] 쇼핑 레시피 (DA-028)
 
-__all__ = ["run_web_recipe", "web_form_settings", "open_web_recipe", "web_recipe_lines", "check_web_form"]
+__all__ = ["run_web_recipe", "web_form_settings", "open_web_recipe", "check_web_recipe", "web_recipe_lines", "check_web_form"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -94,6 +95,22 @@ def open_web_recipe(recipe:Recipe):
     return read_web_recipe(folder=os.path.dirname(recipe.path), name=recipe.name, skill_data=skill_data)
 
 
+#----------------------------------------------------------------------
+# 지금 시작할 수 있는 레시피인지 (웹 화면의 목록 · 시작할 때, DA-026 3단계)
+# -out: 못 하는 까닭 ('' 이면 됨)
+#----------------------------------------------------------------------
+def check_web_recipe(config:dict, recipe:Recipe)->str:
+    try:
+        settings = web_form_settings(config)
+        _check_allowed(config=config, settings=settings)
+        web_recipe = open_web_recipe(recipe)
+        _check_sites(config=config, settings=settings, sites=web_recipe.sites)
+        _check_shop_model(config=config, web_recipe=web_recipe)
+    except (WebFormRefused, RecipeFileError, ConfigError, OSError) as e:
+        return str(e)
+    return ""
+
+
 # recipe show 에 더 보일 줄들 (비밀번호 파일은 읽지 않고 있는지만)
 def web_recipe_lines(recipe:Recipe)->list[str]:
     web_recipe = open_web_recipe(recipe)
@@ -118,10 +135,33 @@ def _check_allowed(config:dict, settings:dict):
 
 
 def _check_sites(config:dict, settings:dict, sites:list[str]):
+    for site in sites:                                  # [bong][2026-12-25] 자동 접속을 금지한 곳은 허용 목록에 적어도 안 됨 (DA-028 FR-002)
+        reason = forbidden_reason(site)
+        if reason != "":
+            raise WebFormRefused(reason)
     outside = [site for site in sites if site not in settings["allowed_sites"]]
     if len(outside) > 0:
         raise WebFormRefused(f'허용하지 않은 사이트가 레시피에 있습니다: {", ".join(outside)} — 설정 [web_form].allowed_sites'
                              f'{locked_mark(config=config, full_key="web_form.allowed_sites")}')
+
+
+# [bong][2026-12-25] 쇼핑 레시피는 화면 그림을 모델에 보내므로, 밖의 모델이면 시작하지 않음 (DA-028 FR-004)
+def _is_shop(web_recipe)->bool:
+    return any(step.kind == "choose" for step in web_recipe.steps)
+
+
+# 화면에서 안내 글을 다르게 보이려고 봄 => 못 읽는 레시피는 아닌 것으로 (까닭은 check_web_recipe 가 알림)
+def is_shop_recipe(recipe:Recipe)->bool:
+    try:
+        return _is_shop(open_web_recipe(recipe))
+    except (RecipeFileError, OSError):
+        return False
+
+
+def _check_shop_model(config:dict, web_recipe):
+    reason = shop_model_reason(config) if _is_shop(web_recipe) else ""
+    if reason != "":
+        raise WebFormRefused(reason)
 
 
 #----------------------------------------------------------------------
@@ -172,47 +212,60 @@ def _make_browser(settings:dict, web_recipe)->PlaywrightBrowser:
 #----------------------------------------------------------------------
 # 화면 레시피 돌리기
 # -in : config = 설정, recipe = find_recipe 결과, text = 하고 싶은 말, recorder = JsonlRecorder, notify = 진행 알림
-# -option : read_line · show · is_terminal · today · make_finder · make_browser · lock_path = 시험에서 바꿔 넣음
+# -option : read_line · show · show_error = 묻고 보이는 길 (웹 화면은 자기 것을 넣음), can_ask = 사람에게 물을 수 있는지 (None 이면 터미널인지 봄)
+# -option : confirm = 확인 카드의 줄들 → bool, on_handed = 사람에게 넘긴 바로 뒤에 부름, check_stop = 멈춰야 하면 KeyboardInterrupt 를 냄 (웹 화면)
+# -option : today · make_finder · make_browser · lock_path · make_chooser = 시험에서 바꿔 넣음
 # -out: 종료 코드
 #----------------------------------------------------------------------
-def run_web_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_line=input, show=print, is_terminal:bool | None=None, today:date | None=None,
-                   make_finder=_make_finder, make_browser=_make_browser, lock_path:str=LOCK_PATH)->int:
+def run_web_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_line=input, show=print, can_ask:bool | None=None, today:date | None=None,
+                   show_error=None, confirm=None, on_handed=None, check_stop=None, make_finder=_make_finder, make_browser=_make_browser, lock_path:str=LOCK_PATH, make_chooser=ShopChooser)->int:
     settings = web_form_settings(config)
-    if is_terminal is None:
-        is_terminal = sys.stdin.isatty()
+    if can_ask is None:
+        can_ask = sys.stdin.isatty()
+    if show_error is None:
+        show_error = _print_error
     lock = None
     try:
         # 1) 시작해도 되는지 (브라우저 · 모델을 쓰기 전에)
         _check_allowed(config=config, settings=settings)
-        if not is_terminal:
-            raise WebFormRefused("화면 레시피는 사람이 터미널에서 직접 시작할 때만 됩니다")
+        if not can_ask:
+            raise WebFormRefused("화면 레시피는 사람이 직접 시작할 때만 됩니다")
         web_recipe = open_web_recipe(recipe)
         _check_sites(config=config, settings=settings, sites=web_recipe.sites)
+        _check_shop_model(config=config, web_recipe=web_recipe)
         lock = _try_lock(os.path.expanduser(lock_path))
         if lock is None:
             raise WebFormRefused("다른 화면 레시피가 돌고 있습니다. 그 브라우저 창을 닫은 뒤 다시 하세요")
         return _run_allowed(config=config, settings=settings, recipe=recipe, web_recipe=web_recipe, text=text, recorder=recorder, notify=notify,
-                            read_line=read_line, show=show, today=today or date.today(), make_finder=make_finder, make_browser=make_browser)
+                            read_line=read_line, show=show, today=today or date.today(), make_finder=make_finder, make_browser=make_browser,
+                            show_error=show_error, confirm=confirm, on_handed=on_handed, check_stop=check_stop, make_chooser=make_chooser)
     except WebFormRefused as e:
-        print(f'[error]{e}', file=sys.stderr)
+        show_error(f'[error]{e}')
         return EXIT_NOT_DONE
     except (RecipeFileError, OSError) as e:
-        print(f'[error]레시피 {recipe.name}: {e}', file=sys.stderr)
+        show_error(f'[error]레시피 {recipe.name}: {e}')
         return EXIT_WRONG
     finally:
         if lock is not None:
             _unlock(lock)
 
 
+def _print_error(text:str):
+    print(text, file=sys.stderr)
+
+
 # 값 정하기 → 승인 → 채우기 → 넘기기 → 기록
-def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str, recorder, notify, read_line, show, today:date, make_finder, make_browser)->int:
+def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str, recorder, notify, read_line, show, today:date, make_finder, make_browser,
+                 show_error, confirm, on_handed, check_stop, make_chooser)->int:
     started = datetime.now().astimezone()
     run = WebFormRun(steps_total=len(web_recipe.steps) - 1)
     values:dict = {}
     finder = None
     browser = None
     exit_code = EXIT_NOT_DONE
-    show(f'레시피 {recipe.name} — 웹 화면 채우기 (올리지는 않음)')
+    is_shop = _is_shop(web_recipe)                      # [bong][2026-12-25] DA-028
+    chooser = make_chooser(config=config, read_line=read_line, show=show, check_stop=check_stop) if is_shop else None
+    show(f'레시피 {recipe.name} — ' + ("상품을 찾아 견주고 고른 것을 장바구니에 담기 (결제는 하지 않음)" if is_shop else "웹 화면 채우기 (올리지는 않음)"))
     try:
         secret, login_text = _pick_login(config=config, settings=settings, recipe=recipe, web_recipe=web_recipe, notify=notify)
 
@@ -223,19 +276,27 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str
         values = maker.make(text=text, phrases=phrases)
 
         # 2) 승인 (실행할 때마다, FR-014)
-        for line in card_lines(recipe=web_recipe, values=values, period=maker.period, login_text=login_text):
-            show(line)
-        if read_line("채울까요? [y/N] ").strip().lower() not in ["y", "yes", "예", "네"]:
+        card = card_lines(recipe=web_recipe, values=values, period=maker.period, login_text=login_text)
+        if confirm is None:
+            for line in card:
+                show(line)
+            is_approved = read_line("찾아볼까요? [y/N] " if is_shop else "채울까요? [y/N] ").strip().lower() in ["y", "yes", "예", "네"]
+        else:                                           # 웹 화면은 카드 하나와 버튼으로
+            is_approved = confirm(card)
+        if not is_approved:
             run.end = "refused"
-            run.message = "채우지 않았습니다"
+            run.message = "시작하지 않았습니다" if is_shop else "채우지 않았습니다"
         else:
             # 3) 채우기
             browser = make_browser(settings, web_recipe)
-            runner = WebFormRunner(browser=browser, notify=show, login_wait_sec=settings["login_wait_minutes"] * 60, step_timeout_sec=settings["step_timeout_sec"])
+            if check_stop is not None:
+                browser.check_stop = check_stop
+            runner = WebFormRunner(browser=browser, notify=show, login_wait_sec=settings["login_wait_minutes"] * 60, step_timeout_sec=settings["step_timeout_sec"],
+                                   choose_item=chooser)
             run = runner.run(recipe=web_recipe, values=values, secret=secret, run=run)
             exit_code = EXIT_OK if run.end == "done" else EXIT_NOT_DONE
             secret = None
-            _hand_over(run=run, web_recipe=web_recipe, browser=browser, show=show)
+            _hand_over(run=run, web_recipe=web_recipe, browser=browser, show=show, on_handed=on_handed)
     except KeyboardInterrupt:
         if not run.approved:                            # 넘긴 뒤의 Ctrl+C 는 창을 닫는 것일 뿐
             run.end = "cancelled"
@@ -253,19 +314,19 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str
         if browser is not None:
             browser.close()
         if finder is not None:
-            run.model_calls = finder.calls
+            run.model_calls = finder.calls + (chooser.calls if chooser is not None else 0)
             finder.close()
 
     # 4) 결과와 기록
     if run.end == "error" or not run.approved:          # 나머지는 _hand_over 가 이미 알림
-        print(run.message, file=sys.stderr)
+        show_error(run.message)
     recorder.write_web_form(run_id=uuid.uuid4().hex, question=text, recipe={"name": recipe.name, "sha": web_recipe.sha}, run=run, started=started,
                             values={name: value.text for name, value in values.items()})
     return exit_code
 
 
 # 끝난 모습을 알리고 창이 닫힐 때까지 기다림
-def _hand_over(run:WebFormRun, web_recipe, browser, show):
+def _hand_over(run:WebFormRun, web_recipe, browser, show, on_handed=None):
     if run.end in ["closed", "cancelled"]:
         show(run.message)
         return
@@ -275,12 +336,18 @@ def _hand_over(run:WebFormRun, web_recipe, browser, show):
     else:
         if run.end == "different":
             show(f'[주의] {run.message}')
+        elif run.cart == "added":                       # [bong][2026-12-25] DA-028
+            show("장바구니에 담았습니다. 남은 일은 직접 해 주세요.")
         else:
             show(f'칸은 다 채웠습니다 ({run.fill_sec}초). 남은 일은 직접 해 주세요.')
     if run.end in ["done", "different"]:
         for number, line in enumerate(web_recipe.steps[-1].lines, start=1):
             show(f'  {number}. {line}')
-    show("브라우저 창을 모두 닫으면 끝납니다 (여기서 Ctrl+C 를 누르면 창도 닫힙니다)")
+    if on_handed is None:
+        show("브라우저 창을 모두 닫으면 끝납니다 (여기서 Ctrl+C 를 누르면 창도 닫힙니다)")
+    else:
+        show("다 하면 그 브라우저 창을 닫으세요. deepagent 를 먼저 끄면 창도 닫힙니다")
+        on_handed(run)
     browser.wait_closed()
 
 

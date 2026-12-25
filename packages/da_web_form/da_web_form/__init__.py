@@ -4,9 +4,11 @@
 from .blocked import *
 from .browser import *
 from .dates import *
+from .forbidden_sites import *     # [bong][2026-12-25] 쇼핑 레시피 (DA-028)
 from .login_file import *
 from .phrases import *
 from .recipe_file import *
 from .runner import *
+from .shop import *                # [bong][2026-12-25] DA-028
 from .types import *
 from .values import *

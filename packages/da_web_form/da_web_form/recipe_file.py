@@ -150,6 +150,8 @@ def _read_step(item, number:int, sites:list[str], names:list[str])->Step:
     where = f'{number}단계'
     if item == "login":
         return Step(kind="login")
+    if item == "choose":                                # [bong][2026-12-25] 검색 결과를 견줘 고르기 (DA-028)
+        return Step(kind="choose")
     if not isinstance(item, dict) or len(item) != 1:
         raise _wrong(f'{where} 는 "- 할일: 값" 모양이어야 합니다')
     kind, body = next(iter(item.items()))
@@ -170,6 +172,12 @@ def _read_step(item, number:int, sites:list[str], names:list[str])->Step:
         if is_blocked_name(target.text):
             raise _wrong(f"{where}: '{target.text}' 은(는) 누를 수 없습니다. 올리기 · 저장 · 삭제는 사람이 직접 합니다")
         return Step(kind=kind, target=target)
+    if kind == "cart":                                  # [bong][2026-12-25] 장바구니에 담기 (DA-028). done = 담긴 뒤 화면에 나오는 글
+        _check_keys(body, where, needed=("name", "done"))
+        target = _read_target(body, where, ways=("name",))
+        if is_blocked_name(target.text):
+            raise _wrong(f"{where}: '{target.text}' 은(는) 누를 수 없습니다. 구매 · 결제는 사람이 직접 합니다")
+        return Step(kind=kind, target=target, value=_text(body["done"], f'{where}.done'))
     if kind == "expect":
         _check_keys(body, where, needed=(), optional=("label", "row", "name", "within"))
         return Step(kind=kind, target=_read_target(body, where, ways=("label", "row", "name")))
@@ -225,6 +233,11 @@ def parse_web_recipe(name:str, data:bytes, skill_data:bytes)->WebRecipe:
         raise _wrong("login 은 맨 앞에 한 번만 있어야 합니다")
     if ("login" in kinds) != (login is not None):
         raise _wrong("로그인하려면 login 묶음과 '- login' 단계가 모두 있어야 합니다")
+
+    if "choose" in kinds or "cart" in kinds:            # [bong][2026-12-25] 고르자마자 담음 => 사이에 다른 단계가 끼면 다른 상품 화면일 수 있음 (DA-028)
+        is_pair = kinds.count("choose") == 1 and kinds.count("cart") == 1 and kinds.index("cart") == kinds.index("choose") + 1
+        if not is_pair:
+            raise _wrong("choose 바로 다음에 cart 가 한 번씩 있어야 합니다")
 
     # 4) 지문 => 두 파일의 경계가 섞이지 않게 각각 지문을 낸 뒤 합침
     sha = hashlib.sha256(hashlib.sha256(skill_data).digest() + hashlib.sha256(data).digest()).hexdigest()[:12]

@@ -20,7 +20,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from da_core import AgentResult, PortError, ToolCallRecord, canonical_path, is_network_path, is_same_or_under, nfc
+from da_core import AgentResult, PortError, ToolCallRecord, canonical_path, degraded_text, is_network_path, is_same_or_under, nfc
 
 from ..config import av_settings, media_settings, store_backend
 from ..policy import is_tool_blocked, locked_mark
@@ -43,11 +43,6 @@ STATUS_TIMEOUT_SEC = 5
 PROGRESS_PATTERN = re.compile(r"^(\d+)/(\d+)  (.*)$", re.DOTALL)
 READ_BYTES = 1024 * 1024
 NOT_FOUND = "찾을 수 없습니다"             # 없는 것과 볼 수 없는 것을 같은 말로 (FR-007)
-# 빠진 기능 → 화면 글
-DEGRADED_TEXTS = {"embed": "글 임베딩 서버가 꺼져 있어 낱말이 같은 것만 찾았습니다", "rerank": "순서를 다시 매기는 서버가 꺼져 있어 순서가 덜 정확합니다",
-                  "stale_vectors": "다시 색인해야 하는 문서가 있어 빠졌을 수 있습니다", "media": "생김새로 찾기는 지금 안 됩니다 (매체 임베딩 서버가 꺼짐)",
-                  "transcribe": "받아쓰기 서버가 꺼져 있어 말한 내용으로는 견주지 못했습니다",
-                  "stale_media": "다시 색인해야 하는 그림 · 동영상이 있어 빠졌을 수 있습니다"}
 
 
 # 사용자에게 그대로 보일 까닭 (status = HTTP 상태)
@@ -604,7 +599,7 @@ def _add_note(notes:list, text:str):
 
 def _add_notes(notes:list, degraded:list[str]):
     for name in degraded:
-        _add_note(notes, DEGRADED_TEXTS.get(name, name))
+        _add_note(notes, degraded_text(name))
 
 
 # 서버에 접속되는지 (주소의 서버 · 포트에 붙어 보기만)

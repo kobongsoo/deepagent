@@ -8,6 +8,7 @@
 #----------------------------------------------------------------------
 import time
 
+from .shop import ShopItem                              # [bong][2026-12-25] DA-028
 from .types import BrowserClosed, FormValue, LoginSecret, StepStopped, WebFormRun, WebRecipe
 from .values import fill_text
 
@@ -16,12 +17,15 @@ __all__ = ["WebFormRunner"]
 
 class WebFormRunner:
 
+    # [bong][2026-12-25] -option : choose_item = 검색 결과 그림(PNG 내용) → 고른 ShopItem | None(담지 않음) (DA-028)
     # -in : browser = PlaywrightBrowser (또는 같은 모양의 시험용), notify = 진행 알림
-    def __init__(self, browser, notify, login_wait_sec:float=300, step_timeout_sec:float=15):
+    def __init__(self, browser, notify, login_wait_sec:float=300, step_timeout_sec:float=15, choose_item=None):
         self.browser = browser
         self.notify = notify
         self.login_wait_sec = login_wait_sec
         self.step_timeout_sec = step_timeout_sec
+        self.choose_item = choose_item
+        self.item:ShopItem | None = None                # 고른 상품
         self.person_sec = 0.0                           # 사람이 로그인하는 데 쓴 시간
 
     #------------------------------------------------------------------
@@ -48,16 +52,30 @@ class WebFormRunner:
                     secret = None                       # 저장된 비밀번호는 더 들고 있지 않음
                 else:
                     self._check_place(recipe)
-                    self._do(step=step, values=values)
+                    if step.kind == "choose":           # [bong][2026-12-25] DA-028
+                        self._choose(recipe=recipe)
+                        if self.item is None:
+                            run.end = "cancelled"
+                            run.message = "고르지 않아 아무것도 담지 않았습니다"
+                            break
+                    elif step.kind == "cart":
+                        self._add_to_cart(step=step, run=run)
+                    else:
+                        self._do(step=step, values=values)
                 run.steps_done = number
             shown = "채운 값 확인"
-            self._check_place(recipe)
-            different = self._find_different(work=work, values=values)
-            self._check_place(recipe)                   # 확인하는 동안 알림창 · 새 창이 떴는지
-            run.end = "done"
-            if len(different) > 0:
-                run.end = "different"
-                run.message = f'채운 값이 화면과 다릅니다. 직접 고쳐 주세요: {", ".join(different)}'
+            is_shop = any(step.kind == "choose" for step in work)
+            if is_shop:                                 # [bong][2026-12-25] 검색 칸은 이미 지나간 화면 => 담겼는지만 봄 (DA-028)
+                if run.end != "cancelled":
+                    run.end = "done" if run.cart == "added" else "different"
+            else:
+                self._check_place(recipe)
+                different = self._find_different(work=work, values=values)
+                self._check_place(recipe)               # 확인하는 동안 알림창 · 새 창이 떴는지
+                run.end = "done"
+                if len(different) > 0:
+                    run.end = "different"
+                    run.message = f'채운 값이 화면과 다릅니다. 직접 고쳐 주세요: {", ".join(different)}'
         except KeyboardInterrupt:                       # 더 누르지 않고 멈춤
             run.end = "cancelled"
             run.message = "멈췄습니다"
@@ -77,6 +95,31 @@ class WebFormRunner:
         login = recipe.login
         if login is not None and self.browser.site() == login.site:
             raise StepStopped("로그인이 풀렸습니다")
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 검색 결과를 보여 고르게 하고, 고른 상품의 화면을 엶 (DA-028)
+    #------------------------------------------------------------------
+    def _choose(self, recipe:WebRecipe):
+        if self.choose_item is None:
+            raise StepStopped("상품을 고르는 방법이 준비되지 않았습니다")
+        picture = self.browser.list_picture()
+        waiting_from = time.monotonic()
+        self.item = self.choose_item(picture)
+        self.person_sec += time.monotonic() - waiting_from
+        if self.item is None:
+            return
+        self._check_place(recipe)                       # 고르는 동안 화면이 바뀌지 않았는지
+        name = self.browser.open_item(self.item, recipe.sites)
+        self._check_place(recipe)
+        self.item = ShopItem(name=name, price=self.item.price)       # 여기서부터는 화면에 적힌 이름으로
+
+    def _add_to_cart(self, step, run:WebFormRun):
+        is_added = self.browser.add_to_cart(step.target, self.item, step.value)
+        run.cart = "added" if is_added else "unknown"
+        if is_added:
+            self.notify(f'  장바구니에 담겼다고 화면에 나왔습니다: {self.item.name}, {self.item.price:,}원, 1개')
+        else:
+            run.message = "담기 단추는 눌렀지만 장바구니에 담겼는지 확인하지 못했습니다. 장바구니를 직접 보세요"
 
     def _do(self, step, values:dict):
         if step.kind == "open":

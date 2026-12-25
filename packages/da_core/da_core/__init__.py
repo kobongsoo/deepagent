@@ -2,6 +2,7 @@
 # da_core — 모든 블록이 함께 쓰는 계약 · 포트 · 규격 (서버 · DB 를 모른다)
 #----------------------------------------------------------------------
 from .contracts import *
+from .degraded import *             # [bong][2026-12-25] 빠진 기능 → 화면 글
 from .errors import *
 from .grade import *                # [bong][2026-12-23] 저장 전 등급 검사 결과 → 화면 글 (DA-015)
 from .pathutil import *

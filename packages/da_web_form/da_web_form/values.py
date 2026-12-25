@@ -206,10 +206,14 @@ def card_lines(recipe:WebRecipe, values:dict[str, FormValue], period:Period | No
             rows.append((step.target.text + number, fill_text(step.value, values) + (f'   ← {note_text}' if note_text != "" else "")))
     if period is not None:
         rows.append(("기간 확인", f'{shown_date(period.start)} ~ {shown_date(period.end)}, 근무일 {period.workdays}일'))
-    rows.append(("확인 못 함", "남은 연차, 같은 기간에 이미 올린 문서" if period is not None else "같은 문서를 이미 올렸는지"))
+    is_shop = any(step.kind == "choose" for step in recipe.steps)       # [bong][2026-12-25] DA-028
+    if not is_shop:
+        rows.append(("확인 못 함", "남은 연차, 같은 기간에 이미 올린 문서" if period is not None else "같은 문서를 이미 올렸는지"))
     if login_text != "":
         rows.append(("로그인", login_text))
     lines = ["이렇게 채웁니다. 올리지는 않습니다."]
+    if is_shop:
+        lines = ["이렇게 찾아 견줍니다. 고른 것만 장바구니에 담고, 결제하지는 않습니다."]
     lines += [f'  {name}: {text}' for name, text in rows]
     lines.append("  직접 할 것:")
     lines += [f'    {number}. {line}' for number, line in enumerate(recipe.steps[-1].lines, start=1)]

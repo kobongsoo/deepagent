@@ -76,7 +76,7 @@ class Target:
 
 @dataclass
 class Step:
-    kind:str                            # login · open · click · fill · select · expect · hand_over
+    kind:str                            # login · open · click · fill · select · expect · hand_over · choose · cart (DA-028)
     target:Target | None = None
     value:str = ""                      # fill · select 의 '{시작일}', open 의 주소
     lines:list[str] = field(default_factory=list)            # hand_over 의 할 일들
@@ -89,7 +89,9 @@ class Step:
             return "화면 열기"
         if self.kind == "hand_over":
             return "사람에게 넘기기"
-        verbs = {"click": "누르기", "fill": "채우기", "select": "고르기", "expect": "있는지 확인"}
+        if self.kind == "choose":                       # [bong][2026-12-25] DA-028
+            return "상품 견주고 고르기"
+        verbs = {"cart": "누르기", "click": "누르기", "fill": "채우기", "select": "고르기", "expect": "있는지 확인"}
         return f'{self.target.shown()} {verbs[self.kind]}'
 
 
@@ -135,6 +137,7 @@ class WebFormRun:
     fill_sec:float = 0.0                # 승인 뒤 다 채울 때까지 (사람이 로그인한 시간은 뺌)
     model_calls:int = 0
     approved:bool = False
+    cart:str = ""                       # [bong][2026-12-25] added(담겼다고 화면에 나옴) · unknown(확인 못 함) · '' (DA-028)
 
 
 #----------------------------------------------------------------------

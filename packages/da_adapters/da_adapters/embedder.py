@@ -10,6 +10,7 @@ from da_core import PortError
 
 __all__ = ["VllmEmbedder"]
 
+CONNECT_SEC = 3                             # [bong][2026-12-25] 서버에 붙기를 기다리는 시간 (사내망 밖에서 오래 멈춰 있지 않게)
 INPUT_ERROR_CODES = [400, 413, 422]         # 서버는 멀쩡하고 보낸 글이 문제인 응답 코드
 
 
@@ -26,7 +27,7 @@ class VllmEmbedder:
         self.dim = dim
         self.batch = batch
         self.retries = retries
-        self.client = httpx.AsyncClient(timeout=timeout_sec)
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=min(CONNECT_SEC, timeout_sec)))
 
     #------------------------------------------------------------------
     # 글 목록 → 벡터 목록 (같은 순서). 실패하면 PortError('embed', …)
