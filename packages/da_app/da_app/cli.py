@@ -125,7 +125,8 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
-    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide"], help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025)")
+    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form"],
+                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
     # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
@@ -541,6 +542,11 @@ class Commands:
             if action == "list" and name == "":
                 print(format_recipes(self.config), file=sys.stderr)
             elif action == "run" and name != "":
+                recipe = find_recipe(config=self.config, name=name)
+                if recipe.is_web_form:                  # [bong][2026-12-25] 말과 값은 대화에 남기지 않음 (DA-026)
+                    from .web_form_cli import run_web_recipe
+                    run_web_recipe(config=self.config, recipe=recipe, text=extra, recorder=self._make_recorder(), notify=self.notify)
+                    return None, ""
                 return self._open_recipe(name), extra
             elif action == "save" and name != "" and extra == "":
                 save_last_as_recipe(config=self.config, name=name, last=last, read_yes=_read_yes)
@@ -1160,6 +1166,11 @@ def _main(args)->int:
         tracing_before = _disable_tracing(config)
         if args.command == "recipe" and args.recipe_command != "run":      # [bong][2026-12-23] 파일만 봄 (DA-013)
             return run_recipe_files(config=config, args=args)
+        if args.command == "recipe":                    # [bong][2026-12-25] 화면 레시피는 문서 DB · 에이전트 없이 따로 돎 (DA-026)
+            recipe = find_recipe(config=config, name=args.name)
+            if recipe.is_web_form:
+                from .web_form_cli import run_web_recipe
+                return run_web_recipe(config=config, recipe=recipe, text=args.extra, recorder=_make_recorder(config), notify=notify)
         if args.command == "mcp":                        # [bong][2026-12-23] DA-017
             from .mcp_cli import run_mcp
             return run_mcp(config=config, recorder=_make_recorder(config), notify=notify)

@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_web_form — 화면 레시피 : 웹 업무의 칸을 대신 채우고 올리기 전에 멈춤 (DA-026)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_web_form
+#----------------------------------------------------------------------
+[project]
+name = "da_web_form"
+version = "0.1.0"
+description = "deepagent 화면 레시피 — 웹 양식의 칸을 채우고 사람에게 넘김 (결재요청은 누르지 않음)"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx", "pyyaml", "playwright"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_web_form"]

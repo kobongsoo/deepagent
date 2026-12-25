@@ -209,6 +209,16 @@ def format_run(row:dict, uses:list[dict])->str:
             lines.append(f'{number:>2} {text}')
         return "\n".join(lines)
 
+    # [bong][2026-12-25] 화면 레시피 (DA-026)
+    web_form = row.get("web_form")
+    if isinstance(web_form, dict):
+        login_text = {"auto": "자동", "person": "직접"}.get(web_form.get("login"), "안 함")
+        lines.append(f'화면 레시피 · {web_form.get("steps_done", "?")}/{web_form.get("steps_total", "?")}단계 · 끝난 까닭 {web_form.get("end", "?")} · 로그인 {login_text} · '
+                     f'승인 {"함" if web_form.get("approved") else "안 함"} · 채우기 {_seconds(web_form.get("fill_sec"))} · 실제로 올렸는지는 모름')
+        for name, text in web_form.get("values", {}).items():
+            lines.append(f'   {name}: {text}')
+        return "\n".join(lines)
+
     # 2) 도구 호출 차례 (하위 에이전트는 들여 씀)
     calls = _tool_calls(row)
     if len(calls) == 0:
@@ -295,6 +305,8 @@ def format_list(rows:list[dict])->str:
         tools_text = " · ".join(names) if len(names) > 0 else "-"
         if isinstance(row.get("guide"), dict):          # [bong][2026-12-25] DA-025
             tools_text = f'화면 안내 {row["guide"].get("app", "?")} {row["guide"].get("steps", "?")}단계 · {row["guide"].get("end", "?")}'
+        if isinstance(row.get("web_form"), dict):       # [bong][2026-12-25] DA-026
+            tools_text = f'화면 레시피 {row["web_form"].get("steps_done", "?")}/{row["web_form"].get("steps_total", "?")}단계 · {row["web_form"].get("end", "?")}'
         count_text = f'{len(names)}도구'
         lines.append(f'{_short_time(row.get("time", ""))}  {str(row.get("status", "?")):<8} {count_text:<5} '
                      f'{str(row.get("run_id", "?"))[:12]}  {tools_text}')

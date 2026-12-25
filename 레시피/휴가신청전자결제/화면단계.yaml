@@ -1,0 +1,37 @@
+# 아이디 · 비밀번호는 여기에 적지 않습니다. 같은 폴더의 로그인.yaml 에 적습니다
+version: 1
+start: https://ezsso.bizmeka.com/loginForm.do
+sites: [ezsso.bizmeka.com, ezportal.bizmeka.com, ezgroupware.bizmeka.com]
+window: 1600x1000
+
+login:
+  site: ezsso.bizmeka.com
+  id_field: 아이디 또는 회사 이메일
+  password_field: Password
+  button: 로그인
+  done_site: ezportal.bizmeka.com
+
+values:
+  시작일: {kind: date}
+  일수: {kind: days}
+  종료일: {kind: end_date}
+  연차: {kind: workdays}
+  사유: {kind: text, max: 50, replace: {가사일: 가사}}
+  부서: {kind: profile}
+  팀: {kind: profile}
+  이름: {kind: profile}
+date_format: yyyy.mm.dd
+
+steps:
+  - login
+  - open: https://ezgroupware.bizmeka.com/groupware/approval/work/apprWorkForm/listApprForm.do
+  - click: {name: 휴가신청서, within: table}
+  - expect: {row: 휴가사유}
+  - fill: {label: 문서제목, value: "휴가신청서({부서}_{팀}_{이름})"}
+  - select: {row: 연차, value: "{연차}"}
+  - fill: {row: 휴가사유, value: "{사유}"}
+  - fill: {row: 휴가기간, index: 1, of: 4, value: "{시작일}"}
+  - fill: {row: 휴가기간, index: 2, of: 4, value: "{종료일}"}
+  - hand_over:
+      - "[결재선]에서 결재자를 지정하세요. 빠뜨리면 자가결재로 바로 최종승인됩니다"
+      - "내용을 확인하고 [결재요청]을 직접 누르세요"

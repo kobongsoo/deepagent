@@ -1,0 +1,307 @@
+#----------------------------------------------------------------------
+# deepagent recipe run <화면 레시피> "하고 싶은 말" (DA-026) — 웹 양식의 칸을 채우고 사람에게 넘김
+# - 레시피 폴더에 화면단계.yaml 이 있으면 cli.py 가 에이전트 대신 이 길로 보낸다
+# - 사람이 터미널에서 시작할 때만 돈다. 예약 · MCP · 웹 화면 · 채팅의 모델은 부를 수 없다 (FR-026)
+# - 비밀번호는 레시피 폴더의 로그인.yaml 에서만 읽고, 모델 · 출력 · 기록에 넣지 않는다 (FR-008)
+#----------------------------------------------------------------------
+import os
+import sys
+import uuid
+from datetime import date, datetime
+
+from da_core import ConfigError
+from da_web_form import (LOGIN_FILE_NAME, STEPS_FILE_NAME, BrowserNotReady, ModelNotReady, PhraseFinder, PlaywrightBrowser, RecipeFileError, ValueMaker,
+                         WebFormError, WebFormRun, WebFormRunner, can_leak_to_log, card_lines, read_holidays, read_login, read_web_recipe)
+
+from .config import PROJECT_ROOT
+from .memory_file import find_secret_lines
+from .policy import locked_mark
+from .recipes.store import WEB_FORM_TOOL, Recipe
+from .schedule.runner import _try_lock, _unlock
+
+__all__ = ["run_web_recipe", "web_form_settings", "open_web_recipe", "web_recipe_lines", "check_web_form"]
+
+#----------------------------------------------------------------------
+# 전역 변수들 선언
+#----------------------------------------------------------------------
+EXIT_OK = 0                             # 다 채우고 넘김
+EXIT_NOT_DONE = 1                       # 승인하지 않음 · 도중에 멈춤 · 꺼짐 · 채운 값이 다름
+EXIT_WRONG = 2                          # 레시피나 설정이 틀림 · 모델 서버나 브라우저를 쓸 수 없음
+LOCK_PATH = "~/.deepagent/web_form.lock"
+MIN_SECRET_CHARS = 4                    # 이보다 짧은 비밀번호는 다른 글에 우연히 들어 있을 수 있어 찾지 않음
+
+
+# 시작할 수 없음 (글은 그대로 보임)
+class WebFormRefused(Exception):
+    pass
+
+
+#######################################################################################################
+# 설정
+#######################################################################################################
+#----------------------------------------------------------------------
+# [web_form] 읽고 검사 (틀리면 ConfigError)
+# -out: dict = {'enabled', 'allowed_sites', 'allow_saved_login', 'browser', 'step_timeout_sec', 'login_wait_minutes', 'holidays_dir', 'profile'}
+#----------------------------------------------------------------------
+def web_form_settings(config:dict)->dict:
+    settings = {"enabled": False, "allowed_sites": [], "allow_saved_login": True, "browser": "auto", "step_timeout_sec": 15, "login_wait_minutes": 5,
+                "holidays_dir": os.path.join(PROJECT_ROOT, "config", "holidays"), "profile": {}, **config.get("web_form", {})}
+    for key in ["enabled", "allow_saved_login"]:
+        if not isinstance(settings[key], bool):
+            raise ConfigError(f'[web_form].{key} 는 true 나 false')
+    sites = settings["allowed_sites"]
+    is_site_list = isinstance(sites, list) and all(isinstance(site, str) and site.strip() != "" for site in sites)
+    if not is_site_list or any(letter in site for site in sites for letter in "*/ @"):
+        raise ConfigError('[web_form].allowed_sites 는 사이트 이름의 목록 (예: ["ezsso.bizmeka.com"]). * 로 묶거나 https:// 를 붙이지 않음')
+    settings["allowed_sites"] = [site.lower() for site in sites]
+    for key, highest in [("step_timeout_sec", 120), ("login_wait_minutes", 60)]:
+        value = settings[key]
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 1 <= value <= highest:
+            raise ConfigError(f'[web_form].{key} 는 1 ~ {highest}')
+    browser = settings["browser"]
+    if not isinstance(browser, str) or (browser != "auto" and not os.path.isfile(os.path.expanduser(browser))):
+        raise ConfigError(f'[web_form].browser 는 "auto" 나 실제로 있는 실행 파일의 전체 경로 (지금 값: {browser!r})')
+    settings["browser"] = os.path.expanduser(browser)
+    profile = settings["profile"]
+    if not isinstance(profile, dict) or any(not isinstance(text, str) for text in profile.values()):
+        raise ConfigError('[web_form.profile] 은 이름 = "글" 모양')
+    return settings
+
+
+# 모델이 읽을 수 있는 폴더들 => 이 안에 있는 로그인.yaml 은 쓰지 않음
+def _model_folders(config:dict)->list[str]:
+    folders:list = []
+    for section in config.get("tools", {}).values():
+        if isinstance(section, dict) and isinstance(section.get("read_roots"), list):
+            folders += section["read_roots"]
+    folders += config.get("web", {}).get("search", {}).get("index_roots", [])
+    return folders
+
+
+#######################################################################################################
+# 레시피 열기
+#######################################################################################################
+#----------------------------------------------------------------------
+# 화면 레시피 읽기 (틀리면 RecipeFileError) => 서버 · 브라우저를 쓰지 않으므로 recipe show 도 부름
+#----------------------------------------------------------------------
+def open_web_recipe(recipe:Recipe):
+    if recipe.allowed_tools != [WEB_FORM_TOOL]:
+        raise RecipeFileError(f'화면 레시피의 allowed-tools 는 {WEB_FORM_TOOL} 하나여야 합니다')
+    with open(recipe.path, "rb") as f:
+        skill_data = f.read()
+    if len(find_secret_lines(skill_data.decode("utf-8-sig", errors="replace").split("\n"))) > 0:
+        raise RecipeFileError(f'SKILL.md 에 비밀번호처럼 보이는 글이 있습니다. {LOGIN_FILE_NAME} 로 옮기세요')
+    return read_web_recipe(folder=os.path.dirname(recipe.path), name=recipe.name, skill_data=skill_data)
+
+
+# recipe show 에 더 보일 줄들 (비밀번호 파일은 읽지 않고 있는지만)
+def web_recipe_lines(recipe:Recipe)->list[str]:
+    web_recipe = open_web_recipe(recipe)
+    lines = [f'── {STEPS_FILE_NAME} ──', f'사이트: {", ".join(web_recipe.sites)}']
+    for number, step in enumerate(web_recipe.steps, start=1):
+        detail = f' ← {step.value}' if step.value != "" else ""
+        lines.append(f'{number:>2}. {step.shown()}{detail}')
+        lines += [f'      - {line}' for line in step.lines]
+    lines.append("로그인: " + ("저장된 계정 있음" if recipe.has_login else "직접"))
+    return lines
+
+
+# 켜져 있는지 · 사이트가 허용됐는지 (안 되면 WebFormRefused)
+def _check_allowed(config:dict, settings:dict):
+    if not settings["enabled"]:
+        mark = locked_mark(config=config, full_key="web_form.enabled")
+        if mark != "":
+            raise WebFormRefused(f'화면 레시피가 꺼져 있습니다{mark}')
+        raise WebFormRefused("화면 레시피가 꺼져 있습니다. 쓰려면 config/config.local.toml 에 [web_form] enabled = true 를 적으세요")
+    if len(settings["allowed_sites"]) == 0:
+        raise WebFormRefused(f'설정 [web_form].allowed_sites 가 비어 있습니다{locked_mark(config=config, full_key="web_form.allowed_sites")}')
+
+
+def _check_sites(config:dict, settings:dict, sites:list[str]):
+    outside = [site for site in sites if site not in settings["allowed_sites"]]
+    if len(outside) > 0:
+        raise WebFormRefused(f'허용하지 않은 사이트가 레시피에 있습니다: {", ".join(outside)} — 설정 [web_form].allowed_sites'
+                             f'{locked_mark(config=config, full_key="web_form.allowed_sites")}')
+
+
+#----------------------------------------------------------------------
+# 저장된 로그인 고르기
+# -out: (secret | None, text:str) => text 는 확인 카드에 보일 글 ('' 이면 로그인 단계가 없음)
+#----------------------------------------------------------------------
+def _pick_login(config:dict, settings:dict, recipe:Recipe, web_recipe, notify)->tuple:
+    if web_recipe.login is None:
+        return None, ""
+    if not recipe.has_login:
+        return None, "브라우저에서 직접"
+    if not settings["allow_saved_login"]:
+        notify(f'[알림] 저장된 로그인을 쓰지 않습니다 ([web_form].allow_saved_login = false{locked_mark(config=config, full_key="web_form.allow_saved_login")})')
+        return None, "브라우저에서 직접"
+    folder = os.path.dirname(recipe.path)
+    secret, reason = read_login(folder=folder, read_roots=_model_folders(config), shared_folder=PROJECT_ROOT)
+    if reason != "":
+        notify(f'[주의] {LOGIN_FILE_NAME} 을 쓰지 않습니다: {reason}')
+    if secret is None:
+        return None, "브라우저에서 직접"
+    if can_leak_to_log():
+        notify("[주의] 환경변수 DEBUG 가 켜져 있으면 비밀번호가 기록에 찍힐 수 있어 자동 로그인을 하지 않습니다")
+        return None, "브라우저에서 직접"
+
+    # 비밀번호를 다른 두 파일에도 적었으면 시작하지 않음 (나눠 주거나 모델에 들어가는 파일이라)
+    if len(secret.password) >= MIN_SECRET_CHARS:
+        for name in [os.path.basename(recipe.path), STEPS_FILE_NAME]:
+            with open(os.path.join(folder, name), encoding="utf-8-sig") as f:
+                if secret.password in f.read():
+                    raise RecipeFileError(f'{name} 에 비밀번호가 적혀 있습니다. 그 파일에서 지우고 {LOGIN_FILE_NAME} 에만 두세요')
+    if secret.password == "":
+        return secret, "아이디만 자동, 비밀번호는 브라우저에서 직접"
+    return secret, "자동 (저장된 계정)"
+
+
+#######################################################################################################
+# 실행
+#######################################################################################################
+def _make_finder(config:dict)->PhraseFinder:
+    llm = config["llm"]
+    return PhraseFinder(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""), timeout_sec=llm.get("timeout_sec", 60))
+
+
+def _make_browser(settings:dict, web_recipe)->PlaywrightBrowser:
+    return PlaywrightBrowser(browser_path=settings["browser"], window=web_recipe.window, step_timeout_sec=settings["step_timeout_sec"])
+
+
+#----------------------------------------------------------------------
+# 화면 레시피 돌리기
+# -in : config = 설정, recipe = find_recipe 결과, text = 하고 싶은 말, recorder = JsonlRecorder, notify = 진행 알림
+# -option : read_line · show · is_terminal · today · make_finder · make_browser · lock_path = 시험에서 바꿔 넣음
+# -out: 종료 코드
+#----------------------------------------------------------------------
+def run_web_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_line=input, show=print, is_terminal:bool | None=None, today:date | None=None,
+                   make_finder=_make_finder, make_browser=_make_browser, lock_path:str=LOCK_PATH)->int:
+    settings = web_form_settings(config)
+    if is_terminal is None:
+        is_terminal = sys.stdin.isatty()
+    lock = None
+    try:
+        # 1) 시작해도 되는지 (브라우저 · 모델을 쓰기 전에)
+        _check_allowed(config=config, settings=settings)
+        if not is_terminal:
+            raise WebFormRefused("화면 레시피는 사람이 터미널에서 직접 시작할 때만 됩니다")
+        web_recipe = open_web_recipe(recipe)
+        _check_sites(config=config, settings=settings, sites=web_recipe.sites)
+        lock = _try_lock(os.path.expanduser(lock_path))
+        if lock is None:
+            raise WebFormRefused("다른 화면 레시피가 돌고 있습니다. 그 브라우저 창을 닫은 뒤 다시 하세요")
+        return _run_allowed(config=config, settings=settings, recipe=recipe, web_recipe=web_recipe, text=text, recorder=recorder, notify=notify,
+                            read_line=read_line, show=show, today=today or date.today(), make_finder=make_finder, make_browser=make_browser)
+    except WebFormRefused as e:
+        print(f'[error]{e}', file=sys.stderr)
+        return EXIT_NOT_DONE
+    except (RecipeFileError, OSError) as e:
+        print(f'[error]레시피 {recipe.name}: {e}', file=sys.stderr)
+        return EXIT_WRONG
+    finally:
+        if lock is not None:
+            _unlock(lock)
+
+
+# 값 정하기 → 승인 → 채우기 → 넘기기 → 기록
+def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str, recorder, notify, read_line, show, today:date, make_finder, make_browser)->int:
+    started = datetime.now().astimezone()
+    run = WebFormRun(steps_total=len(web_recipe.steps) - 1)
+    values:dict = {}
+    finder = None
+    browser = None
+    exit_code = EXIT_NOT_DONE
+    show(f'레시피 {recipe.name} — 웹 화면 채우기 (올리지는 않음)')
+    try:
+        secret, login_text = _pick_login(config=config, settings=settings, recipe=recipe, web_recipe=web_recipe, notify=notify)
+
+        # 1) 말에서 조각 찾기 → 값 정하기
+        finder = make_finder(config)
+        phrases = finder.find(text=text, rules=web_recipe.values)
+        maker = ValueMaker(recipe=web_recipe, profile=settings["profile"], holidays_dir=settings["holidays_dir"], today=today, read_line=read_line, show=show)
+        values = maker.make(text=text, phrases=phrases)
+
+        # 2) 승인 (실행할 때마다, FR-014)
+        for line in card_lines(recipe=web_recipe, values=values, period=maker.period, login_text=login_text):
+            show(line)
+        if read_line("채울까요? [y/N] ").strip().lower() not in ["y", "yes", "예", "네"]:
+            run.end = "refused"
+            run.message = "채우지 않았습니다"
+        else:
+            # 3) 채우기
+            browser = make_browser(settings, web_recipe)
+            runner = WebFormRunner(browser=browser, notify=show, login_wait_sec=settings["login_wait_minutes"] * 60, step_timeout_sec=settings["step_timeout_sec"])
+            run = runner.run(recipe=web_recipe, values=values, secret=secret, run=run)
+            exit_code = EXIT_OK if run.end == "done" else EXIT_NOT_DONE
+            secret = None
+            _hand_over(run=run, web_recipe=web_recipe, browser=browser, show=show)
+    except KeyboardInterrupt:
+        if not run.approved:                            # 넘긴 뒤의 Ctrl+C 는 창을 닫는 것일 뿐
+            run.end = "cancelled"
+            run.message = "멈췄습니다"
+    except EOFError:                                    # 입력을 닫음 (Ctrl+D)
+        run.end = "cancelled"
+        run.message = "그만뒀습니다"
+    except (ModelNotReady, BrowserNotReady, RecipeFileError) as e:
+        run.end = "error"
+        run.message = str(e)
+        exit_code = EXIT_WRONG
+    except WebFormError as e:                           # 값을 정하지 못함
+        run.message = str(e)
+    finally:
+        if browser is not None:
+            browser.close()
+        if finder is not None:
+            run.model_calls = finder.calls
+            finder.close()
+
+    # 4) 결과와 기록
+    if run.end == "error" or not run.approved:          # 나머지는 _hand_over 가 이미 알림
+        print(run.message, file=sys.stderr)
+    recorder.write_web_form(run_id=uuid.uuid4().hex, question=text, recipe={"name": recipe.name, "sha": web_recipe.sha}, run=run, started=started,
+                            values={name: value.text for name, value in values.items()})
+    return exit_code
+
+
+# 끝난 모습을 알리고 창이 닫힐 때까지 기다림
+def _hand_over(run:WebFormRun, web_recipe, browser, show):
+    if run.end in ["closed", "cancelled"]:
+        show(run.message)
+        return
+    if run.end == "stopped":
+        show(run.message)
+        show("브라우저는 열어 두었습니다. 직접 이어서 하거나 창을 닫으세요. 다시 실행하면 처음부터 합니다")
+    else:
+        if run.end == "different":
+            show(f'[주의] {run.message}')
+        else:
+            show(f'칸은 다 채웠습니다 ({run.fill_sec}초). 남은 일은 직접 해 주세요.')
+    if run.end in ["done", "different"]:
+        for number, line in enumerate(web_recipe.steps[-1].lines, start=1):
+            show(f'  {number}. {line}')
+    show("브라우저 창을 모두 닫으면 끝납니다 (여기서 Ctrl+C 를 누르면 창도 닫힙니다)")
+    browser.wait_closed()
+
+
+#######################################################################################################
+# 점검 (deepagent doctor, FR-029)
+#######################################################################################################
+# -out: 점검 줄에 보일 글 (브라우저를 띄우지 못하면 예외)
+def check_web_form(config:dict)->str:
+    settings = web_form_settings(config)
+    if not settings["enabled"]:
+        return "꺼짐 ([web_form].enabled)"
+    if len(settings["allowed_sites"]) == 0:
+        raise RuntimeError("[web_form].allowed_sites 가 비어 있음")
+    browser = PlaywrightBrowser(browser_path=settings["browser"], headless=True)
+    try:
+        browser.launch()
+    finally:
+        browser.close()
+    detail = f'브라우저 띄움 · 허용 사이트 {len(settings["allowed_sites"])}개 · 저장된 로그인 {"허용" if settings["allow_saved_login"] else "안 씀"}'
+    this_year = date.today().year
+    missing = read_holidays(settings["holidays_dir"], years=[this_year, this_year + 1]).missing_years
+    if len(missing) > 0:
+        detail += f'\n      주의: 휴일 표가 없는 해 {", ".join(str(year) for year in missing)} ({settings["holidays_dir"]})'
+    return detail

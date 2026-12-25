@@ -6,9 +6,11 @@ import json
 import sys
 
 from da_core import remove_hidden_characters
+from da_web_form import RecipeFileError
 
 from .recipes import RecipeError, find_recipe, list_recipes, make_draft, save_draft
 from .recipes.store import write_tools
+from .web_form_cli import web_recipe_lines
 
 __all__ = ["run_recipe_files", "format_recipes", "recipe_line", "save_last_as_recipe", "EXIT_RECIPE"]
 
@@ -27,9 +29,13 @@ def format_recipes(config:dict)->str:
             continue
         writes = write_tools(config=config, recipe=recipe)
         write_text = f' · 저장함: {", ".join(writes)}' if len(writes) > 0 else " · 읽기만"
+        if recipe.is_web_form:                          # [bong][2026-12-25] DA-026
+            write_text = " · 웹 화면을 채움 (올리지 않음, 터미널에서만)"
         lines.append(f'{recipe.name}  {recipe.description}\n    도구: {", ".join(recipe.allowed_tools)}{write_text}')
         for notice in recipe.notices:
             lines.append(f'    주의: {notice}')
+        if recipe.has_login:                            # [bong][2026-12-25] DA-026
+            lines.append("    주의: 저장된 계정 있음 — 이 폴더를 나눠 줄 때 로그인.yaml 을 빼세요")
     return "\n".join(lines)
 
 
@@ -56,8 +62,10 @@ def run_recipe_files(config:dict, args)->int:
         recipe = find_recipe(config=config, name=args.name)
         with open(recipe.path, encoding="utf-8-sig") as f:
             print(remove_hidden_characters(f.read()), end="")
+        if recipe.is_web_form:                          # [bong][2026-12-25] 단계도 보임. 로그인.yaml 은 읽지 않음 (DA-026)
+            print("\n" + "\n".join(web_recipe_lines(recipe)))
         return 0
-    except (RecipeError, OSError) as e:
+    except (RecipeError, RecipeFileError, OSError) as e:
         print(f'[error]{e}', file=sys.stderr)
         return EXIT_RECIPE
 

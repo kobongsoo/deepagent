@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import yaml                                             # pip install pyyaml
 
 from da_core import remove_hidden_characters
+from da_web_form import has_login_file, has_steps_file
 
 from ..memory_file import find_secret_lines
 from ..policy import is_tool_blocked
@@ -22,7 +23,7 @@ from ..registry import block_infos
 
 __all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "open_read_only_recipe",
            "parse_recipe",
-           "recipe_question", "recipe_settings", "write_tools"]
+           "recipe_question", "recipe_settings", "write_tools", "WEB_FORM_TOOL"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -33,6 +34,7 @@ NAME_PATTERN = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,63}")
 FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
 UNSCHEDULABLE_BLOCKS = ["mpower", "mpower_save"]     # [bong][2026-12-24] 예약에서 쓸 수 없는 블록 (schedule.runner 의 MPOWER_BLOCKS 와 같음)
 SUBAGENT_TOOL = "task"                  # 하위 에이전트를 부르는 도구 (블록이 아니라 deepagents 가 붙임)
+WEB_FORM_TOOL = "fill_web_form"         # [bong][2026-12-25] 화면 레시피의 이름표 (DA-026). 모델이 부르는 도구가 아니라 따로 도는 길
 
 
 # 레시피를 쓸 수 없음 (없음 · 깨짐 · 꺼진 도구) => 종료 코드 2
@@ -50,6 +52,8 @@ class Recipe:
     sha:str = ""                        # 파일 지문 앞 12자 => 어느 판으로 돌렸는지 기록에 남김
     notices:list[str] = field(default_factory=list)
     error:str = ""                      # 읽지 못한 까닭 ('' 이면 정상)
+    is_web_form:bool = False            # [bong][2026-12-25] 화면단계.yaml 이 있거나 fill_web_form 을 적음 (DA-026)
+    has_login:bool = False              # [bong][2026-12-25] 로그인.yaml 이 있음 (내용은 읽지 않음)
 
 
 # 설정 절 (값의 모양이 틀리면 RecipeError). dirs 의 상대경로 · ~ 는 load_config 가 풀어 둠
@@ -140,7 +144,12 @@ def _read_recipe(name:str, path:str, max_bytes:int)->Recipe:
             data = f.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise RecipeError(f'파일이 {max_bytes:,}바이트보다 큼')
-        return parse_recipe(name=name, data=data, path=path)
+        recipe = parse_recipe(name=name, data=data, path=path)
+        # [bong][2026-12-25] 화면 레시피인지 (DA-026) => 둘 가운데 하나만 있어도 보통 레시피로 돌리지 않음
+        folder = os.path.dirname(path)
+        recipe.is_web_form = has_steps_file(folder) or WEB_FORM_TOOL in recipe.allowed_tools
+        recipe.has_login = has_login_file(folder)
+        return recipe
     except RecipeError as e:
         return Recipe(name=name, path=path, error=str(e))
     except OSError as e:
@@ -181,6 +190,9 @@ def find_recipe(config:dict, name:str)->Recipe:
 # 레시피의 도구가 모두 켜져 있는지 (아니면 RecipeError) => 도구 하나가 빠진 채 반만 하지 않게 시작 전에 봄
 #----------------------------------------------------------------------
 def check_tools(config:dict, recipe:Recipe):
+    # [bong][2026-12-25] 화면 레시피는 터미널의 recipe run 이 따로 돌림 => 에이전트 · 웹 화면 · 예약으로 가는 길은 모두 여기서 막힘 (DA-026 FR-026)
+    if recipe.is_web_form:
+        raise RecipeError(f'{recipe.name} 은(는) 화면 레시피라 터미널에서만 됩니다: deepagent recipe run {recipe.name} "하고 싶은 말"')
     known = _tool_effects(config)
     for name in recipe.allowed_tools:
         if name in known:
@@ -203,7 +215,7 @@ def _tool_effects(config:dict)->dict[str, str]:
 
 # 레시피의 도구 가운데 저장하는 것 (목록에 보일 것)
 def write_tools(config:dict, recipe:Recipe)->list[str]:
-    effects = _tool_effects(config)
+    effects = {**_tool_effects(config), WEB_FORM_TOOL: "external"}         # [bong][2026-12-25] DA-026
     return [name for name in recipe.allowed_tools if effects.get(name, "read") != "read"]
 
 

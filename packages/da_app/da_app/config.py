@@ -33,6 +33,7 @@ PATH_KEYS = [(["parser"], "lib_path"), (["parser", "chunk"], "tokenizer"),
              (["trace"], "dir"), (["store", "uni"], "lib_path"), (["store", "uni"], "dir"),     # [bong][2026-12-24] UNI-INDEX (UI-001)
              (["store", "uni", "media"], "worker_python"), (["store", "uni", "media"], "worker"), (["store", "uni", "media"], "dwg2dxf"),
              (["store", "uni", "media", "av"], "worker"), (["store", "uni", "media", "av"], "ffmpeg"),        # [bong][2026-12-24] 3단계
+             (["web_form"], "holidays_dir"),                                                     # [bong][2026-12-25] DA-026
              (["web", "search"], "upload_dir")]                                                  # [bong][2026-12-24] DA-024
 
 # 꼭 있어야 하는 값 (절, 키)

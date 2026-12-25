@@ -93,6 +93,27 @@ class JsonlRecorder:
             row["guide"]["texts"] = [step.text for step in run.steps]
         self._append(row=row, now=now)
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 화면 레시피 하나 적기 (DA-026 FR-028)
+    # => 사용자의 말 · 채운 값은 save_text 일 때만. 비밀번호는 어느 때도 받지 않음. 사람이 올렸는지는 알 수 없어 'unknown'
+    # -in : run = da_web_form 의 WebFormRun (칸만 읽음), recipe = {'name', 'sha'}, values = {'시작일': '2026.12.28'}, started = 시작 시각
+    #------------------------------------------------------------------
+    def write_web_form(self, run_id:str, question:str, recipe:dict, run, started:datetime, values:dict):
+        now = datetime.now().astimezone()
+        row = {"schema": RUN_SCHEMA_VERSION, "run_id": run_id, "source": "web_form", "status": "ok" if run.end in ["done", "refused", "cancelled"] else "error",
+               "time": now.isoformat(timespec="seconds"), "started": started.isoformat(timespec="seconds"), "elapsed_sec": round((now - started).total_seconds(), 1),
+               "question_chars": len(question), "tool_calls": [], "model_calls": run.model_calls, "recipe": recipe,
+               "web_form": {"end": run.end, "steps_done": run.steps_done, "steps_total": run.steps_total, "login": run.login, "approved": run.approved,
+                            "fill_sec": run.fill_sec, "submitted": "unknown"}}
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
+        if run.end not in ["done", "refused", "cancelled"]:
+            row["error"] = run.message
+        if self.save_text:
+            row["question"] = question
+            row["web_form"]["values"] = values
+        self._append(row=row, now=now)
+
     # [bong][2026-12-25] 한 줄 붙이기 (write 에서 떼어 냄)
     def _append(self, row:dict, now:datetime):
         try:

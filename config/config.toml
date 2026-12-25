@@ -333,6 +333,21 @@ caution_words = ["신청", "상신", "결재", "승인", "반려", "제출", "�
 # name = "전자결재"
 # words = ["연차", "휴가", "품의"]
 
+# [bong][2026-12-25] 화면 레시피 (DA-026) — deepagent recipe run 휴가신청전자결제 "낼부터 3일간 가사일로" 로 웹 양식을 채움
+# - 레시피 폴더에 화면단계.yaml 이 있는 것만. 채우기까지만 하고 [결재요청] 은 사람이 누름
+# - 아이디 · 비밀번호는 여기가 아니라 레시피 폴더의 로그인.yaml 에 적음 (없으면 사람이 로그인)
+[web_form]
+enabled = false
+allowed_sites = []            # 움직일 수 있는 사이트 ["ezsso.bizmeka.com"]. 비면 시작하지 않음. *.회사.com 같은 묶음은 안 됨
+allow_saved_login = true      # false 면 로그인.yaml 이 있어도 사람이 로그인
+browser = "auto"              # auto = 설치된 Edge · 크롬. 다른 곳에 있으면 실행 파일의 전체 경로
+step_timeout_sec = 15         # 한 단계를 기다리는 시간
+login_wait_minutes = 5        # 사람이 로그인하기를 기다리는 시간
+holidays_dir = "config/holidays"     # 해마다의 쉬는 날 표 (2026.toml …)
+# 레시피의 kind: profile 값 (config.local.toml 에 적음. 없으면 실행할 때 물음)
+# [web_form.profile]
+# 부서 = "…"
+
 [trace]
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008
 save_text = false          # true 면 질문 · 답 · 도구 인자 값도 남김 (기본 끔: 도구 이름 · 인자 이름 · 승인 결정 · 근거 번호만)
