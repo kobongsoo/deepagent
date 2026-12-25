@@ -5,9 +5,11 @@
 import json
 import sys
 
+from da_app_recipe import AppRecipeFileError            # [bong][2026-12-25] DA-029
 from da_core import remove_hidden_characters
 from da_web_form import RecipeFileError
 
+from .app_recipe_cli import app_recipe_lines
 from .recipes import RecipeError, find_recipe, list_recipes, make_draft, save_draft
 from .recipes.store import write_tools
 from .web_form_cli import web_recipe_lines
@@ -31,6 +33,8 @@ def format_recipes(config:dict)->str:
         write_text = f' · 저장함: {", ".join(writes)}' if len(writes) > 0 else " · 읽기만"
         if recipe.is_web_form:                          # [bong][2026-12-25] DA-026
             write_text = " · 웹 화면을 채움 (올리지 않음, 사람이 시작할 때만)"
+        if recipe.is_app_recipe:                        # [bong][2026-12-25] DA-029
+            write_text = " · 컴퓨터 프로그램을 다룸 (보내지 않음, 사람이 터미널에서 시작할 때만)"
         lines.append(f'{recipe.name}  {recipe.description}\n    도구: {", ".join(recipe.allowed_tools)}{write_text}')
         for notice in recipe.notices:
             lines.append(f'    주의: {notice}')
@@ -64,8 +68,10 @@ def run_recipe_files(config:dict, args)->int:
             print(remove_hidden_characters(f.read()), end="")
         if recipe.is_web_form:                          # [bong][2026-12-25] 단계도 보임. 로그인.yaml 은 읽지 않음 (DA-026)
             print("\n" + "\n".join(web_recipe_lines(recipe)))
+        if recipe.is_app_recipe:                        # [bong][2026-12-25] DA-029
+            print("\n" + "\n".join(app_recipe_lines(recipe)))
         return 0
-    except (RecipeError, RecipeFileError, OSError) as e:
+    except (RecipeError, RecipeFileError, AppRecipeFileError, OSError) as e:
         print(f'[error]{e}', file=sys.stderr)
         return EXIT_RECIPE
 

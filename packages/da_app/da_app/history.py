@@ -210,6 +210,16 @@ def format_run(row:dict, uses:list[dict])->str:
         return "\n".join(lines)
 
     # [bong][2026-12-25] 화면 레시피 (DA-026)
+    # [bong][2026-12-25] 프로그램 레시피 (DA-029)
+    app_recipe = row.get("app_recipe")
+    if isinstance(app_recipe, dict):
+        lines.append(f'프로그램 레시피 · {app_recipe.get("program", "?")} · {app_recipe.get("steps_done", "?")}/{app_recipe.get("steps_total", "?")}단계 · '
+                     f'끝난 까닭 {app_recipe.get("end", "?")} · 승인 {"함" if app_recipe.get("approved") else "안 함"} · 캡처 {app_recipe.get("pictures", "?")}번 · '
+                     f'걸린 시간 {_seconds(app_recipe.get("run_sec"))} · 그 뒤 사람이 보냈는지는 모름')
+        for name, text in app_recipe.get("values", {}).items():
+            lines.append(f'   {name}: {text}')
+        return "\n".join(lines)
+
     web_form = row.get("web_form")
     if isinstance(web_form, dict):
         login_text = {"auto": "자동", "person": "직접"}.get(web_form.get("login"), "안 함")
@@ -313,6 +323,8 @@ def format_list(rows:list[dict])->str:
         tools_text = " · ".join(names) if len(names) > 0 else "-"
         if isinstance(row.get("guide"), dict):          # [bong][2026-12-25] DA-025
             tools_text = f'화면 안내 {row["guide"].get("app", "?")} {row["guide"].get("steps", "?")}단계 · {row["guide"].get("end", "?")}'
+        if isinstance(row.get("app_recipe"), dict):     # [bong][2026-12-25] DA-029
+            tools_text = f'프로그램 레시피 {row["app_recipe"].get("program", "?")} {row["app_recipe"].get("steps_done", "?")}/{row["app_recipe"].get("steps_total", "?")}단계 · {row["app_recipe"].get("end", "?")}'
         if isinstance(row.get("web_form"), dict):       # [bong][2026-12-25] DA-026
             tools_text = f'화면 레시피 {row["web_form"].get("steps_done", "?")}/{row["web_form"].get("steps_total", "?")}단계 · {row["web_form"].get("end", "?")}'
         if isinstance(row.get("compare"), dict):        # [bong][2026-12-25] DA-027

@@ -1,0 +1,19 @@
+# 시험용으로 지어낸 업무 프로그램(비품대장)에 맞춘 예시
+version: 1
+program: 비품대장
+
+values:
+  품명: {kind: text, max: 50}
+  수량: {kind: text, max: 5}
+  부서: {kind: text, max: 20}
+  사유: {kind: text, max: 100}
+
+steps:
+  - open
+  - click:  {seen: 더하기(+) 모양}                   # 이름이 없는 그림 단추 => 캡처에서 찾고, 누르기 전에 사람에게 물음
+  - expect: {text: 새 비품 신청}
+  - fill:   {row: 품명, value: "{품명}"}              # 왼쪽에 '품명' 이라고 적힌 칸
+  - fill:   {row: 수량, value: "{수량}"}
+  - select: {row: 부서, value: "{부서}"}
+  - fill:   {row: 사유, value: "{사유}"}
+  - hand_over: "내용을 확인하고 [제출]을 직접 눌러 주세요"

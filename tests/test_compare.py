@@ -214,6 +214,15 @@ def test_delivery_is_added_and_ad_is_kept():
     assert any("배송비" in note for note in result.notes)
 
 
+# 가격의 비중 · 광고 빼기 설정
+def test_rank_settings():
+    items = [product(0, price=1000, rating=3.0, reviews=900), product(1, price=2000, rating=4.0, reviews=900), product(2, price=3000, rating=4.9, reviews=900, is_ad=True)]
+    assert compare_products(items, min_reviews=10, price_weight=1).picks[0].no == 0
+    assert compare_products(items, min_reviews=10, price_weight=0).picks[0].no == 2
+    result = compare_products(items, min_reviews=10, price_weight=0, skip_ads=True)
+    assert result.picks[0].no == 1 and result.excluded == {2: "광고"}
+
+
 def test_missing_rating_is_not_made_up():
     result = compare_products([product(0, rating=None), product(1, reviews=None), product(2)], min_reviews=10)
     assert set(result.excluded) == {0, 1} and result.compared == 1

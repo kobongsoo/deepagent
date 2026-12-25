@@ -55,9 +55,10 @@ def _choose_base(products:list[Product])->str:
 #----------------------------------------------------------------------
 # 상품 견주기
 # -in : products = 읽은 상품 모두 (duplicate_of 를 여기서 다시 적음), min_reviews = 이보다 적으면 후보에서 뺌
+# -option : price_weight = 종합 추천에서 가격 순위의 비중 (0 = 평점만 ~ 1 = 가격만), skip_ads = True 면 광고 상품을 후보에서 뺌
 # -out: CompareResult
 #----------------------------------------------------------------------
-def compare_products(products:list[Product], min_reviews:int)->CompareResult:
+def compare_products(products:list[Product], min_reviews:int, price_weight:float=0.5, skip_ads:bool=False)->CompareResult:
     result = CompareResult()
     mark_duplicates(products)
 
@@ -65,6 +66,8 @@ def compare_products(products:list[Product], min_reviews:int)->CompareResult:
     left:list = []
     for product in products:
         reason = _early_reason(product)
+        if reason == "" and skip_ads and product.is_ad:
+            reason = "광고"
         if reason != "":
             result.excluded[product.no] = reason
             continue
@@ -117,7 +120,7 @@ def compare_products(products:list[Product], min_reviews:int)->CompareResult:
     if len(usable) == 0:
         return result
 
-    result.picks = _pick(products=usable, costs=costs, unit_text=result.unit_text)
+    result.picks = _pick(products=usable, costs=costs, unit_text=result.unit_text, price_weight=price_weight)
     if any(product.delivery is None for product in usable):
         result.notes.append("배송비가 안 보인 상품은 상품 값만으로 견줬습니다")
     return result
@@ -127,7 +130,7 @@ def compare_products(products:list[Product], min_reviews:int)->CompareResult:
 # 후보 3개 고르기 => 이미 나온 상품이면 다음 순위
 # -in : costs = {번호: 단위 가격}, unit_text = '100g당' | ''
 #----------------------------------------------------------------------
-def _pick(products:list[Product], costs:dict, unit_text:str)->list[Pick]:
+def _pick(products:list[Product], costs:dict, unit_text:str, price_weight:float)->list[Pick]:
     # 1) 평점을 목록 평균 쪽으로 당김 => 리뷰가 적을수록 많이 당겨짐
     average = statistics.mean(product.rating for product in products)
     fair:dict = {}
@@ -141,7 +144,7 @@ def _pick(products:list[Product], costs:dict, unit_text:str)->list[Pick]:
         rating_ranks[product.no] = 1 + sum(other > fair[product.no] for other in fair.values())
 
     # 3) 세 가지 차례. 마지막 번호는 값이 모두 같을 때도 차례가 흔들리지 않게
-    orders = [("종합 추천", sorted(products, key=lambda product: (price_ranks[product.no] + rating_ranks[product.no], costs[product.no], product.no))),
+    orders = [("종합 추천", sorted(products, key=lambda product: (price_weight * price_ranks[product.no] + (1 - price_weight) * rating_ranks[product.no], costs[product.no], product.no))),
               ("가장 싼 것", sorted(products, key=lambda product: (costs[product.no], -fair[product.no], product.no))),
               ("평이 좋은 것", sorted(products, key=lambda product: (-fair[product.no], costs[product.no], product.no)))]
     picks:list = []

@@ -12,7 +12,7 @@ import time
 from da_compare import CompareError, ListReader, Product, compare_products, find_amount, open_image
 from da_web_form import ShopItem, StepStopped
 
-from .compare_setup import compare_settings
+from .compare_setup import compare_settings, rank_options
 from .mpower_setup import is_internal_address
 
 __all__ = ["ShopChooser", "shop_model_reason"]
@@ -36,13 +36,13 @@ class ShopChooser:
         self.show = show
         self.check_stop = check_stop or (lambda: None)
         self.reader = reader
-        self.min_reviews = compare_settings(config)["min_reviews"]
+        self.rank_options = rank_options(compare_settings(config))
         self.read_sec = 0.0                             # 읽고 견주는 데 걸린 시간
         self.calls = 0                                  # 모델을 부른 수
 
     def __call__(self, picture:bytes)->ShopItem | None:
         products = self._read(picture)
-        result = compare_products(products=products, min_reviews=self.min_reviews)
+        result = compare_products(products=products, **self.rank_options)
         if len(products) == 0:
             raise StepStopped("상품 목록을 찾지 못했습니다. 검색 결과가 없거나 다른 화면일 수 있습니다")
         if len(result.picks) == 0:

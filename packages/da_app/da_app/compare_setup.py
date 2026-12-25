@@ -7,7 +7,7 @@ from da_core import ConfigError
 from .mpower_setup import is_internal_address
 from .policy import locked_mark
 
-__all__ = ["CompareRefused", "check_compare_allowed", "compare_settings"]
+__all__ = ["CompareRefused", "check_compare_allowed", "compare_settings", "rank_options"]
 
 
 # 시작할 수 없음 (글은 그대로 보임)
@@ -17,20 +17,30 @@ class CompareRefused(Exception):
 
 #----------------------------------------------------------------------
 # [compare] 읽고 검사
-# -out: dict = {'enabled', 'max_images', 'min_reviews', 'keep_minutes'} (틀리면 ConfigError)
+# -out: dict = {'enabled', 'max_images', 'min_reviews', 'keep_minutes', 'price_weight', 'skip_ads'} (틀리면 ConfigError)
 #----------------------------------------------------------------------
 def compare_settings(config:dict)->dict:
     section = config.get("compare", {})
     settings = {"enabled": section.get("enabled", False), "max_images": section.get("max_images", 5),
-                "min_reviews": section.get("min_reviews", 10), "keep_minutes": section.get("keep_minutes", 30)}
-    if not isinstance(settings["enabled"], bool):
-        raise ConfigError("[compare].enabled 는 true 나 false")
+                "min_reviews": section.get("min_reviews", 10), "keep_minutes": section.get("keep_minutes", 30),
+                "price_weight": section.get("price_weight", 0.5), "skip_ads": section.get("skip_ads", False)}
+    for key in ["enabled", "skip_ads"]:
+        if not isinstance(settings[key], bool):
+            raise ConfigError(f'[compare].{key} 는 true 나 false')
+    weight = settings["price_weight"]
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0 <= weight <= 1:
+        raise ConfigError("[compare].price_weight 는 0 ~ 1 사이 수 (0 = 평점만, 1 = 가격만)")
     for key, lowest, highest in [("max_images", 1, 10), ("min_reviews", 1, 100_000), ("keep_minutes", 1, 240)]:
         value = settings[key]
         is_number = isinstance(value, int) and not isinstance(value, bool)
         if not is_number or value < lowest or value > highest:
             raise ConfigError(f'[compare].{key} 는 {lowest} ~ {highest} 사이 정수')
     return settings
+
+
+# compare_products 에 넘길 순위 규칙만 ([비교] 탭과 쇼핑 레시피가 함께 씀)
+def rank_options(settings:dict)->dict:
+    return {key: settings[key] for key in ["min_reviews", "price_weight", "skip_ads"]}
 
 
 #----------------------------------------------------------------------

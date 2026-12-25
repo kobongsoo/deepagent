@@ -230,8 +230,9 @@ async def test_off_or_outside_model(tmp_path):
 # 4. 설정 · 이력 · 다른 길로 시작할 수 없음
 #----------------------------------------------------------------------
 def test_settings():
-    assert compare_settings({}) == {"enabled": False, "max_images": 5, "min_reviews": 10, "keep_minutes": 30}
-    for wrong in [{"enabled": "yes"}, {"max_images": 0}, {"max_images": 11}, {"min_reviews": 1.5}, {"keep_minutes": True}]:
+    assert compare_settings({}) == {"enabled": False, "max_images": 5, "min_reviews": 10, "keep_minutes": 30, "price_weight": 0.5, "skip_ads": False}
+    for wrong in [{"enabled": "yes"}, {"max_images": 0}, {"max_images": 11}, {"min_reviews": 1.5}, {"keep_minutes": True},
+                  {"price_weight": 1.1}, {"price_weight": True}, {"skip_ads": 1}]:
         with pytest.raises(ConfigError):
             compare_settings({"compare": wrong})
     with pytest.raises(CompareRefused, match="enabled = true"):

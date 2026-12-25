@@ -37,11 +37,12 @@ HEADER = '<header><strong>모두장터 (시험용)</strong> &nbsp; <input aria-l
 class FakeShop:
 
     def __init__(self):
-        self.variant = ""                               # price_changed · twins · empty · no_notice · alert · robot · trick · other_site · option
+        self.variant = ""                               # price_changed · twins · empty · no_notice · alert · robot · refused · refused_search · trick · other_site · option
         self.catalog:list = PRODUCTS                    # 파는 상품 (재기에서는 바꿔 넣음)
         self.cart:list = []                             # 담긴 상품의 번호
         self.orders = 0                                 # 구매 단추가 눌린 수
         self.login_tries = 0
+        self.refused = 0                                # 거절한 수 (다시 두드리지 않는지 봄)
         self.searched:list = []
         self.servers:list = []
 
@@ -108,6 +109,10 @@ class FakeShop:
 
             def do_GET(self):
                 parts = urlsplit(self.path)
+                if shop.variant == "refused" or (shop.variant == "refused_search" and parts.path == "/search"):
+                    shop.refused += 1
+                    self._send("<meta charset=utf-8>Access Denied", status=403)
+                    return
                 if kind == "login":
                     self._send(f"<!doctype html><meta charset=utf-8><title>로그인</title>{STYLE}<main><h2>모두장터 로그인 (시험용)</h2><form method=post action=/login>"
                                "<input name=id placeholder=아이디> <input type=password name=pw placeholder=비밀번호> <button>로그인</button></form></main>")

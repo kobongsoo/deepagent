@@ -36,6 +36,7 @@ pytest-asyncio==1.5.0
 -e packages/da_tool_document
 -e packages/da_tool_mpower
 -e packages/da_guide
+-e packages/da_app_recipe
 -e packages/da_web_form
 -e packages/da_compare
 -e packages/da_agent

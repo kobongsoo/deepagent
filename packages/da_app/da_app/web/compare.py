@@ -27,7 +27,7 @@ from starlette.routing import Route
 from da_compare import (CHECK_REASONS, MAX_IMAGE_BYTES, CompareError, ListReader, Product, ReadStopped, compare_products, find_amount,
                         open_image)
 
-from ..compare_setup import CompareRefused, check_compare_allowed, compare_settings
+from ..compare_setup import CompareRefused, check_compare_allowed, compare_settings, rank_options
 
 __all__ = ["CompareDesk", "CompareRequestError", "compare_routes"]
 
@@ -120,7 +120,7 @@ class CompareDesk:
             return {"enabled": True, "reason": str(e)}
         self.drop_old()
         with self.lock:
-            result = compare_products(products=self.products, min_reviews=self.settings["min_reviews"])
+            result = compare_products(products=self.products, **rank_options(self.settings))
             rows = [self._row(product=product, result=result) for product in self.products]
             elapsed = self.clock() - self.started_at if self.state == "reading" else self.elapsed
             return {"enabled": True, "reason": "", "state": self.state, "message": self.message, "images": list(self.images), "max_images": self.settings["max_images"],

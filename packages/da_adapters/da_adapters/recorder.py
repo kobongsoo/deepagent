@@ -130,6 +130,28 @@ class JsonlRecorder:
             row["policy_sha"] = self.policy_sha
         self._append(row=row, now=now)
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-25] 프로그램 레시피 하나 적기 (DA-029 FR-021)
+    # => 화면의 글과 캡처는 받지 않음. 넣은 값과 사용자의 말은 save_text 가 켜졌을 때만
+    # -in : run = da_app_recipe 의 AppRun, program = 'VS Code', message = 기록해도 되는 멈춘 까닭 (값이 들지 않은 글)
+    #------------------------------------------------------------------
+    def write_app_recipe(self, run_id:str, question:str, recipe:dict, program:str, run, message:str, started:datetime, values:dict):
+        now = datetime.now().astimezone()
+        is_normal_end = run.end in ["done", "refused", "cancelled"]
+        row = {"schema": RUN_SCHEMA_VERSION, "run_id": run_id, "source": "app_recipe", "status": "ok" if is_normal_end else "error",
+               "time": now.isoformat(timespec="seconds"), "started": started.isoformat(timespec="seconds"), "elapsed_sec": round((now - started).total_seconds(), 1),
+               "question_chars": len(question), "tool_calls": [], "model_calls": run.model_calls, "recipe": recipe,
+               "app_recipe": {"program": program, "end": run.end, "steps_done": run.steps_done, "steps_total": run.steps_total, "approved": run.approved,
+                              "run_sec": run.run_sec, "pictures": run.pictures, "sent": "unknown"}}
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
+        if not is_normal_end:
+            row["error"] = message
+        if self.save_text:
+            row["question"] = question
+            row["app_recipe"]["values"] = values
+        self._append(row=row, now=now)
+
     # [bong][2026-12-25] 한 줄 붙이기 (write 에서 떼어 냄)
     def _append(self, row:dict, now:datetime):
         try:

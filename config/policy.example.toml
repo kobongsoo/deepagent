@@ -24,6 +24,7 @@ name = "기본 보안 정책"                        # doctor 에 보일 이름
 # "compare.enabled" = false                    # 상품 비교(웹 화면의 [비교] 탭)를 쓰지 못하게 [bong][2026-12-25] DA-027
 # "web_form.enabled" = false                   # 화면 레시피(웹 양식 채우기)를 쓰지 못하게 [bong][2026-12-25] DA-026
 # "web_form.allowed_sites" = ["ezsso.bizmeka.com"]   # 쓰게 하되 이 사이트에서만
+# "app_recipe.enabled" = false                 # 프로그램 레시피(컴퓨터 프로그램 다루기)를 쓰지 못하게 [bong][2026-12-25] DA-029
 # "web_form.allow_saved_login" = false         # 저장된 비밀번호를 쓰지 않고 늘 사람이 로그인하게
 # 색인한 문서의 글은 질문할 때마다 아래 주소로 간다. 밖으로 못 나가게 하려면 이 세 주소도 고정한다
 # "llm.base_url" = "http://127.0.0.1:8085/v1"

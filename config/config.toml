@@ -339,6 +339,8 @@ caution_words = ["신청", "상신", "결재", "승인", "반려", "제출", "�
 enabled = false
 max_images = 5                # 한 번에 넣을 그림 수
 min_reviews = 10              # 리뷰가 이보다 적으면 후보에서 뺌
+price_weight = 0.5            # 종합 추천에서 가격의 비중 (0 = 평점만, 0.5 = 똑같이, 1 = 가격만). 쇼핑 레시피에도 쓰임
+skip_ads = false              # true 면 광고 상품을 후보에서 뺌. 쇼핑 레시피에도 쓰임
 keep_minutes = 30             # 쓰지 않으면 이만큼 뒤에 그림과 표를 지움
 
 # [bong][2026-12-25] 화면 레시피 (DA-026) — deepagent recipe run 휴가신청전자결제 "낼부터 3일간 가사일로" 로 웹 양식을 채움. 웹 화면(deepagent web)에서도 됨
@@ -355,6 +357,21 @@ holidays_dir = "config/holidays"     # 해마다의 쉬는 날 표 (2026.toml �
 # 레시피의 kind: profile 값 (config.local.toml 에 적음. 없으면 실행할 때 물음)
 # [web_form.profile]
 # 부서 = "…"
+
+# [bong][2026-12-25] 프로그램 레시피 (DA-029) — deepagent recipe run 메신저글쓰기 "김민지에게 …" 로 컴퓨터 프로그램에서 정해진 단계를 함 (맥, 터미널에서만)
+# - 레시피 폴더에 프로그램단계.yaml 이 있는 것만. 글을 넣는 데까지만 하고 보내기 · 저장 · 제출은 사람이 누름
+# - 중요: 프로그램마다 자동 조작을 허락하는지 이용약관과 회사 규정을 먼저 확인하고, 확인한 날짜와 사람을 terms_checked 에 적음 (비면 시작하지 않음)
+[app_recipe]
+enabled = false
+folders = []                  # 새 글 파일을 만들거나 열 수 있는 폴더 ["~/Documents/메모"]. 비면 파일을 다루는 단계를 쓸 수 없음
+step_timeout_sec = 15         # 한 단계를 기다리는 시간
+programs = []                 # 다뤄도 되는 프로그램 (config.local.toml 에 [[app_recipe.programs]] 로 적음). 비면 시작하지 않음
+# [[app_recipe.programs]]
+# name = "VS Code"                                          # 레시피의 program 에 적는 이름
+# path = "/Applications/Visual Studio Code.app"
+# command = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"      # 공식 명령줄 (없으면 맥의 open 으로 엶)
+# args = ["-n"]                                             # 늘 붙일 인자
+# terms_checked = "2026-12-25 홍길동"
 
 [trace]
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008

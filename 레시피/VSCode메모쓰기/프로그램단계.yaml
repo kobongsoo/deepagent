@@ -1,0 +1,13 @@
+version: 1
+program: VS Code                         # 설정 [[app_recipe.programs]] 의 name
+
+values:
+  파일이름: {kind: text, max: 40}         # 말에서 찾음. 없으면 물음
+  적을 글:  {kind: text, max: 500}
+
+steps:
+  - new_file: {path: "~/Documents/메모/{파일이름}.txt", value: "{적을 글}"}     # 설정 folders 안에서만, 덮어쓰지 않음
+  - open: ["~/Documents/메모", "~/Documents/메모/{파일이름}.txt"]
+  - window: "{파일이름}.txt"               # 창 제목에 이 말이 든 창 하나
+  - look: "편집기에 \"{적을 글}\" 이라는 글이 보이는가?"
+  - hand_over: "내용을 확인하고 이어서 쓰세요"

@@ -22,6 +22,8 @@ from .types import BrowserClosed, LoginRule, LoginSecret, StepStopped, Target, W
 
 __all__ = ["PlaywrightBrowser", "BrowserNotReady", "can_leak_to_log"]
 
+REFUSED_STATUS = (401, 403, 429, 503)      # [bong][2026-12-25] 사이트가 접속을 거절하거나 미룬 응답 (DA-028)
+
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
@@ -83,6 +85,7 @@ class PlaywrightBrowser:
         self.has_new_window = False
         self.has_dialog = False
         self.dialog_text = ""
+        self.page_status = 0                            # [bong][2026-12-25] 지금 화면의 응답 번호 (403 = 거절) (DA-028 FR-003)
         self.is_released = False                        # 사람에게 넘겼는지 => 그 뒤의 알림창은 건드리지 않음
 
     #------------------------------------------------------------------
@@ -138,6 +141,7 @@ class PlaywrightBrowser:
             self.context.on("dialog", self._on_dialog)
             self.page = self.context.new_page()
             self.context.on("page", self._on_new_window)
+            self.page.on("response", self._on_response)
         self.open(url)
 
     # 넘긴 뒤에는 아무것도 하지 않음 => 도구의 기본 동작(알림창을 저절로 닫음)이 사람의 [결재요청] 확인창을 취소하지 않게
@@ -148,6 +152,17 @@ class PlaywrightBrowser:
         self.dialog_text = dialog.message               # [bong][2026-12-25] 담겼다는 알림을 알림창으로 띄우는 곳 (DA-028)
         with contextlib.suppress(Exception):
             dialog.dismiss()
+
+    # [bong][2026-12-25] 화면을 옮길 때마다 응답 번호를 적어 둠. 그림 · 광고 같은 딸린 요청은 보지 않음 (DA-028)
+    def _on_response(self, response):
+        with contextlib.suppress(Exception):
+            if response.request.is_navigation_request() and response.frame == self.page.main_frame:
+                self.page_status = response.status
+
+    # 사이트가 거절했으면 멈춤 => 다시 열거나 다른 모습으로 꾸며 들어가지 않는다
+    def _check_refused(self):
+        if self.page_status in REFUSED_STATUS:
+            raise StepStopped(f'사이트가 접속을 거절했습니다 ({self.page_status}). 다시 시도하지 말고 그 사이트의 약관을 확인하세요')
 
     def _on_new_window(self, _page):
         if not self.is_released:
@@ -225,6 +240,7 @@ class PlaywrightBrowser:
             raise StepStopped("레시피에 없는 새 창이 열렸습니다")
         if self.has_dialog:
             raise StepStopped("알림창이 떠서 닫고 멈췄습니다")
+        self._check_refused()
 
     # 그 사이트에 닿을 때까지 기다림 -out: 닿았으면 True
     def wait_for_site(self, site:str, seconds:float)->bool:
@@ -331,6 +347,7 @@ class PlaywrightBrowser:
     def open(self, url:str):
         with self._guard("화면을 열지 못했습니다"):
             self.page.goto(url, wait_until="load", timeout=self.step_timeout_sec * 2000)
+        self._check_refused()
 
     def expect(self, target:Target):
         if target.by == "row":

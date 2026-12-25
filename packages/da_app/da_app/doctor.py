@@ -236,6 +236,12 @@ async def _check_web_form(app:App)->str:
     return await asyncio.to_thread(check_web_form, app.config)
 
 
+# [bong][2026-12-25] 프로그램 레시피 (DA-029) => 권한과 허락한 프로그램만 봄. 프로그램을 띄우지 않음
+async def _check_app_recipe(app:App)->str:
+    from .app_recipe_cli import check_app_recipe
+    return await asyncio.to_thread(check_app_recipe, app.config)
+
+
 # 창을 찍을 수 있는지 · 단추 이름을 읽을 수 있는지 => 작업 표시줄이 아니라 지금 열린 창 하나로 보고, 결과에 제목은 적지 않음
 def _guide_windows()->tuple:
     from da_guide.windows.window import WindowsScreen
@@ -280,6 +286,7 @@ async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
               (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
+    checks.append(("프로그램 레시피", _check_app_recipe))       # [bong][2026-12-25] DA-029
     if app.config.get("guide", {}).get("enabled") is True:      # [bong][2026-12-25] DA-025
         checks += [("화면 안내 창 찍기", _check_guide_capture), ("화면 안내 단추 이름", _check_guide_elements)]
     if "mpower" in app.config["tools"]["enabled"]:      # 쓰지 않는 사람에게는 보이지 않음

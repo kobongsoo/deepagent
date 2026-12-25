@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_app_recipe — 프로그램 레시피 : 컴퓨터 프로그램을 열어 정해진 단계를 하고 사람에게 넘김 (DA-029)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_app_recipe
+#----------------------------------------------------------------------
+[project]
+name = "da_app_recipe"
+version = "0.1.0"
+description = "deepagent 프로그램 레시피 — 단추 이름으로 찾아 하고, 캡처로 확인하고, 보내기 앞에서 멈춤"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx", "pyyaml", "pillow"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_app_recipe", "da_app_recipe.mac"]

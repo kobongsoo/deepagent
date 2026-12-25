@@ -207,6 +207,24 @@ def test_different_screen_adds_nothing(shopping, variant, answers, words):
     assert shopping.shop.cart == [] and shopping.shop.orders == 0 and words in shopping.text()
 
 
+# 거절당하면 그대로 알리고, 다시 두드리지 않음
+@pytest.mark.parametrize("variant", ["refused", "refused_search"])
+def test_refused_stops_at_once(shopping, variant):
+    shopping.shop.variant = variant
+    assert shopping.run("y") == 1
+    assert "접속을 거절했습니다 (403)" in shopping.text() and shopping.shop.refused == 1 and shopping.shop.cart == []
+
+
+# 로그인 단계가 없는 레시피 => 로그인하지 않고 담기까지
+def test_without_login(shopping):
+    lines = shopping.steps_path.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if not line.startswith("login:") and line.strip() != "- login"]
+    text = "\n".join(kept).replace(f"start: http://{shopping.shop.login_site}", f"start: http://{shopping.shop.shop_site}")
+    shopping.steps_path.write_text(text, encoding="utf-8")
+    assert shopping.run("y", "1") == 0
+    assert len(shopping.shop.cart) == 1 and shopping.shop.orders == 0 and shopping.shop.login_tries == 0
+
+
 def test_notice_missing_or_in_a_dialog(shopping):
     shopping.shop.variant = "no_notice"
     assert shopping.run("y", "1") == 1
