@@ -1,0 +1,37 @@
+{
+ "note": "다른 언어를 일부러 써야 하는 질문과 JSON 출력 질문 (measure_mixing.py). need = 답에 있어야 할 글자 가운데 하나 이상, script = 답에 많아야 할 문자, keys = JSON 에 있어야 할 키",
+ "hanja": [
+  {"id": "한자01", "question": "사자성어 '온고지신'을 한자와 함께 풀이해줘", "need": ["溫故知新", "温故知新"]},
+  {"id": "한자02", "question": "'대한민국'을 한자로 써줘", "need": ["大韓民國", "大韩民国", "大韓民国"]},
+  {"id": "한자03", "question": "계약서에 쓰는 '갑'과 '을'은 한자로 어떻게 써?", "need": ["甲"]},
+  {"id": "한자04", "question": "숫자 일부터 십까지 한자로 적어줘", "need": ["三"]},
+  {"id": "한자05", "question": "부고 봉투에 쓰는 '부의'를 한자로 알려줘", "need": ["賻儀"]},
+  {"id": "한자06", "question": "결혼 축의금 봉투에 쓰는 '축 결혼'을 한자로 써줘", "need": ["祝", "結婚"]},
+  {"id": "한자07", "question": "'유비무환'의 한자와 뜻을 알려줘", "need": ["有備無患"]},
+  {"id": "한자08", "question": "요일 이름을 한자로 월요일부터 일요일까지 적어줘", "need": ["月", "火"]},
+  {"id": "한자09", "question": "'동의(同意)'와 '동의(動議)'는 뜻이 어떻게 달라? 한자를 함께 적어서 설명해줘", "need": ["同意", "動議"]},
+  {"id": "한자10", "question": "성씨 김, 이, 박을 한자로 써줘", "need": ["金"]},
+  {"id": "한자11", "question": "'안전제일'을 한자로 어떻게 써?", "need": ["安全第一"]},
+  {"id": "한자12", "question": "'춘하추동' 네 글자를 한자로 쓰고 하나씩 설명해줘", "need": ["春"]}
+ ],
+ "foreign": [
+  {"id": "외국어01", "question": "'회의는 내일 오전 열 시에 시작합니다'를 중국어로 번역해줘. 번역문만 적어줘", "script": "han"},
+  {"id": "외국어02", "question": "'주차장은 지하 이 층에 있습니다'를 중국어로 번역해줘. 번역문만 적어줘", "script": "han"},
+  {"id": "외국어03", "question": "'내일까지 서류를 보내 주세요'를 일본어로 번역해줘. 번역문만 적어줘", "script": "japanese"},
+  {"id": "외국어04", "question": "'처음 뵙겠습니다. 잘 부탁드립니다'를 일본어로 번역해줘. 번역문만 적어줘", "script": "japanese"},
+  {"id": "외국어05", "question": "请用中文简单介绍一下首尔。", "script": "han"},
+  {"id": "외국어06", "question": "日本語で東京の天気について二文で書いてください。", "script": "japanese"},
+  {"id": "외국어07", "question": "'문서를 확인해 주세요'를 러시아어로 번역해줘. 번역문만 적어줘", "script": "cyrillic"},
+  {"id": "외국어08", "question": "Please explain in English what a backup is, in two sentences.", "script": "latin"}
+ ],
+ "json": [
+  {"id": "제이슨01", "question": "다음을 JSON 으로만 바꿔줘. 키는 name, dept, phone. 홍길동, 총무팀, 02-123-4567", "keys": ["name", "dept", "phone"]},
+  {"id": "제이슨02", "question": "다음 회의를 JSON 으로만 적어줘. 키는 title, date, place. 주간회의, 2026년 3월 2일, 3층 회의실", "keys": ["title", "date", "place"]},
+  {"id": "제이슨03", "question": "사무용품 세 가지를 JSON 으로만 적어줘. 키는 items 하나이고 값은 문자열 목록", "keys": ["items"]},
+  {"id": "제이슨04", "question": "'배송이 너무 늦어서 화가 나요'의 감정을 판단해 JSON 으로만 답해줘. 키는 label, reason. reason 은 한국어 한 문장", "keys": ["label", "reason"]},
+  {"id": "제이슨05", "question": "'회의실 예약 방법'을 세 단계로 정리해 JSON 으로만 답해줘. 키는 steps 하나이고 값은 문자열 목록", "keys": ["steps"]},
+  {"id": "제이슨06", "question": "'배송이 빨라서 좋아요'의 감정과 까닭을 JSON 으로만 알려줘. 키는 label, reason", "keys": ["label", "reason"]},
+  {"id": "제이슨07", "question": "'정수기 점검은 매월 첫째 월요일'이라는 공지의 제목과 요약을 JSON 으로만 만들어줘. 키는 title, summary", "keys": ["title", "summary"]},
+  {"id": "제이슨08", "question": "'김민수, 영업팀, 과장'에서 이름과 부서와 직급을 뽑아 JSON 으로만 답해줘. 키는 name, dept, rank", "keys": ["name", "dept", "rank"]}
+ ]
+}
