@@ -229,6 +229,25 @@ async def test_media_server_down_still_finds_text(make_web, media_config, tmp_pa
         assert servers["매체 임베딩"] is False and servers["글 임베딩"] is True
 
 
+# [bong][2026-12-27] 관련도 · 유사도 % => 점수에서 그대로 옴. 리랭커가 빠지면 순위를 합친 값이라 관련도를 보이지 않음
+async def test_percent_of_scores(make_web, media_config, tmp_path):
+    from da_app.web.desk import _percent
+    assert [_percent(score) for score in [0.7349, 1.0000002, -0.2, 0.0004]] == [73.5, 100.0, 0.0, 0.0]
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        columns = (await web.post("/api/search", query="배관 누수")).json()["columns"]
+        hits = [hit for column in columns.values() for hit in column["text"] + column["looks"]]
+        assert len(hits) > 0 and all(hit["percent"] == _percent(hit["score"]) for hit in hits)
+        saved = (await web.upload("질문.mp3", "화장실 배관 누수 공사는 목요일 저녁")).json()
+        similar = (await web.post("/api/search/file", file_id=saved["file_id"])).json()["speech_hits"][0]
+        assert similar["percent"] == _percent(similar["score"])
+    media_config["rerank"]["url"] = "http://127.0.0.1:9/v1/rerank"
+    async with make_web() as web:
+        columns = (await web.post("/api/search", query="배관 누수")).json()["columns"]
+        assert len(columns["av"]["text"]) > 0 and all(hit["percent"] is None for column in columns.values() for hit in column["text"])
+        assert all(hit["percent"] is not None for column in columns.values() for hit in column["looks"])      # 생김새는 리랭커를 쓰지 않음
+
+
 async def test_index_only_allowed_folders(make_web, media_config, tmp_path):
     outside = tmp_path / "밖"
     outside.mkdir()

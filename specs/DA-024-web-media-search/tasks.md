@@ -37,3 +37,6 @@
 - [x] T021 SC-001 ~ SC-009 측정 (SC-010은 사용자가 사람을 모아 확인)
 - [x] T022 실제 화면에서 처음부터 끝까지 써 보기 · 화면 캡처
 - [x] T023 평가 보고서 · 사용설명서 · spec.md 상태 · 음성 요약
+
+## 덧붙임 (2026-12-27)
+- [x] T024 결과 카드에 관련도 · 유사도 % (FR-022) — web/desk.py · web/static/find.js · app.css · tests/test_web_media.py

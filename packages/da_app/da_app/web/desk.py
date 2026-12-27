@@ -191,7 +191,9 @@ class MediaDesk:
         result = {"columns": {}, "notes": [], "elapsed_ms": 0}
         for name, answer in zip(columns, answers):
             looks = answer["model_hits"] if name == "model" else answer["media_hits"]
-            result["columns"][name] = {"text": [_text_row(hit) for hit in answer["hits"]], "looks": [_media_row(hit) for hit in looks]}
+            # [bong][2026-12-27] 순서 매기기(리랭커)가 빠지면 점수가 '순위를 합친 값'이라 % 로 보이지 않음
+            is_ranked = "rerank" not in answer["degraded"]
+            result["columns"][name] = {"text": [_text_row(hit, is_ranked=is_ranked) for hit in answer["hits"]], "looks": [_media_row(hit) for hit in looks]}
             _add_notes(result["notes"], answer["degraded"])
             if answer["status"] == "empty_index":
                 _add_note(result["notes"], "색인한 것이 없습니다. [색인] 탭에서 먼저 색인해 주세요")
@@ -574,18 +576,30 @@ class MediaDesk:
 #----------------------------------------------------------------------
 # 결과 줄을 화면에 보낼 모양으로 (필요한 칸만)
 #----------------------------------------------------------------------
-def _text_row(hit:dict)->dict:
+# [bong][2026-12-27] 점수 → 화면에 보일 % (0 ~ 100). 관련도(리랭커) · 유사도(코사인)이며 맞을 확률이 아님
+# -in : score = 0.7349 (코사인은 -1 까지 내려갈 수 있어 0 으로 자름)
+# -out: 73.5
+def _percent(score:float)->float:
+    return round(min(max(score, 0.0), 1.0) * 100, 1)
+
+
+# -option : is_ranked = 리랭커가 매긴 점수인지 (False 면 percent 는 None)
+def _text_row(hit:dict, is_ranked:bool=True)->dict:
     return {"doc_id": hit["doc_id"], "title": hit["title"], "kind": hit["kind"], "section": " > ".join(hit["path"]), "page": hit["page_from"],
-            "text": hit["text"], "start_ms": hit["start_ms"], "end_ms": hit["end_ms"], "score": hit["score"]}
+            "text": hit["text"], "start_ms": hit["start_ms"], "end_ms": hit["end_ms"], "score": hit["score"],
+            "percent": _percent(hit["score"]) if is_ranked else None}
 
 
 def _media_row(hit:dict)->dict:
     return {"doc_id": hit["doc_id"], "title": hit["title"], "kind": hit["kind"], "format": hit["format"], "page": hit["page"], "label": hit["label"],
-            "media_id": hit["media_id"] if hit["has_preview"] else None, "start_ms": hit["start_ms"], "end_ms": hit["end_ms"], "score": hit["score"]}
+            "media_id": hit["media_id"] if hit["has_preview"] else None, "start_ms": hit["start_ms"], "end_ms": hit["end_ms"], "score": hit["score"],
+            "percent": _percent(hit["score"])}
 
 
 def _similar_row(hit:dict)->dict:
-    return {key: hit[key] for key in ["doc_id", "title", "kind", "format", "score", "matched", "asked", "spans"]}
+    row = {key: hit[key] for key in ["doc_id", "title", "kind", "format", "score", "matched", "asked", "spans"]}
+    row["percent"] = _percent(hit["score"])
+    return row
 
 
 def _can_play(path:str)->bool:

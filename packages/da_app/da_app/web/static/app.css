@@ -297,6 +297,13 @@ button.link { padding: 0; border: none; background: none; color: var(--accent); 
   display: -webkit-box; margin-top: 4px; overflow: hidden; font-size: 13.5px; white-space: pre-wrap; word-break: break-word;
   -webkit-line-clamp: 3; -webkit-box-orient: vertical;
 }
+/* [bong][2026-12-27] 관련도 · 유사도 막대 — 높고 낮음을 색으로 판정하지 않음 (맞을 확률이 아님) */
+.hit-percent { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.hit-percent:empty { display: none; }
+.hit-percent meter { width: 64px; height: 8px; border: 0; background: var(--line); border-radius: 4px; appearance: none; }
+.hit-percent meter::-webkit-meter-bar { height: 8px; background: var(--line); border: 0; border-radius: 4px; }
+.hit-percent meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: 4px; }
+.hit-percent meter::-moz-meter-bar { background: var(--accent); border-radius: 4px; }
 .look-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
 .look { margin: 0; }
 .look .hit-title { display: block; margin-top: 6px; font-size: 13.5px; }

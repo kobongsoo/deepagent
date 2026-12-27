@@ -182,7 +182,31 @@ async function runSearch(path, body, label) {
       jumps.appendChild(button(COLUMN_NAMES[name] + " " + count, "secondary", function () { section.scrollIntoView({ behavior: "smooth" }); }));
       box.appendChild(section);
     });
+    jumps.after(make("p", "muted", percentHint(found)));
   }
+}
+
+//----------------------------------------------------------------------
+// [bong][2026-12-27] 관련도 · 유사도 % — 맞을 확률이 아니므로 '정확도'라고 적지 않음
+//----------------------------------------------------------------------
+// 결과 위에 적을 % 의 뜻 -in : found.mode = 'picture' 면 파일로 찾은 것
+function percentHint(found) {
+  if (found.mode === "picture") return "유사도는 생김새가 닮은 정도이고 맞을 확률이 아닙니다. 관련 없는 그림도 80% 안팎이 나올 수 있으니 직접 확인해 주세요.";
+  return "관련도는 글이 찾는 말과 맞는 정도, 유사도는 생김새가 가까운 정도이고 맞을 확률이 아닙니다. 둘은 재는 법이 달라 서로 견줄 수 없습니다. " +
+    "생김새는 관련 없는 것도 60~70%가 나옵니다.";
+}
+
+// 막대와 글 -in : name = '관련도' | '유사도', percent = 73.5 (null 이면 매기지 못한 것이라 아무것도 보이지 않음)
+function percentMark(name, percent) {
+  const mark = make("span", "hit-percent");
+  if (percent === null || percent === undefined) return mark;
+  const bar = make("meter");
+  bar.max = 100;
+  bar.value = percent;
+  bar.setAttribute("aria-hidden", "true");                                     // 옆의 글과 같은 내용이라 두 번 읽지 않게
+  mark.appendChild(bar);
+  mark.appendChild(make("span", "", name + " " + (percent < 1 ? "1% 미만" : Math.round(percent) + "%")));
+  return mark;
 }
 
 // 칸 하나 (문서 / 이미지 · 도면 / 3D / 동영상 · 녹음)
@@ -191,7 +215,7 @@ function resultColumn(name, column) {
   section.appendChild(make("h2", "", COLUMN_NAMES[name]));
   if (column.text.length + column.looks.length === 0) section.appendChild(make("p", "muted", "찾은 것이 없습니다"));
   if (column.text.length > 0) {
-    if (name !== "document") section.appendChild(make("h3", "", name === "av" ? "말 · 화면 글자로 찾음" : "적힌 글로 찾음"));
+    if (name !== "document") section.appendChild(make("h3", "", name === "av" ? "말 · 화면 글자로 찾음 (순서는 뜻도 함께 보아 관련도와 다를 수 있음)" : "적힌 글로 찾음"));
     column.text.forEach(function (hit) { section.appendChild(textCard(hit)); });
   }
   if (column.looks.length > 0) {
@@ -235,6 +259,7 @@ function textCard(hit) {
   const head = make("span", "hit-head");
   head.appendChild(make("span", "hit-kind", KIND_NAMES[hit.kind] || hit.kind));
   head.appendChild(make("span", "hit-title", hit.title));
+  head.appendChild(percentMark("관련도", hit.percent));
   card.appendChild(head);
   card.appendChild(make("span", "hit-place", (hasTime(hit) ? "▶ " : "") + placeText(hit)));
   card.appendChild(make("span", "hit-text", shortText(hit.text)));
@@ -248,6 +273,7 @@ function lookCard(hit) {
   else loadPreview(frame, hit.media_id, hit.title);
   card.appendChild(frame);
   card.appendChild(make("span", "hit-title", hit.title));
+  card.appendChild(percentMark("유사도", hit.percent));
   card.appendChild(make("span", "hit-place", (hasTime(hit) ? "▶ " : (KIND_NAMES[hit.kind] || "") + " ") + placeText(hit)));
   return card;
 }
@@ -291,7 +317,7 @@ function showSimilar(box, found) {
     part[1].forEach(function (hit) { section.appendChild(similarCard(hit)); });
     box.appendChild(section);
   });
-  box.appendChild(make("p", "muted", "비슷한 것이 없어도 가장 가까운 것을 보여 줍니다. 눌러서 직접 확인해 주세요."));
+  box.appendChild(make("p", "muted", "비슷한 것이 없어도 가장 가까운 것을 보여 줍니다. 유사도는 맞을 확률이 아니니 눌러서 직접 확인해 주세요."));
 }
 
 function similarCard(hit) {
@@ -300,6 +326,7 @@ function similarCard(hit) {
   head.appendChild(make("span", "hit-kind", KIND_NAMES[hit.kind] || hit.kind));
   head.appendChild(make("span", "hit-title", hit.title));
   const matchText = hit.matched > 0 ? "물은 파일의 " + hit.asked + "곳 가운데 " + hit.matched + "곳에서 가장 비슷함" : "가장 비슷한 곳은 없음";
+  head.appendChild(percentMark("유사도", hit.percent));
   head.appendChild(make("span", "hit-place", matchText));
   card.appendChild(head);
   const spans = make("div", "span-list");
