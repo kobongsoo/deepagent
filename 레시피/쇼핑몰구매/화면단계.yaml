@@ -1,6 +1,6 @@
 # 쇼핑 레시피 예시 (DA-028). 주소는 지어낸 것이라 이대로는 돌지 않습니다.
 # 쓰기 전에 그 쇼핑몰의 약관이 자동화 프로그램을 허락하는지 꼭 확인하세요.
-# 쿠팡(coupang.com)은 허락하지 않아 시작되지 않습니다 => 화면을 캡처해 웹 화면의 [비교] 탭에 넣으세요.
+# 쿠팡(coupang.com)은 자동 접속을 금지한다고 알려져 기본으로 막혀 있습니다 => 화면을 캡처해 웹 화면의 [비교] 탭에 넣으세요.
 version: 1
 start: https://login.shop.example/
 sites: [login.shop.example, www.shop.example]

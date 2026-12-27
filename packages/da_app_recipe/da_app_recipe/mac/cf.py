@@ -66,6 +66,7 @@ for _name, _answer, _arguments in [
         ("CGImageGetWidth", c_size_t, [c_void_p]), ("CGImageGetHeight", c_size_t, [c_void_p]), ("CGImageGetBytesPerRow", c_size_t, [c_void_p]),
         ("CGImageGetBitsPerPixel", c_size_t, [c_void_p]), ("CGImageGetDataProvider", c_void_p, [c_void_p]), ("CGDataProviderCopyData", c_void_p, [c_void_p]),
         ("CGImageRelease", None, [c_void_p]), ("CGWarpMouseCursorPosition", c_int32, [CGPoint]),
+        ("CGEventCreate", c_void_p, [c_void_p]), ("CGEventGetLocation", CGPoint, [c_void_p]),
         ("CGEventCreateMouseEvent", c_void_p, [c_void_p, c_uint32, CGPoint, c_uint32]), ("CGEventPost", None, [c_uint32, c_void_p]),
         ("CGEventSetIntegerValueField", None, [c_void_p, c_uint32, ctypes.c_int64])]:
     _shape(CG, _name, _answer, *_arguments)
@@ -283,14 +284,31 @@ def window_picture(number:int):
         CG.CGImageRelease(pointer)
 
 
+# [bong][2026-12-27] 지금 마우스 화살표의 자리 -out: (x, y)
+def pointer_place()->tuple[float, float]:
+    event = Ref(CG.CGEventCreate(None))
+    place = CG.CGEventGetLocation(event.pointer)
+    return place.x, place.y
+
+
+# [bong][2026-12-27] 화살표를 옮기고 움직였다고도 알림 => 자리만 바꾸면 프로그램이 몰라서 말풍선이 그대로 남음
+def slide_pointer(x:float, y:float):
+    event = Ref(CG.CGEventCreateMouseEvent(None, 5, CGPoint(x, y), 0))
+    CG.CGEventPost(0, event.pointer)
+
+
 def move_pointer(x:float, y:float):
     CG.CGWarpMouseCursorPosition(CGPoint(x, y))
 
 
 # 왼쪽 단추 한 번 누르기
-def click_point(x:float, y:float):
-    for kind in [5, 1, 2]:                              # 5 = 움직임, 1 = 누름, 2 = 뗌
+# -option : times = 2 이면 두 번 누르기 [bong][2026-12-27]
+def click_point(x:float, y:float, times:int=1):
+    moves = [(5, 0)]                                    # 5 = 움직임, 1 = 누름, 2 = 뗌
+    for number in range(1, times + 1):
+        moves += [(1, number), (2, number)]             # 몇 번째 누름인지 함께 알려야 두 번 누르기로 받아들임
+    for kind, number in moves:
         event = Ref(CG.CGEventCreateMouseEvent(None, kind, CGPoint(x, y), 0))
         if kind != 5:
-            CG.CGEventSetIntegerValueField(event.pointer, 1, 1)                  # 한 번 누르기로 알림
+            CG.CGEventSetIntegerValueField(event.pointer, 1, number)
         CG.CGEventPost(0, event.pointer)

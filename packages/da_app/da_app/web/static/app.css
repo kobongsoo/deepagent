@@ -190,6 +190,7 @@ html, body {
   font: inherit;
 }
 .recipe-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recipe-hint.wrong { white-space: normal; }          /* [bong][2026-12-27] 쓸 수 없는 까닭은 자르지 않고 모두 보임 */
 .ask textarea {
   resize: vertical;
   min-height: 44px;

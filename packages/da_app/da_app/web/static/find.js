@@ -341,7 +341,7 @@ async function playAt(hit, startMs) {
   const response = await api("POST", "/api/play", { doc_id: hit.doc_id });
   if (response.status !== 200) {
     evidenceBody.appendChild(make("div", "ev-note", (response.data.error || "재생할 수 없습니다") + "\n찾은 자리: " + clock(startMs)));
-    if (hit.text) evidenceBody.appendChild(make("div", "ev-text", hit.text));
+    showHitText(hit);
     return;
   }
 
@@ -381,6 +381,25 @@ function showHitText(hit) {
   const old = evidenceBody.querySelector(".ev-text");
   if (old) old.remove();
   if (hit.text) evidenceBody.appendChild(make("div", "ev-text", hit.text));
+  if (hit.looked_ms) showLooked(hit);
+}
+
+//----------------------------------------------------------------------
+// [bong][2026-12-27] 답을 쓰려고 모델이 본 장면의 시간들 (DA-030 FR-015) => 누르면 그 시간부터 재생. 재생하는 동안에도 남아 있음
+// -in : hit = {doc_id, title, text, looked_ms: [1577, 4732, …]}
+//----------------------------------------------------------------------
+function showLooked(hit) {
+  const old = evidenceBody.querySelector(".ev-looked");
+  if (old) old.remove();
+  const box = make("div", "ev-looked");
+  box.appendChild(make("div", "ev-place", "모델이 본 장면 " + hit.looked_ms.length + "장 — 눌러서 직접 확인해 주세요"));
+  const list = make("div", "span-list");
+  hit.looked_ms.forEach(function (ms) {
+    list.appendChild(button("▶ " + clock(ms), "secondary", function () { playAt(hit, ms); }));
+  });
+  box.appendChild(list);
+  const text = evidenceBody.querySelector(".ev-text");                         // 긴 글 아래로 밀리지 않게 글 앞에
+  evidenceBody.insertBefore(box, text);
 }
 
 

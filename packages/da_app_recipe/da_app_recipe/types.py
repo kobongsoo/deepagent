@@ -63,6 +63,7 @@ class ValueRule:
 # - name  : 단추 · 링크 · 목록 줄의 이름        - field : 칸 자체의 이름 (안내 글 포함)
 # - row   : 칸의 왼쪽에 적힌 글                 - text  : 화면에 적힌 글
 # - title : 창 제목에 든 말                     - seen  : 이름이 없어 캡처를 보고 찾을 것의 생김새
+# - same_title : 똑같은 창 제목 [bong][2026-12-27] '김민' 을 찾다가 '김민지' 의 대화창을 고르지 않게
 #----------------------------------------------------------------------
 @dataclass
 class Target:
@@ -78,12 +79,14 @@ class Target:
 
 @dataclass
 class Step:
-    kind:str                            # new_file · open · window · click · fill · select · expect · look · hand_over
+    kind:str                            # new_file · open · window · click · double_click · fill · select · expect · look · hand_over
     target:Target | None = None
     value:str = ""                      # fill · select · new_file 의 글, look 의 물음
     path:str = ""                       # new_file 의 파일
     paths:list[str] = field(default_factory=list)            # open 에 넘길 폴더 · 파일
     lines:list[str] = field(default_factory=list)            # hand_over 의 할 일들
+    when:str = ""                       # [bong][2026-12-27] click : 이 이름의 칸이 있을 때만 누름
+    unless:str = ""                     # [bong][2026-12-27] click : 이 이름의 칸이 있으면 누르지 않음 (누를 때마다 열렸다 닫히는 단추에)
 
     # 진행 · 알림에 보일 이름 => '{상대}' 는 풀지 않음 (기록에 값이 섞이지 않게)
     def shown(self)->str:
@@ -97,7 +100,7 @@ class Step:
             return "사람에게 넘기기"
         if self.kind == "click" and self.target.by == "seen":
             return f'{self.target.shown()} 캡처에서 찾아 누르기'
-        verbs = {"window": "창 찾기", "click": "누르기", "fill": "채우기", "select": "고르기", "expect": "있는지 확인"}
+        verbs = {"window": "창 찾기", "click": "누르기", "double_click": "두 번 눌러 열기", "fill": "채우기", "select": "고르기", "expect": "있는지 확인"}
         return f'{self.target.shown()} {verbs[self.kind]}'
 
 
@@ -123,6 +126,7 @@ class ScreenItem:
     names:list[str]                     # 이것을 부르는 이름들 (제목 · 설명 · 안내 글). 목록 줄이면 그 안의 글들
     box:Box
     is_enabled:bool = True
+    is_search:bool = False              # [bong][2026-12-27] 검색 칸인지 => 앞에 찾던 말은 덮어써도 됨
     ref:object = None
 
 

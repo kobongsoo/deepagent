@@ -138,13 +138,20 @@ def _read_step(item, number:int, names:list[str])->Step:
             raise _wrong(f'{where} 에 사람이 할 일을 적어야 합니다')
         return Step(kind=kind, lines=[_text(line, where) for line in lines])
     if kind == "window":
+        if isinstance(body, dict):                      # [bong][2026-12-27] window: {same: "…"} = 제목이 똑같은 창
+            _check_keys(body, where, needed=("same",))
+            return Step(kind=kind, target=Target(by="same_title", text=_filled(body["same"], where, names)))
         return Step(kind=kind, target=Target(by="title", text=_filled(body, where, names)))
-    if kind == "click":
-        _check_keys(body, where, needed=(), optional=("name", "seen"))
-        target = _read_target(body, where, ways=("name", "seen"), names=names)
+    if kind in ("click", "double_click"):               # [bong][2026-12-27] double_click = 목록 줄을 두 번 눌러 열기. 이름으로만 찾음
+        ways = ("name", "seen") if kind == "click" else ("name",)
+        _check_keys(body, where, needed=(), optional=ways + (("when", "unless") if kind == "click" else ()))
+        if "when" in body and "unless" in body:
+            raise _wrong(f'{where} 에는 when 과 unless 가운데 하나만 적어야 합니다')
+        target = _read_target(body, where, ways=ways, names=names)
         if is_blocked_name(target.text):
             raise _wrong(f"{where}: '{target.text}' 은(는) 누를 수 없습니다. 보내기 · 저장 · 삭제 · 설치는 사람이 직접 합니다")
-        return Step(kind=kind, target=target)
+        conditions = {key: _text(body[key], f'{where}.{key}') for key in ("when", "unless") if key in body}
+        return Step(kind=kind, target=target, **conditions)
     if kind == "expect":
         _check_keys(body, where, needed=(), optional=("name", "field", "row", "text", "title", "of"))
         target = _read_target(body, where, ways=("name", "field", "row", "text", "title"), names=names)
@@ -176,6 +183,10 @@ def _check_order(steps:list[Step]):
             has_filled = True
         if has_filled and step.kind == "click" and step.target.by == "seen":
             raise _wrong(f'{number}단계: 글을 넣은 뒤에는 캡처를 보고 누를 수 없습니다 (seen 은 첫 fill · select 앞에만)')
+    # [bong][2026-12-27] 두 번 누르면 새 창이 뜨므로, 어느 창을 다룰지 바로 정하게 함
+    for number, step in enumerate(steps, start=1):
+        if step.kind == "double_click" and steps[number].kind != "window":
+            raise _wrong(f'{number}단계: double_click 바로 뒤에는 window 로 열린 창을 확인해야 합니다')
 
 
 #######################################################################################################

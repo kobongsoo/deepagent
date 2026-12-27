@@ -224,7 +224,7 @@ def format_run(row:dict, uses:list[dict])->str:
     if isinstance(web_form, dict):
         login_text = {"auto": "자동", "person": "직접"}.get(web_form.get("login"), "안 함")
         # [bong][2026-12-25] 쇼핑 레시피는 담겼다는 글이 화면에 나왔는지 (DA-028)
-        result_text = {"added": "장바구니에 담김", "unknown": "담겼는지 확인 못 함"}.get(web_form.get("cart"), "실제로 올렸는지는 모름")
+        result_text = {"added": "장바구니에 담김", "unknown": "담겼는지 확인 못 함"}.get(web_form.get("cart"), "그 뒤 사람이 한 일은 모름")
         lines.append(f'화면 레시피 · {web_form.get("steps_done", "?")}/{web_form.get("steps_total", "?")}단계 · 끝난 까닭 {web_form.get("end", "?")} · 로그인 {login_text} · '
                      f'승인 {"함" if web_form.get("approved") else "안 함"} · 채우기 {_seconds(web_form.get("fill_sec"))} · {result_text}')
         for name, text in web_form.get("values", {}).items():

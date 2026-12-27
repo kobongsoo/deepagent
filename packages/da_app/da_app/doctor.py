@@ -103,6 +103,20 @@ async def _check_av(app:App)->str:
     return av["stt_model"]
 
 
+# [bong][2026-12-27] 동영상 장면 보기 (DA-030) — ffmpeg 를 쓸 수 있고 모델이 그림을 받는지 (사용자의 동영상은 보내지 않음)
+async def _check_look(app:App)->str:
+    if "media" not in app.config["tools"]["enabled"]:
+        return "꺼짐 (도면 · 사진 찾기가 꺼져 있음)"
+    look = app.config["tools"]["media"].get("look", {})
+    if look.get("enabled") is not True:
+        return f'꺼짐 ({look.get("off_reason", "[tools.media.look].enabled")})'
+    ffmpeg = av_settings(app.config)["ffmpeg"]
+    if not os.access(ffmpeg, os.X_OK):
+        raise PortError("ffmpeg", f'실행할 수 없음: {ffmpeg}')
+    detail = await _ask_picture_color(app)
+    return f'{detail} · 한 번에 {look["frames"]}장 · 질문 하나에 {look["max_looks"]}번까지'
+
+
 async def _check_parser(app:App)->str:
     return f'struct_docparse {app.parser.version()}'
 
@@ -283,7 +297,7 @@ async def _check_guide_elements(app:App)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("동영상 장면 보기", _check_look), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
     checks.append(("프로그램 레시피", _check_app_recipe))       # [bong][2026-12-25] DA-029

@@ -60,6 +60,11 @@ def make_evidence_reader(doc_search, groups:list[str])->Callable[[dict], Awaitab
             shown["text"] = document.text
         else:
             shown["text"] = section_snippet(text=document.text, section_path=shown["section_path"])
+        # [bong][2026-12-27] 동영상에서 모델이 본 장면의 시간들 (DA-030 FR-015) => 볼 수 있는 문서인 것을 확인한 뒤에만
+        looked_ms = evidence.get("looked_ms", [])
+        if len(looked_ms) > 0:
+            shown["looked_ms"] = looked_ms
+            shown["section_path"] = ""                  # 같은 시간들이 단추로 보이므로 글로는 적지 않음
         return shown
 
     return read_evidence

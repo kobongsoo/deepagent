@@ -24,8 +24,8 @@ from da_app.app import App
 from da_app.config import load_config
 from da_app.policy import POLICY_KEY, PolicyReport
 from da_app.web import (FetchError, MediaDesk, PlayTickets, UploadError, Uploads, UrlFetcher, WebHub, build_web_app,
-                        search_settings)
-from da_core import ConfigError, canonical_path
+                        make_evidence_reader, search_settings)
+from da_core import ConfigError, Evidence, canonical_path
 from test_uni_store import _needs_library, config                               # noqa: F401 (pytest 가 씀)
 
 TOKEN = "test-token-0123456789"
@@ -658,3 +658,20 @@ def test_static_find_js():
         page = f.read()
     for name in re.findall(r'\$\("([a-z-]+)"\)', script):                                                       # 화면에 없는 칸을 찾지 않는지
         assert f'id="{name}"' in page, name
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-27] 근거 칸에 모델이 본 장면의 시간 (DA-030 T011)
+#----------------------------------------------------------------------
+async def test_evidence_shows_looked_times(make_web, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        doc_id = (await web.documents())["회의"]["doc_id"]
+        evidence = Evidence(doc_id=doc_id, title="회의", section_path="본 장면 0:01, 0:04", looked_ms=[1600, 4800]).model_dump()
+        shown = await make_evidence_reader(doc_search=web.app.retriever, groups=["all"])(evidence)
+        assert shown["looked_ms"] == [1600, 4800] and "배관 누수" in shown["text"] and shown["section_path"] == ""
+        # 볼 수 없는 문서 => 시간도 재생 표도 나오지 않음
+        hidden = await make_evidence_reader(doc_search=web.app.retriever, groups=["영업"])(evidence)
+        assert "looked_ms" not in hidden and hidden["text"] == ""
+    async with make_web(groups=["영업"]) as web:
+        assert (await web.post("/api/play", doc_id=doc_id)).status_code == 404 and web.desk.tickets.tickets == {}

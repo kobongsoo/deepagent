@@ -16,7 +16,7 @@ import asyncio
 import threading
 from typing import Callable
 
-from da_core import DocumentText, FileIndexState, IndexReport, MediaResult, PortError, SearchHit, SearchResult, SimilarResult
+from da_core import DocumentText, FileIndexState, IndexReport, MediaFile, MediaResult, PortError, SearchHit, SearchResult, SimilarResult
 
 __all__ = ["UniStore", "UniIndexer", "UniSearch"]
 
@@ -171,6 +171,24 @@ class UniSearch:
     async def find_similar(self, path:str, top_k:int, groups:list[str], kinds:list[str] | None=None)->SimilarResult:
         params = {"path": path, "top_k": top_k, "groups": list(groups), "kinds": kinds}
         return SimilarResult.model_validate(await self.store.call("search_by_file", params))
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-27] 색인한 원본 파일 찾기 (DA-030 FR-008)
+    # -in : doc_id = 'd_70f5…', groups = ['all'] (설정에서만 옴)
+    # -out: MediaFile | None = 없거나 볼 수 없음 (둘을 구별해 알리지 않음). 색인을 열 수 없으면 PortError
+    #------------------------------------------------------------------
+    async def media_file(self, doc_id:str, groups:list[str])->MediaFile | None:
+        documents = await self.store.list_documents()
+        document = documents.get(doc_id)
+        if document is None:
+            return None
+        is_visible = any(group in groups for group in document["acl_groups"])
+        if not is_visible:
+            return None
+        content_hash = document.get("content_hash")
+        if content_hash is None:                        # 색인에 실패한 파일은 지문이 없을 수 있음
+            content_hash = ""
+        return MediaFile(doc_id=doc_id, title=document["title"], path=document["path"], kind=document["kind"], content_hash=content_hash)
 
     # 원문 열기 (정해진 글자 수씩). 권한이 없으면 제목도 알리지 않음
     async def get_document(self, doc_id:str, groups:list[str], section_id:int | None=None, page:int | None=None,

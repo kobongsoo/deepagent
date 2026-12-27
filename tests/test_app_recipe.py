@@ -150,10 +150,10 @@ class FakeScreen:
         self.is_covered = False
         self.shade = 255
 
-    def open(self, paths, title=""):
+    def open(self, paths, title="", is_same=False):
         self.log.append(("open", paths, title))
 
-    def choose_window(self, title):
+    def choose_window(self, title, is_same=False):
         if self.trouble == "no window":
             raise StepStopped("창을 찾지 못했습니다")
         self.log.append(("window", title))
@@ -232,6 +232,9 @@ class FakeScreen:
         ImageDraw.Draw(image).rectangle((40, 40, 80, 80), fill=(0, 0, 0))
         return image
 
+    def clear_pointer(self):
+        self.log.append(("clear",))
+
     def move_to(self, x, y):
         self.log.append(("move", x, y))
 
@@ -281,6 +284,7 @@ def test_chat_goes_to_the_end_without_sending():
     run = play(screen, eyes=eyes)
     assert (run.end, run.steps_done, run.steps_total) == ("done", 5, 5)
     assert changes(screen) == [("press", "김민지"), ("fill", "글")] and screen.values["글"] == CHAT_TEXTS["보낼 글"]
+    assert screen.log.count(("clear",)) == 1            # 찍기 전에 화살표를 치움
     assert eyes.questions == ['오른쪽 위에 크게 적힌 대화 상대 이름이 "김민지" 인가?']
 
 
@@ -523,7 +527,7 @@ def run_command(config, tmp_path, name=CHAT, answers=("y",), phrases=CHAT_TEXTS,
         if isinstance(answer, BaseException):
             raise answer
         return answer
-    options = {"can_ask": True, "make_finder": lambda config: FakeFinder(phrases), "make_eyes": lambda config: FakeEyes(), "make_screen": lambda settings, program: screen,
+    options = {"can_ask": True, "make_finder": lambda config: FakeFinder(phrases), "make_eyes": lambda config: FakeEyes(), "make_screen": lambda settings, program, check_stop: screen,
                "check_computer": lambda needs_picture: None, "read_bundle": lambda path: (bundle, path), "lock_path": str(tmp_path / "lock"), **options}
     code = run_app_recipe(config=config, recipe=find_recipe(config=config, name=name), text=SAID[CHAT], recorder=JsonlRecorder(folder=config["trace"]["dir"], save_text=save_text),
                           notify=shown.append, read_line=read_line, show=shown.append, show_error=shown.append, **options)
@@ -570,7 +574,7 @@ def test_missing_value_is_asked(tmp_path):
 
 
 @pytest.mark.parametrize("section, options, code, words", [
-    ({"enabled": False}, {}, 1, "꺼져 있습니다"), ({"programs": []}, {}, 1, "허락하지 않은 프로그램"), ({}, {"can_ask": False}, 1, "사람이 터미널에서"),
+    ({"enabled": False}, {}, 1, "꺼져 있습니다"), ({"programs": []}, {}, 1, "허락하지 않은 프로그램"), ({}, {"can_ask": False}, 1, "사람이 터미널이나 웹 화면에서"),
     ({}, {"bundle": "com.apple.Terminal"}, 1, "다루지 않습니다"), ({}, {"bundle": "com.microsoft.VSCode"}, 2, "열기와 확인만")])
 def test_command_is_refused(tmp_path, section, options, code, words):
     result, shown, screen = run_command(make_config(tmp_path, **section), tmp_path, answers=(), **options)
@@ -620,14 +624,16 @@ def test_other_ways_are_refused(tmp_path):
     config = make_config(tmp_path)
     recipe = find_recipe(config=config, name=CHAT)
     assert recipe.is_app_recipe and not recipe.is_web_form
-    with pytest.raises(RecipeError, match="터미널에서 직접"):
+    with pytest.raises(RecipeError, match="사람이 직접"):
         check_tools(config=config, recipe=recipe)
-    with pytest.raises(RecipeError, match="터미널에서 직접"):         # 예약
+    with pytest.raises(RecipeError, match="사람이 직접"):         # 예약
         open_read_only_recipe(config=config, name=CHAT)
     desk = WebRecipes(config=config, make_agent=lambda recipe: pytest.fail("에이전트를 만들면 안 됨"))
-    assert all("터미널에서 직접" in row["error"] for row in desk.rows())
-    with pytest.raises(RecipeError, match="터미널에서 직접"):
+    config["app_recipe"]["enabled"] = False             # [bong][2026-12-27] 웹 화면에서는 되지만(test_app_recipe_web.py), 꺼져 있으면 막힘
+    assert all("꺼져 있습니다" in row["error"] for row in desk.rows())
+    with pytest.raises(RecipeError, match="꺼져 있습니다"):
         desk.open(CHAT)
+    config["app_recipe"]["enabled"] = True
     assert "보내지 않음" in format_recipes(config) and "메시지 입력" in "\n".join(app_recipe_lines(recipe))
 
     # 두 단계 파일이 같이 있으면 어느 쪽으로도 돌지 않음
@@ -681,3 +687,85 @@ def test_text_is_held_while_setting_a_value(monkeypatch):
     monkeypatch.setattr(cf.AX, "AXUIElementSetAttributeValue", fake_set)
     assert cf.set_attribute(element, "AXValue", "글")
     assert events == ["건넴", "놓음"]
+
+
+#######################################################################################################
+# [bong][2026-12-27] 두 번 눌러 열기 · 제목이 똑같은 창 · 검색 칸 (카카오톡 레시피)
+#######################################################################################################
+# 친구 목록 창과 대화창을 흉내 냄 -in : trouble = 'two'(이름이 같은 사람 둘) · 'nobody' · 'other window'(다른 사람의 창이 열림) · 'draft'(쓰다 만 글)
+class FakeTalk(FakeScreen):
+    def __init__(self, trouble=""):
+        super().__init__(trouble=trouble)
+        self.window = ""
+        self.opened = ""
+        self.values = {"검색": "앞에 찾던 이름"}
+
+    def choose_window(self, title, is_same=False):
+        assert is_same
+        if title != "카카오톡" and title != self.opened:
+            raise StepStopped("창을 찾지 못했습니다")
+        self.window = title
+
+    def check_place(self):
+        if self.opened != "" and self.window == "카카오톡":
+            raise StepStopped("같은 프로그램의 다른 창이 앞에 떴습니다")
+
+    def read_items(self):
+        if self.window != "카카오톡":
+            return [ScreenItem(kind="field", names=["메시지 입력"], box=(0, 500, 300, 540), ref="글"), ScreenItem(kind="button", names=["전송"], box=(310, 500, 350, 540), ref="전송")]
+        items = [ScreenItem(kind="button", names=["friends"], box=(0, 0, 30, 30), ref="friends"), ScreenItem(kind="button", names=["검색"], box=(300, 0, 330, 30), ref="검색 단추")]
+        if ("press", "검색 단추") in self.log:
+            items.append(ScreenItem(kind="field", names=["이름으로 검색"], box=(40, 0, 290, 30), is_search=True, ref="검색"))
+        people = {"two": ["김민지", "김민지"], "nobody": []}.get(self.trouble, ["김민지"])
+        for number, name in enumerate(people):
+            box = (0, 100 + number * 50, 300, 150 + number * 50)
+            items += [ScreenItem(kind="row", names=[name], box=box, ref=name), text_item(name, (60, box[1] + 10, 120, box[1] + 30))]
+        return items
+
+    def read_value(self, item):
+        return "쓰다 만 글" if self.trouble == "draft" and item.ref == "글" else self.values.get(item.ref, "")
+
+    def double_click(self, item, text):
+        assert item.names == [text]
+        self.log.append(("open", text))
+        self.opened = "김민지영" if self.trouble == "other window" else text
+
+
+KAKAO = "카카오톡글쓰기"
+
+
+def test_kakao_recipe_types_and_never_sends():
+    screen = FakeTalk()
+    run = play(screen, recipe=sample(KAKAO), texts=CHAT_TEXTS)
+    assert run.end == "done" and run.pictures == 0
+    assert changes(screen) + [entry for entry in screen.log if entry[0] == "open" and entry[1] == "김민지"] == [("press", "friends"), ("press", "검색 단추"), ("fill", "검색"), ("fill", "글"), ("open", "김민지")]
+    assert screen.values == {"검색": "김민지", "글": CHAT_TEXTS["보낼 글"]}
+
+
+@pytest.mark.parametrize("trouble, words", [("two", "2개라"), ("nobody", "찾지 못했"), ("other window", "창을 찾지 못했"), ("draft", "덮어쓰지")])
+def test_kakao_recipe_stops(trouble, words, monkeypatch):
+    monkeypatch.setattr("da_app_recipe.runner.SETTLE_SEC", 0.0)
+    screen = FakeTalk(trouble)
+    run = play(screen, recipe=sample(KAKAO), texts=CHAT_TEXTS)
+    assert run.end == "stopped" and words in run.message and ("fill", "글") not in screen.log
+
+
+def test_double_click_needs_a_window_check():
+    good = parse(STEPS.replace('click: {name: "{상대}"}', 'double_click: {name: "{상대}"}\n  - window: {same: "{상대}"}', 1))
+    assert [step.target.by for step in good.steps[1:3]] == ["name", "same_title"]
+    for wrong, words in [('double_click: {name: "{상대}"}', "바로 뒤에는 window"), ("double_click: {name: 전송}\n  - window: 가", "누를 수 없습니다"), ("double_click: {seen: 비행기}\n  - window: 가", "모르는 칸")]:
+        with pytest.raises(AppRecipeFileError, match=words):
+            parse(STEPS.replace('click: {name: "{상대}"}', wrong, 1))
+    assert sample("카카오톡나에게쓰기").picture_steps() == 0
+
+
+# 검색이 이미 열려 있으면 단추를 누르지 않음 / 열려 있을 때만 누름
+@pytest.mark.parametrize("condition, kind, is_pressed", [("unless: 메시지 입력", "field", False), ("unless: 다른 칸", "field", True), ("when: 메시지 입력", "field", True), ("when: 다른 칸", "field", False)])
+def test_click_conditions(condition, kind, is_pressed):
+    screen = FakeScreen()
+    screen.person = "김민지"
+    steps = STEPS.replace('click: {name: "{상대}"}', f'click: {{name: 박서준, {condition}}}', 1)
+    runner = AppRecipeRunner(screen=screen, eyes=None, notify=lambda text: None, confirm=lambda text: True, step_timeout_sec=0.3)
+    recipe = parse(steps)
+    runner._do(step=recipe.steps[1], next_step=recipe.steps[2])
+    assert (("press", "박서준") in screen.log) is is_pressed

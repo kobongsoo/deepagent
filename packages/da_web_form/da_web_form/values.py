@@ -7,11 +7,12 @@
 #----------------------------------------------------------------------
 import re
 from datetime import date
+from urllib.parse import quote
 
 from .dates import Period, count_workdays, format_date, make_periods, parse_date, parse_days, parse_until, read_holidays, shown_date
 from .types import FormValue, StepStopped, ValueRule, WebRecipe
 
-__all__ = ["ValueMaker", "fill_text", "card_lines"]
+__all__ = ["ValueMaker", "fill_text", "fill_url", "card_lines"]
 
 WORD_ENDINGS = ("로", "으로", "때문에", " 때문에")
 OTHER_DATE = re.compile(r"\d{1,2}\s*월\s*\d{1,2}\s*일|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}")
@@ -23,6 +24,11 @@ PART_DAY = re.compile(r"반차|반일|반나절|시간\s*(휴가|연차|차)|\d+
 # '휴가신청서({부서}_{이름})' 에 값 넣기 => 값 속의 {…} 는 다시 풀지 않음
 def fill_text(pattern:str, values:dict[str, FormValue])->str:
     return re.sub(r"\{([^{}]*)\}", lambda matched: values[matched.group(1)].text, pattern)
+
+
+# [bong][2026-12-27] 주소에 값 넣기 => 값의 / ? # 까지 모두 %2F 처럼 바꿔 다른 주소로 새지 않게 (DA-028 FR-012)
+def fill_url(pattern:str, values:dict[str, FormValue])->str:
+    return re.sub(r"\{([^{}]*)\}", lambda matched: quote(values[matched.group(1)].text, safe=""), pattern)
 
 
 class ValueMaker:
@@ -204,6 +210,8 @@ def card_lines(recipe:WebRecipe, values:dict[str, FormValue], period:Period | No
             sources = {values[name].source for name in names} - {"말"}
             note_text = " ".join(notes + sorted(sources))
             rows.append((step.target.text + number, fill_text(step.value, values) + (f'   ← {note_text}' if note_text != "" else "")))
+        elif step.kind == "open":                       # [bong][2026-12-27] 주소에 넣는 값도 보임
+            rows += [(name, values[name].text + (f'   ← "{values[name].said}"' if values[name].said != "" else "")) for name in re.findall(r"\{([^{}]*)\}", step.value)]
     if period is not None:
         rows.append(("기간 확인", f'{shown_date(period.start)} ~ {shown_date(period.end)}, 근무일 {period.workdays}일'))
     is_shop = any(step.kind == "choose" for step in recipe.steps)       # [bong][2026-12-25] DA-028
@@ -214,6 +222,8 @@ def card_lines(recipe:WebRecipe, values:dict[str, FormValue], period:Period | No
     lines = ["이렇게 채웁니다. 올리지는 않습니다."]
     if is_shop:
         lines = ["이렇게 찾아 견줍니다. 고른 것만 장바구니에 담고, 결제하지는 않습니다."]
+        if not any(step.kind == "cart" for step in recipe.steps):       # [bong][2026-12-27] 장바구니가 없는 곳
+            lines = ["이렇게 찾아 견줍니다. 고른 상품의 화면만 열고, 담거나 결제하지는 않습니다."]
     lines += [f'  {name}: {text}' for name, text in rows]
     lines.append("  직접 할 것:")
     lines += [f'    {number}. {line}' for number, line in enumerate(recipe.steps[-1].lines, start=1)]

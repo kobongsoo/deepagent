@@ -5,10 +5,10 @@
 #----------------------------------------------------------------------
 from typing import Callable, Protocol
 
-from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, IndexReport, MediaResult, MpowerFolders, MpowerListing,
-                        MpowerSnapshot, ParsedDoc, SearchHit, SearchResult, SimilarResult)
+from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, IndexReport, MediaFile, MediaResult, MpowerFolders, MpowerListing,
+                        MpowerSnapshot, ParsedDoc, SceneView, SearchHit, SearchResult, SimilarResult)
 
-__all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "DocIndexer", "MpowerReader",
+__all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "SceneReader", "DocIndexer", "MpowerReader",
            "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker"]
 
 
@@ -70,6 +70,15 @@ class DocSearch(Protocol):
 class MediaSearch(Protocol):
     async def find_media(self, query:str, top_k:int, groups:list[str])->MediaResult: ...
     async def find_similar(self, path:str, top_k:int, groups:list[str], kinds:list[str] | None=None)->SimilarResult: ...
+    # [bong][2026-12-27] 색인한 원본 파일 찾기 (DA-030). 없거나 볼 수 없으면 둘 다 None => 있다는 것도 알리지 않음
+    async def media_file(self, doc_id:str, groups:list[str])->MediaFile | None: ...
+
+
+# [bong][2026-12-27] 동영상의 장면 몇 장을 모델에 보이고 본 내용을 글로 받기 (DA-030). 실패하면 PortError
+# => 권한 · 파일이 바뀌었는지는 부르는 쪽이 먼저 확인한다
+class SceneReader(Protocol):
+    # around_sec = 볼 시간(초, None 이면 전체에서 고르게), hides_identity = True 면 사람의 이름이 나올 수 없는 방법으로 봄
+    async def look(self, path:str, question:str, around_sec:float | None=None, hides_identity:bool=False)->SceneView: ...
 
 
 # 문서 색인 (da_index 가 구현)

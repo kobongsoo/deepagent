@@ -1,0 +1,19 @@
+# 중요: 카카오톡의 이용약관과 운영정책이 자동 조작을 허락하는지 먼저 확인한다
+# 대화창을 열면 읽지 않은 메시지가 읽음으로 바뀐다. 캡처를 쓰지 않는다 => 대화 내용이 모델에 가지 않음
+version: 1
+program: 카카오톡
+
+values:
+  받는 사람: {kind: text, max: 20}                   # 카카오톡에 보이는 이름과 똑같아야 함
+  보낼 글:   {kind: text, max: 300}
+
+steps:
+  - open
+  - window: {same: 카카오톡}
+  - click:  {name: friends}                          # 친구 탭
+  - click:  {name: 검색, unless: 이름으로 검색}      # 누를 때마다 열렸다 닫히므로, 닫혀 있을 때만
+  - fill:   {field: 이름으로 검색, value: "{받는 사람}"}
+  - double_click: {name: "{받는 사람}"}               # 이름이 똑같은 사람이 하나일 때만
+  - window: {same: "{받는 사람}"}
+  - fill:   {field: 메시지 입력, value: "{보낼 글}"}
+  - hand_over: "받는 사람과 글을 확인하고 [전송]을 직접 눌러 주세요"

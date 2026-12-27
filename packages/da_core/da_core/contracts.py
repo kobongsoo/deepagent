@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_serializer      # pip install pydantic
 
-__all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "DocumentText", "Evidence",
-           "IndexFailure", "IndexReport", "MpowerState", "time_range",
+__all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "MediaFile", "SceneView", "DocumentText", "Evidence",
+           "IndexFailure", "IndexReport", "MpowerState", "time_range", "clock_text",
            "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
 
 
@@ -70,6 +70,18 @@ def time_range(start_ms:int | None, end_ms:int | None)->str:
     return f'{spell(start_ms)} ~ {spell(end_ms)}'
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-27] 시간을 재생기와 같은 짧은 모양으로 (DA-030)
+# -in : value_ms = 125000 -out: '2:05' (한 시간이 넘으면 '1:02:05')
+#----------------------------------------------------------------------
+def clock_text(value_ms:int)->str:
+    minutes, seconds = divmod(value_ms // 1000, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours > 0:
+        return f'{hours}:{minutes:02d}:{seconds:02d}'
+    return f'{minutes}:{seconds:02d}'
+
+
 class SearchHit(BaseModel):
     chunk_id:str                        # 'd_…:3'
     doc_id:str
@@ -125,6 +137,23 @@ class SimilarResult(BaseModel):
     model_hits:list[MediaHit] = []      # [bong][2026-12-24] 3D 캐드 (UI-001 4단계)
 
 
+# [bong][2026-12-27] 색인한 원본 파일 하나 (DA-030) => 볼 수 있는 문서일 때만 만들어짐
+class MediaFile(BaseModel):
+    doc_id:str
+    title:str = ""
+    path:str                            # 원본 파일 경로 (모델에는 알리지 않음)
+    kind:str = ""                       # 'video' | 'audio' | 'image' …
+    content_hash:str = ""               # 색인할 때의 파일 지문 (sha256). 비었으면 견줄 수 없음
+
+
+# [bong][2026-12-27] 동영상의 장면 몇 장을 보고 온 결과 (DA-030) => 그림은 들어 있지 않음 (FR-010)
+class SceneView(BaseModel):
+    looked_ms:list[int] = []            # 모델에 보인 장면의 시간들
+    skipped:int = 0                     # 앞 장면과 거의 같아 보내지 않은 수
+    duration_ms:int = 0                 # 동영상 길이
+    text:str = ""                       # 본 내용
+
+
 class DocumentText(BaseModel):
     state:Literal["ok", "not_found", "forbidden", "error"] = "ok"
     error:str | None = None
@@ -142,6 +171,14 @@ class Evidence(BaseModel):
     title:str = ""
     section_path:str = ""
     page:int | None = None
+    looked_ms:list[int] = []            # [bong][2026-12-27] 동영상에서 모델이 본 장면의 시간들 (DA-030, 없으면 기록 · JSON 에 칸 없음)
+
+    @model_serializer(mode="wrap")
+    def _hide_empty_looks(self, handler):
+        row = handler(self)
+        if len(self.looked_ms) == 0:
+            row.pop("looked_ms", None)
+        return row
 
 
 #######################################################################################################

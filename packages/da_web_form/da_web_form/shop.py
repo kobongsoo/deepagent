@@ -30,6 +30,21 @@ def is_same_name(left:str, right:str, enough:float=SAME_NAME)->bool:
     return difflib.SequenceMatcher(None, _plain(left), _plain(right)).ratio() >= enough
 
 
+# [bong][2026-12-27] 화면에서 '…' 로 잘린 이름 => 보이는 앞부분만 견줌. 마지막 숫자는 잘렸을 수 있음 ('25…' 는 '256' 일 수 있음)
+def _is_cut_name(cut:str, full:str, enough:float)->bool:
+    seen = re.sub(r"(\.{2,}|…)\s*$", "", cut)
+    if seen == cut or len(_plain(seen)) < 6:            # 잘리지 않았거나 너무 짧아 가릴 수 없음
+        return False
+    seen_numbers = re.findall(r"\d+", seen)
+    full_numbers = re.findall(r"\d+", full)[:len(seen_numbers)]
+    if len(full_numbers) < len(seen_numbers) or seen_numbers[:-1] != full_numbers[:-1]:
+        return False
+    if len(seen_numbers) > 0 and not full_numbers[-1].startswith(seen_numbers[-1]):
+        return False
+    front = _plain(full)[:len(_plain(seen))]
+    return difflib.SequenceMatcher(None, _plain(seen), front).ratio() >= enough
+
+
 # 글에 그 가격이 그대로 있는지 ('112,730원' 속의 12,730 은 아님)
 def has_price(text:str, price:int)->bool:
     return any(re.search(rf"(?<![\d,.]){shown}(?!\d|,\d)", text) is not None for shown in {f'{price:,}', str(price)})
@@ -42,7 +57,7 @@ def _links_like(links:list[dict], item:ShopItem, enough:float)->dict[str, str]:
         if not has_price(text=link["near"], price=item.price):
             continue
         for line in link["lines"]:
-            if is_same_name(line, item.name, enough=enough):
+            if is_same_name(line, item.name, enough=enough) or _is_cut_name(cut=item.name, full=line, enough=enough):
                 found.setdefault(link["href"], line)
     return found
 

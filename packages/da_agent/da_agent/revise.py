@@ -21,7 +21,8 @@ __all__ = ["EVIDENCE_TOOLS", "WRITE_TOOLS", "NOT_FOUND_WORDS", "collect_evidence
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
-EVIDENCE_TOOLS = frozenset({"search_docs", "get_document", "read_document", "mpower_search", "mpower_read"})  # 근거 글을 돌려주는 도구
+# 근거 글을 돌려주는 도구 ([bong][2026-12-27] look_video = 동영상 장면을 보고 온 글, DA-030)
+EVIDENCE_TOOLS = frozenset({"search_docs", "get_document", "read_document", "mpower_search", "mpower_read", "look_video"})
 WRITE_TOOLS = frozenset({"create_document", "mpower_save"})     # 저장한 질문은 고치지 않음 (저장 보고를 바꾸지 않게)
 MAX_EVIDENCE_CHARS = 16000          # 근거 글 상한 (모델 입력이 너무 길어지지 않게, 앞의 결과부터 채움)
 MAX_HISTORY_TURNS = 2               # 멀티턴 질문을 알아듣게 함께 보낼 앞 질문 · 답 쌍 수

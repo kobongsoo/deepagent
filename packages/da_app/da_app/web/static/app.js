@@ -433,6 +433,7 @@ function closeFormQuestion(data) {
 // 근거 원문 보기 (오른쪽 칸)
 //----------------------------------------------------------------------
 async function showEvidence(docId, button) {
+  stopPlayer();                                        // [bong][2026-12-27] 재생 중이면 멈춤 (DA-030) => 화면에서 사라진 재생기가 소리만 내지 않게
   for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
   button.classList.add("active");
   evidenceBody.replaceChildren(make("p", "muted", "여는 중…"));
@@ -454,6 +455,7 @@ async function showEvidence(docId, button) {
   if (place) evidenceBody.appendChild(make("div", "ev-place", place));
   if (shown.note) evidenceBody.appendChild(make("div", "ev-note", shown.note));
   if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
+  if (shown.looked_ms) showLooked({ doc_id: shown.doc_id, title: shown.title, text: shown.text, looked_ms: shown.looked_ms });      // [bong][2026-12-27] DA-030
 }
 
 function closeEvidence() {
@@ -480,7 +482,7 @@ function listen() {
   }
   on("start", function (data) {
     setBusy(true);
-    if (data.is_web_form) startForm();
+    if (data.is_web_form || data.is_app_recipe) startForm();
   });
   on("form_line", addFormLine);                        // [bong][2026-12-25] 화면 레시피 (DA-026)
   on("form_question", showFormQuestion);
@@ -545,12 +547,12 @@ async function loadRecipes() {
   recipes.forEach(function (recipe) {
     const option = make("option", "", recipe.name + (recipe.error ? " — 쓸 수 없음" : ""));
     option.value = recipe.name;
-    option.disabled = recipe.error !== "";
+    // [bong][2026-12-27] 막지 않음 => 고르면 쓸 수 없는 까닭이 아래에 보임 (보내기는 안 됨)
     option.title = recipe.error;
     options.push(option);
   });
   recipeBox.replaceChildren.apply(recipeBox, options);
-  const isStillThere = recipes.some(function (recipe) { return recipe.name === chosen && recipe.error === ""; });
+  const isStillThere = recipes.some(function (recipe) { return recipe.name === chosen; });
   recipeBox.value = isStillThere ? chosen : "";
   recipeRow.hidden = recipes.length === 0 && !response.data.error;
   showRecipeHint(response.data.error);
@@ -559,10 +561,23 @@ async function loadRecipes() {
 // 고른 레시피가 무엇을 하는지 · 어떤 도구를 쓰는지 한 줄로
 function showRecipeHint(error) {
   const recipe = recipes.find(function (item) { return item.name === recipeBox.value; });
+  recipeHint.classList.toggle("wrong", recipe !== undefined && recipe.error !== "");
   if (recipe === undefined) {
     recipeHint.textContent = error || "";
     questionBox.placeholder = PLAIN_PLACEHOLDER;
   } else {
+    if (recipe.error !== "") {                          // [bong][2026-12-27]
+      recipeHint.textContent = "쓸 수 없음 — " + recipe.error;
+      recipeHint.title = recipeHint.textContent;
+      questionBox.placeholder = PLAIN_PLACEHOLDER;
+      return;
+    }
+    if (recipe.is_app_recipe) {                         // [bong][2026-12-27] DA-029
+      recipeHint.textContent = recipe.description + " · 이 컴퓨터의 프로그램을 직접 움직임 · 보내기는 누르지 않음";
+      recipeHint.title = recipeHint.textContent;
+      questionBox.placeholder = "받는 사람 · 글처럼 넣을 내용을 적고 Enter";
+      return;
+    }
     if (recipe.is_web_form) {                          // [bong][2026-12-25] DA-026
       recipeHint.textContent = recipe.description + (recipe.is_shop ? " · 크롬 창을 열어 찾고, 고른 것만 장바구니에 담음(결제 안 함) · 로그인 " : " · 크롬 창을 열어 칸만 채움(올리지 않음) · 로그인 ") + (recipe.has_login ? "저장된 계정" : "직접");
       recipeHint.title = recipeHint.textContent;
@@ -589,6 +604,11 @@ async function sendQuestion() {
   const question = questionBox.value.trim();
   const recipe = recipeBox.value;                      // [bong][2026-12-24] '' = 보통 질문 (DA-013)
   if ((question === "" && recipe === "") || isBusy || sessionId === "") return;
+  const chosen = recipes.find(function (item) { return item.name === recipe; });
+  if (chosen !== undefined && chosen.error !== "") {    // [bong][2026-12-27] 까닭은 목록 옆에 이미 보임. 적은 글은 지우지 않음
+    showRecipeHint();
+    return;
+  }
   setBusy(true);
   currentTurn = newTurn(recipe === "" ? question : "[레시피] " + recipe + (question === "" ? "" : "\n" + question));
   questionBox.value = "";

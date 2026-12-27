@@ -7,7 +7,7 @@ name = "da_adapters"
 version = "0.1.0"
 description = "deepagent 포트 구현 — struct_docparse · 임베딩 · 리랭커 · MongoDB · 실행 기록"
 requires-python = ">=3.12"
-dependencies = ["da_core", "httpx>=0.27", "pymongo>=4.13", "struct-docparse>=0.1.0"]
+dependencies = ["da_core", "httpx>=0.27", "pillow", "pymongo>=4.13", "struct-docparse>=0.1.0"]
 
 [build-system]
 requires = ["setuptools>=68"]

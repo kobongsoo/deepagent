@@ -213,6 +213,17 @@ total_timeout_sec = 20     # 조각을 모두 합친 제한 시간
 block = "da_tool_document:MediaToolBlock"
 top_k = 5                  # 보여 줄 수 (글자로 찾은 것 · 생김새로 찾은 것 각각)
 
+# [bong][2026-12-27] look_video — 동영상 장면을 보고 답하기 (DA-030). [store.uni.media.av] 를 켰을 때만
+# - 장면은 위 [llm] 서버로 보냄. 이 컴퓨터나 사내 주소가 아니면 켜도 도구가 만들어지지 않음 (사내 서버 이름은 [mpower].internal_hosts)
+# - 장면 몇 장만 보므로 틀릴 수 있음. 실제로 찍은 동영상으로 정확도를 잰 뒤에 켤지 정함
+[tools.media.look]
+enabled = false
+frames = 6                 # 한 번에 볼 장면 수 (2 ~ 12)
+max_side = 768             # 장면의 긴 변 (픽셀, 256 ~ 1536)
+around_sec = 10            # 물은 시간의 앞뒤로 볼 길이 (초)
+max_looks = 3              # 질문 하나에서 볼 수 있는 횟수
+timeout_sec = 30           # 자르기 + 모델 시간 상한
+
 [tools.create]             # create_document — 새 문서를 파일로 저장 (매번 승인, 덮어쓰기 없음)
 block = "da_tool_document:CreateToolBlock"
 output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
@@ -349,6 +360,7 @@ keep_minutes = 30             # 쓰지 않으면 이만큼 뒤에 그림과 표�
 [web_form]
 enabled = false
 allowed_sites = []            # 움직일 수 있는 사이트 ["ezsso.bizmeka.com"]. 비면 시작하지 않음. *.회사.com 같은 묶음은 안 됨
+risk_accepted_sites = []      # [bong][2026-12-27] 자동 접속을 금지한 곳(쿠팡)은 여기에도 적어야 시작함. 계정이 제한될 수 있음을 알고 본인이 정할 때만
 allow_saved_login = true      # false 면 로그인.yaml 이 있어도 사람이 로그인
 browser = "auto"              # auto = 설치된 Edge · 크롬. 다른 곳에 있으면 실행 파일의 전체 경로
 step_timeout_sec = 15         # 한 단계를 기다리는 시간
@@ -358,7 +370,7 @@ holidays_dir = "config/holidays"     # 해마다의 쉬는 날 표 (2026.toml �
 # [web_form.profile]
 # 부서 = "…"
 
-# [bong][2026-12-25] 프로그램 레시피 (DA-029) — deepagent recipe run 메신저글쓰기 "김민지에게 …" 로 컴퓨터 프로그램에서 정해진 단계를 함 (맥, 터미널에서만)
+# [bong][2026-12-25] 프로그램 레시피 (DA-029) — deepagent recipe run 메신저글쓰기 "김민지에게 …" 로 컴퓨터 프로그램에서 정해진 단계를 함 (맥, 터미널이나 웹 화면에서 사람이 시작)
 # - 레시피 폴더에 프로그램단계.yaml 이 있는 것만. 글을 넣는 데까지만 하고 보내기 · 저장 · 제출은 사람이 누름
 # - 중요: 프로그램마다 자동 조작을 허락하는지 이용약관과 회사 규정을 먼저 확인하고, 확인한 날짜와 사람을 terms_checked 에 적음 (비면 시작하지 않음)
 [app_recipe]

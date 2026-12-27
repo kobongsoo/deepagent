@@ -7,6 +7,7 @@
 # hub.recipes = WebRecipes(config=config, make_agent=lambda recipe: app.make_agent(recipe=recipe, …))
 # recipe, agent = hub.recipes.open('규정근거확인')         # 없거나 못 쓰면 RecipeError
 #----------------------------------------------------------------------
+from ..app_recipe_cli import app_recipe_reason       # [bong][2026-12-27] 프로그램 레시피 (DA-029)
 from ..recipes import RecipeError, check_tools, find_recipe, list_recipes
 from ..recipes.store import write_tools
 from ..web_form_cli import check_web_recipe, is_shop_recipe        # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
@@ -32,6 +33,8 @@ class WebRecipes:
             writes:list = []
             if error == "" and recipe.is_web_form:      # [bong][2026-12-25] 에이전트가 아니라 따로 돎
                 error = check_web_recipe(config=self.config, recipe=recipe)
+            elif error == "" and recipe.is_app_recipe:  # [bong][2026-12-27] DA-029
+                error = app_recipe_reason(config=self.config, recipe=recipe)
             elif error == "":
                 try:
                     check_tools(config=self.config, recipe=recipe)
@@ -39,14 +42,20 @@ class WebRecipes:
                 except RecipeError as e:
                     error = str(e)
             rows.append({"name": recipe.name, "description": recipe.description, "tools": recipe.allowed_tools, "writes": writes, "error": error,
-                         "is_web_form": recipe.is_web_form, "is_shop": recipe.is_web_form and is_shop_recipe(recipe), "has_login": recipe.has_login})
+                         "is_web_form": recipe.is_web_form, "is_shop": recipe.is_web_form and is_shop_recipe(recipe), "has_login": recipe.has_login,
+                         "is_app_recipe": recipe.is_app_recipe})
         return rows
 
-    # 이름으로 열기 -out: (recipe, agent) (화면 레시피는 agent 가 None => 부르는 쪽이 따로 돌림)
+    # 이름으로 열기 -out: (recipe, agent) (화면 · 프로그램 레시피는 agent 가 None => 부르는 쪽이 따로 돌림)
     def open(self, name:str)->tuple:
         recipe = find_recipe(config=self.config, name=name)
         if recipe.is_web_form:                          # [bong][2026-12-25] DA-026 3단계
             error = check_web_recipe(config=self.config, recipe=recipe)
+            if error != "":
+                raise RecipeError(error)
+            return recipe, None
+        if recipe.is_app_recipe:                        # [bong][2026-12-27] DA-029
+            error = app_recipe_reason(config=self.config, recipe=recipe)
             if error != "":
                 raise RecipeError(error)
             return recipe, None

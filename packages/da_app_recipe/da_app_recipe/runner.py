@@ -33,15 +33,21 @@ MAX_DIFFERENCE = 6.0                    # 그 자리의 밝기 차이 평균이 
 CONTROL_LETTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 
+def _never_stop():
+    pass
+
+
 class AppRecipeRunner:
 
     # -in : screen = MacScreen (또는 같은 모양의 시험용), eyes = ModelEyes | None (캡처 단계가 없으면), confirm = 글 → 사람이 y 라고 했는지
-    def __init__(self, screen, eyes, notify, confirm, step_timeout_sec:float=15):
+    # [bong][2026-12-27] -option : check_stop = 멈춤을 눌렀으면 KeyboardInterrupt 를 내는 함수 (웹 화면의 [멈춤]. 터미널은 Ctrl+C 가 바로 냄)
+    def __init__(self, screen, eyes, notify, confirm, step_timeout_sec:float=15, check_stop=None):
         self.screen = screen
         self.eyes = eyes
         self.notify = notify
         self.confirm = confirm
         self.step_timeout_sec = step_timeout_sec
+        self.check_stop = check_stop if check_stop is not None else _never_stop
         self.person_sec = 0.0                           # 사람의 답을 기다린 시간
         self.texts:dict = {}
 
@@ -65,7 +71,8 @@ class AppRecipeRunner:
             for number, step in enumerate(work, start=1):
                 shown = f'{number}단계 {step.shown()}'      # 멈춘 까닭은 기록에 남으므로 값(사람 이름)을 넣지 않음
                 self.notify(f'[{number}/{len(work)}] {self._put(step.shown())}')
-                if is_open:
+                self.check_stop()
+                if is_open and step.kind != "window":   # [bong][2026-12-27] 창을 고르는 단계 앞에서는 새 창이 앞에 와 있는 것이 맞음. 고른 뒤에 봄
                     self.screen.check_place()
                 self._do(step=step, next_step=recipe.steps[number])
                 is_open = is_open or step.kind == "open"
@@ -95,13 +102,20 @@ class AppRecipeRunner:
 
     # 단계 하나 => next_step 은 open 바로 뒤에 창 제목이 적혀 있는지 보려고 받음
     def _do(self, step, next_step):
+        if step.when != "" or step.unless != "":        # [bong][2026-12-27] 조건이 맞지 않으면 누르지 않고 다음으로
+            has_field = len(find_items(items=self.screen.read_items(), target=Target(by="field", text=step.when or step.unless))) > 0
+            if has_field != (step.when != ""):
+                self.notify("  누를 필요가 없어 지나갑니다")
+                return
         if step.kind == "new_file":
             write_new_file(path=self._put(step.path), text=self._put(step.value))
         elif step.kind == "open":
             title = self._put(next_step.target.text) if next_step.kind == "window" else ""
-            self.screen.open(paths=[self._full(path) for path in step.paths], title=title)
+            is_same = next_step.kind == "window" and next_step.target.by == "same_title"
+            self.screen.open(paths=[self._full(path) for path in step.paths], title=title, is_same=is_same)
         elif step.kind == "window":
-            self.screen.choose_window(self._put(step.target.text))
+            self.screen.choose_window(self._put(step.target.text), is_same=step.target.by == "same_title")
+            self.screen.check_place()
         elif step.kind == "expect":
             self._expect(step.target)
         elif step.kind == "look":
@@ -110,12 +124,19 @@ class AppRecipeRunner:
             self._click_seen(self._put(step.target.text))
         elif step.kind == "click":
             self._click(step.target)
+        elif step.kind == "double_click":
+            self._double_click(step.target)
         elif step.kind == "fill":
             self._fill(target=step.target, text=self._put(step.value))
         elif step.kind == "select":
             self._select(target=step.target, text=self._put(step.value))
         else:
             raise StepStopped(f'모르는 할 일입니다: {step.kind}')
+
+    # [bong][2026-12-27] 기다리는 동안 잠깐 쉬고, 멈춤을 눌렀는지 봄
+    def _rest(self):
+        time.sleep(POLL_SEC)
+        self.check_stop()
 
     def _put(self, pattern:str)->str:
         return put_values(pattern, self.texts)
@@ -152,7 +173,7 @@ class AppRecipeRunner:
             is_too_many = too_many_from is not None and now - too_many_from >= SETTLE_SEC
             if is_too_many or now >= until:
                 break
-            time.sleep(POLL_SEC)
+            self._rest()
             self.screen.check_place()                   # 기다리는 동안 알림이나 다른 창이 떴는지
         if len(found) == 0:
             raise StepStopped("화면에서 찾지 못했습니다")
@@ -169,7 +190,7 @@ class AppRecipeRunner:
             while not self.screen.title_has(self._put(target.text)):
                 if time.monotonic() >= until:
                     raise StepStopped("창 제목이 다릅니다")
-                time.sleep(POLL_SEC)
+                self._rest()
                 self.screen.check_place()
             return
         if target.by == "text" and target.of == 0:      # 개수를 적지 않은 글은 하나 이상이면 됨
@@ -178,7 +199,7 @@ class AppRecipeRunner:
             while len(find_items(items=self.screen.read_items(), target=real)) == 0:
                 if time.monotonic() >= until:
                     raise StepStopped("화면에서 찾지 못했습니다")
-                time.sleep(POLL_SEC)
+                self._rest()
                 self.screen.check_place()
             return
         self._wait_one(target)
@@ -189,8 +210,28 @@ class AppRecipeRunner:
         names = [self._put(target.text)] + (item.names if item.kind == "button" else [])     # 목록 줄에는 지난 대화 글도 있어 줄의 이름만 봄
         if any(is_blocked_name(name) for name in names):
             raise StepStopped("보내기 · 저장 · 삭제 같은 단추는 누르지 않습니다")
+        self.check_stop()                               # 누르기 · 넣기 바로 앞에서 한 번 더
         if not self.screen.press(item):
             raise StepStopped("프로그램이 누르기를 받아들이지 않았습니다")
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-27] 목록 줄을 두 번 눌러 열기 => 이름이 똑같은 줄이 하나이고, 그 줄에 그 이름이 한 번만 적혀 있을 때만
+    #------------------------------------------------------------------
+    def _double_click(self, target:Target):
+        text = self._put(target.text)
+        row = self._wait_one(target)
+        if row.kind != "row":
+            raise StepStopped("목록의 줄이 아닙니다")
+        if is_blocked_name(text):
+            raise StepStopped("보내기 · 저장 · 삭제 같은 이름은 누르지 않습니다")
+        left, top, right, bottom = row.box
+        places = [item for item in find_items(items=self.screen.read_items(), target=Target(by="text", text=text))
+                  if left <= item.box[0] <= right and top <= (item.box[1] + item.box[3]) / 2 <= bottom]
+        if len(places) != 1:
+            raise StepStopped("누를 이름의 자리를 하나로 정하지 못했습니다")
+        self.screen.check_place()
+        self.check_stop()
+        self.screen.double_click(places[0], text)
 
     def _find_field(self, target:Target)->ScreenItem:
         item = self._wait_one(target)
@@ -206,8 +247,9 @@ class AppRecipeRunner:
         if item.kind != "field":
             raise StepStopped("글을 넣는 칸이 아닙니다")
         before = self.screen.read_value(item)
-        if before != "" and before != text:
+        if before != "" and before != text and not item.is_search:
             raise StepStopped("칸에 이미 다른 글이 있어 덮어쓰지 않았습니다")
+        self.check_stop()
         if not self.screen.set_value(item, text):
             raise StepStopped("프로그램이 글 넣기를 받아들이지 않았습니다")
         self._wait_value(item=item, text=text)
@@ -216,6 +258,7 @@ class AppRecipeRunner:
         item = self._find_field(target)
         if item.kind != "choice":
             raise StepStopped("고르는 칸이 아닙니다")
+        self.check_stop()
         if not self.screen.choose(item, text):
             raise StepStopped("고를 것이 목록에 없습니다")
         self._wait_value(item=item, text=text)
@@ -225,11 +268,13 @@ class AppRecipeRunner:
         while self.screen.read_value(item) != text:
             if time.monotonic() >= until:
                 raise StepStopped("넣은 글이 칸에 그대로 들어가지 않았습니다. 칸을 직접 확인해 주세요")
-            time.sleep(POLL_SEC)
+            self._rest()
 
     # 채운 칸을 모두 다시 읽어 견줌 -out: 다른 칸의 이름들
     def _find_different(self, work:list)->list[str]:
-        filled = [step for step in work if step.kind in ("fill", "select")]
+        # [bong][2026-12-27] 마지막으로 고른 창의 칸만 견줌 (앞 창의 검색 칸은 이미 넣을 때 확인했고 지금 창에는 없음)
+        last_window = max([number for number, step in enumerate(work) if step.kind == "window"], default=0)
+        filled = [step for step in work[last_window:] if step.kind in ("fill", "select")]
         if len(filled) == 0:
             return []
         items = self.screen.read_items()
@@ -254,6 +299,7 @@ class AppRecipeRunner:
             raise StepStopped("캡처를 볼 모델이 없습니다")
         if any(item.kind == "secret" for item in self.screen.read_items()):
             raise StepStopped("비밀번호 칸이 보여 화면을 찍지 않았습니다")
+        self.screen.clear_pointer()                     # [bong][2026-12-27] 말풍선이 글을 가리지 않게
         started = time.monotonic()
         image = self.screen.picture()
         while time.monotonic() - started < STILL_MAX_SEC:
@@ -305,6 +351,7 @@ class AppRecipeRunner:
         self.screen.check_place()
         if self.screen.window_box() != box or not _is_same_area(before=image, after=self.screen.picture(), place=place, size=size):
             raise StepStopped("묻는 동안 화면이 바뀌어 누르지 않았습니다")
+        self.check_stop()
         self.screen.click_at(x, y)
 
 

@@ -220,7 +220,7 @@ class WebHub:
             except RecipeError as e:
                 return "", str(e)
         run_id = "r_" + secrets.token_hex(6)
-        if recipe is not None and recipe.is_web_form:   # [bong][2026-12-25] 에이전트 · 대화 저장소를 거치지 않음 (DA-026)
+        if recipe is not None and (recipe.is_web_form or recipe.is_app_recipe):   # [bong][2026-12-25] 에이전트 · 대화 저장소를 거치지 않음 (DA-026)
             tab.run_task = asyncio.create_task(self._run_web_form(tab=tab, text=question, run_id=run_id, recipe=recipe))
             return run_id, ""
         tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe))
@@ -268,8 +268,14 @@ class WebHub:
         tool_names = [tool_call.name for tool_call in result.tool_calls]      # 이번에 부른 도구 이름들
         tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                    tool_names=tool_names)
+        # [bong][2026-12-27] 같은 동영상을 찾기도 하고 보기도 하므로, 이번 답의 근거에서 본 시간을 모두 모음 (DA-030)
+        looked_by_doc:dict = {}
         for evidence in result.evidence:
             tab.evidence[evidence.doc_id] = evidence.model_dump()
+            looked_by_doc.setdefault(evidence.doc_id, set()).update(evidence.looked_ms)
+        for doc_id, looked_ms in looked_by_doc.items():
+            if len(looked_ms) > 0:
+                tab.evidence[doc_id]["looked_ms"] = sorted(looked_ms)
         try:
             self.recorder.write(question=question, result=result, **used_recipe)
         except OSError as e:                            # 기록을 못 남겨도 답은 보여 줌 (알리기만)
@@ -282,19 +288,23 @@ class WebHub:
             tab.push(kind="answer", data=data)
 
     #------------------------------------------------------------------
+    # [bong][2026-12-27] 프로그램 레시피도 이 길로 돎 (DA-029) => 단계를 마치면 바로 끝남
     # [bong][2026-12-25] 화면 레시피 하나 돌리기 (DA-026 3단계) => 넘기면 이 차례는 끝나고, 크롬 창은 사용자가 닫을 때까지 남음
     #------------------------------------------------------------------
     async def _run_web_form(self, tab:WebTab, text:str, run_id:str, recipe):
         form = WebFormTurn(tab=tab, config=self.recipes.config, recipe=recipe, recorder=self.recorder, timeout_sec=self.approval_timeout_sec)
         self.forms = [old for old in self.forms if old.is_alive()] + [form]
         tab.form = form
-        tab.push(kind="start", data={"run": run_id, "question": text, "recipe": recipe.name, "is_web_form": True})
+        tab.push(kind="start", data={"run": run_id, "question": text, "recipe": recipe.name, "is_web_form": recipe.is_web_form, "is_app_recipe": recipe.is_app_recipe})
         form.start(text=text)
         try:
             await form.wait_turn()
         except asyncio.CancelledError:                  # [멈춤] · 새 대화 · 서버 끄기
             form.stop()
-            tab.push(kind="stopped", data={"run": run_id, "text": "화면 레시피를 멈췄습니다. 열린 브라우저 창도 닫습니다"})
+            text = "화면 레시피를 멈췄습니다. 열린 브라우저 창도 닫습니다"
+            if recipe.is_app_recipe:                    # [bong][2026-12-27] 프로그램은 닫지 않음 (DA-029)
+                text = "프로그램 레시피를 멈췄습니다. 프로그램은 그대로 둡니다"
+            tab.push(kind="stopped", data={"run": run_id, "text": text})
         finally:
             tab.form = None
 

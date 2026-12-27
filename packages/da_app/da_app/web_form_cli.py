@@ -42,10 +42,10 @@ class WebFormRefused(Exception):
 #######################################################################################################
 #----------------------------------------------------------------------
 # [web_form] 읽고 검사 (틀리면 ConfigError)
-# -out: dict = {'enabled', 'allowed_sites', 'allow_saved_login', 'browser', 'step_timeout_sec', 'login_wait_minutes', 'holidays_dir', 'profile'}
+# -out: dict = {'enabled', 'allowed_sites', 'risk_accepted_sites', 'allow_saved_login', 'browser', 'step_timeout_sec', 'login_wait_minutes', 'holidays_dir', 'profile'}
 #----------------------------------------------------------------------
 def web_form_settings(config:dict)->dict:
-    settings = {"enabled": False, "allowed_sites": [], "allow_saved_login": True, "browser": "auto", "step_timeout_sec": 15, "login_wait_minutes": 5,
+    settings = {"enabled": False, "allowed_sites": [], "risk_accepted_sites": [], "allow_saved_login": True, "browser": "auto", "step_timeout_sec": 15, "login_wait_minutes": 5,
                 "holidays_dir": os.path.join(PROJECT_ROOT, "config", "holidays"), "profile": {}, **config.get("web_form", {})}
     for key in ["enabled", "allow_saved_login"]:
         if not isinstance(settings[key], bool):
@@ -55,6 +55,12 @@ def web_form_settings(config:dict)->dict:
     if not is_site_list or any(letter in site for site in sites for letter in "*/ @"):
         raise ConfigError('[web_form].allowed_sites 는 사이트 이름의 목록 (예: ["ezsso.bizmeka.com"]). * 로 묶거나 https:// 를 붙이지 않음')
     settings["allowed_sites"] = [site.lower() for site in sites]
+
+    # [bong][2026-12-27] 자동 접속을 금지한 곳인 줄 알고도 사용자가 책임지고 여는 사이트 (DA-028 FR-002)
+    risky_sites = settings["risk_accepted_sites"]
+    if not isinstance(risky_sites, list) or any(not isinstance(site, str) for site in risky_sites):
+        raise ConfigError('[web_form].risk_accepted_sites 는 사이트 이름의 목록 (예: ["www.shop.example"])')
+    settings["risk_accepted_sites"] = [site.lower() for site in risky_sites]
     for key, highest in [("step_timeout_sec", 120), ("login_wait_minutes", 60)]:
         value = settings[key]
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not 1 <= value <= highest:
@@ -137,12 +143,21 @@ def _check_allowed(config:dict, settings:dict):
 def _check_sites(config:dict, settings:dict, sites:list[str]):
     for site in sites:                                  # [bong][2026-12-25] 자동 접속을 금지한 곳은 허용 목록에 적어도 안 됨 (DA-028 FR-002)
         reason = forbidden_reason(site)
-        if reason != "":
+        is_accepted = site in settings["risk_accepted_sites"]       # [bong][2026-12-27] 사용자가 위험을 알고 따로 적은 곳만 지나감 (이름이 똑같아야 함)
+        if reason != "" and not is_accepted:
             raise WebFormRefused(reason)
     outside = [site for site in sites if site not in settings["allowed_sites"]]
     if len(outside) > 0:
         raise WebFormRefused(f'허용하지 않은 사이트가 레시피에 있습니다: {", ".join(outside)} — 설정 [web_form].allowed_sites'
                              f'{locked_mark(config=config, full_key="web_form.allowed_sites")}')
+
+
+# [bong][2026-12-27] 금지한 곳을 열 때 확인 카드에 늘 보일 경고 -out: 줄들 (금지한 곳이 없으면 빈 목록)
+def _risk_lines(sites:list[str])->list[str]:
+    risky_sites = [site for site in sites if forbidden_reason(site) != ""]
+    if len(risky_sites) == 0:
+        return []
+    return [f'  [주의] {", ".join(risky_sites)} 은(는) 승인 없는 자동 접속을 금지한다고 알려진 곳입니다. 계정 이용이 제한될 수 있습니다']
 
 
 # [bong][2026-12-25] 쇼핑 레시피는 화면 그림을 모델에 보내므로, 밖의 모델이면 시작하지 않음 (DA-028 FR-004)
@@ -264,8 +279,14 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str
     browser = None
     exit_code = EXIT_NOT_DONE
     is_shop = _is_shop(web_recipe)                      # [bong][2026-12-25] DA-028
-    chooser = make_chooser(config=config, read_line=read_line, show=show, check_stop=check_stop) if is_shop else None
-    show(f'레시피 {recipe.name} — ' + ("상품을 찾아 견주고 고른 것을 장바구니에 담기 (결제는 하지 않음)" if is_shop else "웹 화면 채우기 (올리지는 않음)"))
+    has_cart = any(step.kind == "cart" for step in web_recipe.steps)                       # [bong][2026-12-27] 없으면 고른 상품의 화면까지만 (FR-012)
+    by_price = any(step.kind == "choose" and step.value == "price" for step in web_recipe.steps)
+    chooser = None
+    work_text = "웹 화면 채우기 (올리지는 않음)"
+    if is_shop:
+        chooser = make_chooser(config=config, read_line=read_line, show=show, check_stop=check_stop, by_price=by_price, has_cart=has_cart)
+        work_text = "상품을 찾아 견주고 고른 것을 장바구니에 담기 (결제는 하지 않음)" if has_cart else "상품을 찾아 견주고 고른 것의 화면 열기 (담거나 결제하지 않음)"
+    show(f'레시피 {recipe.name} — {work_text}')
     try:
         secret, login_text = _pick_login(config=config, settings=settings, recipe=recipe, web_recipe=web_recipe, notify=notify)
 
@@ -274,9 +295,12 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str
         phrases = finder.find(text=text, rules=web_recipe.values)
         maker = ValueMaker(recipe=web_recipe, profile=settings["profile"], holidays_dir=settings["holidays_dir"], today=today, read_line=read_line, show=show)
         values = maker.make(text=text, phrases=phrases)
+        if chooser is not None:                         # [bong][2026-12-27] 이름을 견줄 찾는 말
+            chooser.query = " ".join(value.text for value in values.values())
 
         # 2) 승인 (실행할 때마다, FR-014)
         card = card_lines(recipe=web_recipe, values=values, period=maker.period, login_text=login_text)
+        card[1:1] = _risk_lines(web_recipe.sites)       # [bong][2026-12-27] 첫 줄 바로 아래
         if confirm is None:
             for line in card:
                 show(line)
@@ -338,6 +362,8 @@ def _hand_over(run:WebFormRun, web_recipe, browser, show, on_handed=None):
             show(f'[주의] {run.message}')
         elif run.cart == "added":                       # [bong][2026-12-25] DA-028
             show("장바구니에 담았습니다. 남은 일은 직접 해 주세요.")
+        elif _is_shop(web_recipe):                      # [bong][2026-12-27] 담는 단계가 없는 레시피
+            show("고른 상품의 화면을 열었습니다. 남은 일은 직접 해 주세요.")
         else:
             show(f'칸은 다 채웠습니다 ({run.fill_sec}초). 남은 일은 직접 해 주세요.')
     if run.end in ["done", "different"]:

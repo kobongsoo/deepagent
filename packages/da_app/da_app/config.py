@@ -243,6 +243,49 @@ def av_settings(config:dict)->dict | None:
     return av
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-27] 동영상 장면을 보고 답하기 (DA-030, [tools.media.look])
+# => 장면은 이 컴퓨터나 사내 주소의 모델로만 보냄. 바깥 주소면 켜 두었어도 도구를 만들지 않음 (FR-007)
+# -out: (look:dict | None = 쓸 값 (끄면 None), reason:str = 꺼진 까닭). 값이 틀렸으면 ConfigError
+#----------------------------------------------------------------------
+LOOK_DEFAULTS = {"frames": 6, "max_side": 768, "around_sec": 10, "max_looks": 3, "timeout_sec": 30}
+LOOK_RANGES = {"frames": (2, 12), "max_side": (256, 1536), "around_sec": (1, 120), "max_looks": (1, 10), "timeout_sec": (5, 120)}
+LOOK_WHOLE_NUMBERS = ["frames", "max_side", "max_looks"]
+
+
+def look_settings(config:dict)->tuple[dict | None, str]:
+    from .mpower_setup import is_internal_address
+
+    # 1) 켰는지
+    look = config.get("tools", {}).get(MEDIA_TOOL, {}).get("look", {})
+    if not isinstance(look, dict):
+        raise ConfigError("[tools.media.look] 은 절이어야 함")
+    is_enabled = look.get("enabled", False)
+    if not isinstance(is_enabled, bool):
+        raise ConfigError(f'[tools.media.look].enabled 는 true · false 여야 함:{is_enabled!r}')
+    if not is_enabled:
+        return None, "[tools.media.look].enabled = false"
+
+    # 2) 값 검사
+    settings:dict = {"enabled": True}
+    for key, (low, high) in LOOK_RANGES.items():
+        value = look.get(key, LOOK_DEFAULTS[key])
+        is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if key in LOOK_WHOLE_NUMBERS:
+            is_number = isinstance(value, int) and not isinstance(value, bool)
+        if not is_number or not low <= value <= high:
+            raise ConfigError(f'[tools.media.look].{key} 는 {low} ~ {high} 여야 함:{value!r}')
+        settings[key] = value
+
+    # 3) 쓸 수 있는 상태인지
+    if av_settings(config) is None:
+        return None, "동영상 찾기가 꺼져 있음 ([store.uni.media.av].enabled)"
+    base_url = config["llm"]["base_url"]
+    if not is_internal_address(url=base_url, internal_hosts=config.get("mpower", {}).get("internal_hosts", [])):
+        return None, "생성 모델이 이 컴퓨터나 사내에 있지 않아 장면을 보내지 않음"
+    return settings, ""
+
+
 # 꺼져 있으면 찾기 도구를 모델에 보이지 않음. 읽기 폴더는 [tools.read] 와 같게 (등급 확인 도구와 같은 방식)
 def _prepare_media_tool(config:dict):
     tools = config.get("tools", {})
@@ -256,6 +299,11 @@ def _prepare_media_tool(config:dict):
     read = tools.get("read", {})
     tools[MEDIA_TOOL] = {**tools.get(MEDIA_TOOL, {}), "read_roots": read.get("read_roots"),
                          "max_file_mb": read.get("max_file_mb", 50), "extensions": media.get("extensions", [])}
+    # [bong][2026-12-27] 쓸 수 없는 상태면 꺼진 것으로 바꿔 둠 => 블록은 enabled 만 봄 (DA-030). 까닭은 doctor 가 보여 줌
+    look, reason = look_settings(config)
+    if look is None:
+        look = {"enabled": False, "off_reason": reason}
+    tools[MEDIA_TOOL]["look"] = look
 
 
 #----------------------------------------------------------------------

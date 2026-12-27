@@ -22,7 +22,8 @@ class LoadedBlock:
 #----------------------------------------------------------------------
 # 'da_tool_rag:RagToolBlock' → 블록 객체
 #----------------------------------------------------------------------
-def _import_block(name:str, location:str)->ToolBlock:
+# [bong][2026-12-27] -in : settings = [tools.이름] 절 => 도구 목록(info)을 묻기 전에 블록에 알려 줌 (DA-030)
+def _import_block(name:str, location:str, settings:dict)->ToolBlock:
     if ":" not in location:
         raise ConfigError(f'[tools.{name}].block 은 "모듈:클래스" 모양이어야 함:{location!r}')
     module_name, class_name = location.split(":", 1)
@@ -31,7 +32,9 @@ def _import_block(name:str, location:str)->ToolBlock:
         block_class = getattr(module, class_name)
     except (ImportError, AttributeError) as e:
         raise ConfigError(f'블록을 불러올 수 없음:[tools.{name}] {location} — {e}') from e
-    return block_class()
+    block = block_class()
+    block.configure(settings)
+    return block
 
 
 #----------------------------------------------------------------------
@@ -44,7 +47,7 @@ def block_infos(tools_config:dict)->dict[str, BlockInfo]:
         settings = tools_config.get(name)
         if settings is None or "block" not in settings:
             raise ConfigError(f'[tools.{name}].block 이 없음')
-        infos[name] = _import_block(name=name, location=settings["block"]).info()
+        infos[name] = _import_block(name=name, location=settings["block"], settings=settings).info()
     return infos
 
 
@@ -66,7 +69,7 @@ def load_blocks(tools_config:dict, ports:dict[str, Any], groups:list[str], index
         settings = tools_config.get(name)
         if settings is None or "block" not in settings:
             raise ConfigError(f'[tools.{name}].block 이 없음')
-        block = _import_block(name=name, location=settings["block"])
+        block = _import_block(name=name, location=settings["block"], settings=settings)
         info = block.info()
         has_read_tool = any(tool_spec.side_effect == "read" for tool_spec in info.tools)
         if read_only and not has_read_tool:

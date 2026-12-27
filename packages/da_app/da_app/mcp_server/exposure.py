@@ -9,7 +9,7 @@ from da_core import BlockInfo
 
 __all__ = ["Exposure", "select_exposed"]
 
-FORBIDDEN_NAMES = ["bash"]
+FORBIDDEN_NAMES = ["bash", "look_video"]     # [bong][2026-12-27] look_video : 동영상 장면은 이 화면 안에서만 (DA-030 FR-014)
 FORBIDDEN_PREFIX = "mpower_"
 SIDE_EFFECT_TEXTS = {"write": "쓰기", "external": "외부로 보냄"}
 

@@ -12,6 +12,7 @@ import plistlib
 import subprocess
 import time
 
+from ..finder import same_text
 from ..types import AppClosed, Program, ScreenItem, ScreenNotReady, StepStopped
 from . import cf
 
@@ -25,11 +26,12 @@ MAX_DEPTH = 60
 POLL_SEC = 0.2
 FRONT_WAIT_SEC = 3.0                    # 앞으로 가져온 뒤 기다리는 시간
 WINDOW_SLACK = 3                        # 창 자리를 견줄 때 봐주는 점
-ITEM_NAMES = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXEnabled", "AXPosition", "AXSize")
+ITEM_NAMES = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXEnabled", "AXPosition", "AXSize", "AXIdentifier")
 FIELD_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 BUTTON_ROLES = ("AXButton", "AXLink", "AXRadioButton", "AXTab", "AXMenuButton", "AXDisclosureTriangle")
 WINDOW_BUTTONS = ("AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton")
 SECRET = "AXSecureTextField"
+EDGE = 3                                # 화살표를 치워 둘 자리 : 창 오른쪽 끝에서 이만큼 안쪽 (점)
 
 
 #----------------------------------------------------------------------
@@ -59,9 +61,10 @@ def check_mac(needs_picture:bool):
 
 class MacScreen:
 
-    def __init__(self, program:Program, step_timeout_sec:float=15):
+    def __init__(self, program:Program, step_timeout_sec:float=15, check_stop=lambda: None):
         self.program = program
         self.step_timeout_sec = step_timeout_sec
+        self.check_stop = check_stop                    # [bong][2026-12-27] 기다리는 동안 멈춤을 눌렀는지 (눌렀으면 KeyboardInterrupt)
         self.binary = read_bundle(program.path)[1]
         self.pids:list = []                             # 내가 다룰 수 있는 프로그램 (새로 띄웠으면 그것만)
         self.pid = 0
@@ -76,7 +79,7 @@ class MacScreen:
     # -in : paths = 열 폴더 · 파일의 전체 경로 (부르는 쪽이 허락한 폴더 안인지 이미 봄)
     # -option : title = 창 제목에 든 말 ('' 이면 창이 하나여야 함)
     #------------------------------------------------------------------
-    def open(self, paths:list[str], title:str=""):
+    def open(self, paths:list[str], title:str="", is_same:bool=False):
         before = cf.running_pids(self.binary)
         if self.program.command != "":
             command = [self.program.command, *self.program.args, *paths]
@@ -99,30 +102,34 @@ class MacScreen:
             now = cf.running_pids(self.binary)
             fresh = [pid for pid in now if pid not in before]
             self.pids = fresh if len(fresh) > 0 else now
-            if len(self.pids) > 0 and self._find_windows(title):
+            if len(self.pids) > 0 and self._find_windows(title, is_same):
                 break
             time.sleep(POLL_SEC)
-        self.choose_window(title)
+            self.check_stop()
+        self.choose_window(title, is_same)
         self.bring_front()
 
-    # 맞는 창들 -out: [(pid, 창), …]
-    def _find_windows(self, title:str)->list[tuple]:
+    # 맞는 창들 -option : is_same = 제목이 똑같아야 함 [bong][2026-12-27] -out: [(pid, 창), …]
+    def _find_windows(self, title:str, is_same:bool=False)->list[tuple]:
         found:list = []
         for pid in self.pids:
             for window in cf.read_attribute(cf.app_element(pid), "AXWindows") or []:
                 facts = cf.read_attributes(window, ("AXSubrole", "AXTitle"))
                 name = facts.get("AXTitle")
-                if facts.get("AXSubrole") == "AXStandardWindow" and title in (name if isinstance(name, str) else ""):
+                name = name if isinstance(name, str) else ""
+                is_right = same_text(name, title) if is_same else title in name
+                if facts.get("AXSubrole") == "AXStandardWindow" and is_right:
                     found.append((pid, window))
         return found
 
     # 다룰 창 정하기 => 정확히 하나일 때만 (나타날 때까지 기다림)
-    def choose_window(self, title:str):
+    def choose_window(self, title:str, is_same:bool=False):
         until = time.monotonic() + self.step_timeout_sec
-        found = self._find_windows(title)
+        found = self._find_windows(title, is_same)
         while len(found) != 1 and time.monotonic() < until:
             time.sleep(POLL_SEC)
-            found = self._find_windows(title)
+            self.check_stop()
+            found = self._find_windows(title, is_same)
         if len(found) != 1:
             raise StepStopped("창을 찾지 못했습니다" if len(found) == 0 else f'맞는 창이 {len(found)}개라 고르지 않았습니다')
         self.pid, self.window = found[0]
@@ -138,6 +145,7 @@ class MacScreen:
         until = time.monotonic() + FRONT_WAIT_SEC
         while cf.read_attribute(self.app, "AXFrontmost") is not True and time.monotonic() < until:
             time.sleep(POLL_SEC)
+            self.check_stop()
 
     #------------------------------------------------------------------
     # 아직 그 창인지 (단계마다 앞뒤로 부름, FR-010) => 다르면 멈춤
@@ -186,7 +194,7 @@ class MacScreen:
                 self._walk(element=child, depth=depth + 1, items=inside)
                 item.names += [name for found in inside if found.kind == "text" for name in found.names]
                 items += inside
-            elif item is None or item.kind not in ("text", "secret"):
+            elif item is None or item.kind not in ("text", "secret", "field"):      # [bong][2026-12-27] 칸 안의 돋보기 같은 단추는 칸의 일부로 봄
                 self._walk(element=child, depth=depth + 1, items=items)
 
     # 하나 읽기 (자리가 없거나 이름 · 종류로 쓸모없으면 None)
@@ -212,13 +220,17 @@ class MacScreen:
         else:
             return None
         names = [text for text in (facts.get("AXTitle"), facts.get("AXDescription"), facts.get("AXPlaceholderValue")) if isinstance(text, str) and text.strip() != ""]
+        # [bong][2026-12-27] 이름이 하나도 없는 단추는 만든 이가 붙인 표시(friends 같은 말)를 이름으로 씀. '_NS:10' 은 판마다 바뀌어 쓰지 않음
+        mark = facts.get("AXIdentifier")
+        if kind == "button" and len(names) == 0 and isinstance(mark, str) and mark != "" and not mark.startswith("_NS:"):
+            names = [mark]
         if kind == "text":
             value = cf.read_attribute(element, "AXValue")
             names += [value] if isinstance(value, str) and value.strip() != "" else []
             if len(names) == 0:
                 return None
         box = (position[0], position[1], position[0] + size[0], position[1] + size[1])
-        return ScreenItem(kind=kind, names=names, box=box, is_enabled=facts.get("AXEnabled") is not False, ref=element)
+        return ScreenItem(kind=kind, names=names, box=box, is_enabled=facts.get("AXEnabled") is not False, is_search=subrole == "AXSearchField", ref=element)
 
     # 칸에 든 글 (비밀번호 칸은 부르지 않음)
     def read_value(self, item:ScreenItem)->str:
@@ -249,6 +261,7 @@ class MacScreen:
         menus:list = []
         while len(menus) == 0 and time.monotonic() < until:
             time.sleep(POLL_SEC)
+            self.check_stop()
             menus = [child for child in cf.read_attribute(item.ref, "AXChildren") or [] if cf.read_attribute(child, "AXRole") == "AXMenu"]
         if len(menus) == 0:
             return False
@@ -283,16 +296,36 @@ class MacScreen:
             raise StepStopped("창을 찍지 못했습니다")
         return image
 
+    # [bong][2026-12-27] 화살표가 다루는 창 위에 있으면 오른쪽 가장자리로 치움 => 화살표 밑에 뜬 말풍선이 글을 가린 채 찍히지 않게. 누르지 않음
+    def clear_pointer(self):
+        left, top, right, bottom = self.window_box()
+        x, y = cf.pointer_place()
+        if left <= x <= right and top <= y <= bottom:
+            cf.slide_pointer(right - EDGE, (top + bottom) / 2)
+
     # 마우스 화살표만 옮김 (누르지 않음)
     def move_to(self, x:float, y:float):
         cf.move_pointer(x, y)
 
+    # [bong][2026-12-27] 이름이 적힌 자리를 두 번 누름 => 누르기 바로 앞에 그 자리에 정말 그 글이 있는지 맥에 다시 물음
+    def double_click(self, item:ScreenItem, text:str):
+        x, y = (item.box[0] + item.box[2]) / 2, (item.box[1] + item.box[3]) / 2
+        found = cf.element_at(x, y)
+        names = [cf.read_attribute(found, name) for name in ("AXValue", "AXTitle")] if found is not None else []
+        if found is not None and cf.read_attribute(found, "AXRole") in ("AXCell", "AXRow"):      # 글 대신 그 글이 든 줄을 알려 줄 때가 있음
+            inside:list = []
+            self._walk(element=found, depth=0, items=inside)
+            names = [name for inner in inside if inner.kind == "text" and inner.box == item.box for name in inner.names]
+        if not any(isinstance(name, str) and same_text(name, text) for name in names):
+            raise StepStopped("이름이 가려져 있거나 화면 밖에 있어 누르지 않았습니다")
+        self.click_at(x, y, times=2)
+
     # 그 자리를 한 번 누름 => 앞에 있는 것이 이 프로그램인지 부르는 쪽이 check_place 로 먼저 봄
-    def click_at(self, x:float, y:float):
+    def click_at(self, x:float, y:float, times:int=1):
         found = cf.element_at(x, y)
         window = cf.read_attribute(found, "AXWindow") if found is not None else None
         if window is None:                              # 창의 빈 바탕이면 그 창 자체가 나옴
             window = found
         if window is None or not cf.is_same(window, self.window):
             raise StepStopped("누를 자리가 다른 창에 가려져 있습니다")
-        cf.click_point(x, y)
+        cf.click_point(x, y, times)

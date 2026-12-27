@@ -11,4 +11,5 @@ from .mongo_store import *
 from .mpower_link import *
 from .recorder import *
 from .reranker import *
+from .scene_reader import *          # [bong][2026-12-27] 동영상 장면을 보고 답하기 (DA-030)
 from .uni_store import *             # [bong][2026-12-24] UNI-INDEX 저장 · 검색 (UI-001 1단계)

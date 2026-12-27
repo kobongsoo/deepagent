@@ -12,7 +12,7 @@ import os
 from typing import Callable
 
 from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
-                         UniIndexer, UniSearch, UniStore, VllmEmbedder, VllmReranker,
+                         UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
@@ -219,6 +219,18 @@ class App:
         # [bong][2026-12-24] 파일 하나 말고 MongoDB · Qdrant 서버에도 둘 수 있음 (UI-002)
         return UniStore(lib_path=uni["lib_path"], db_name=config["mongo"]["db"], store=uni_store_settings(config), options=options)
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-27] 동영상 장면 읽개 (DA-030) => 켜 두었을 때만 만듦
+    # -out: VideoSceneReader | None
+    #------------------------------------------------------------------
+    def make_scene_reader(self)->VideoSceneReader | None:
+        look = self.config["tools"].get("media", {}).get("look", {})
+        if not self.is_uni or look.get("enabled") is not True:
+            return None
+        llm = self.config["llm"]
+        return VideoSceneReader(ffmpeg=av_settings(self.config)["ffmpeg"], base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""),
+                                frames=look["frames"], max_side=look["max_side"], span_sec=look["around_sec"], timeout_sec=look["timeout_sec"])
+
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
     def load_blocks(self, without:list[str] | None=None, read_only:bool=False)->list:
@@ -229,11 +241,15 @@ class App:
                 if name not in without:
                     enabled.append(name)
             tools_config = {**tools_config, "enabled": enabled}            # 설정 사본만 바꿈 (원래 설정은 그대로)
+        # [bong][2026-12-27] 예약 실행 · MCP 서버에는 동영상 장면 보기를 주지 않음 (DA-030 FR-014)
+        if read_only and "media" in tools_config:
+            tools_config = {**tools_config, "media": {**tools_config["media"], "look": {"enabled": False}}}
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
                  "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
                  "grade_checker": self.document_grade_checker}
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
             ports["media_search"] = self.retriever
+            ports["scene_reader"] = self.make_scene_reader()        # [bong][2026-12-27] DA-030
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
         return load_blocks(tools_config=tools_config, ports=ports, groups=groups, index_groups=index_groups,

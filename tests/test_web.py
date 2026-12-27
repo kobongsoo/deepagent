@@ -192,6 +192,23 @@ async def test_stop_cancels_only_this_question(setup):
     assert setup.recorder.rows[-1][0] == "다음" and len(setup.recorder.rows) == 1     # 멈춘 질문은 기록 없음 (CLI 와 같음)
 
 
+# [bong][2026-12-27] 같은 동영상을 두 번 보고 다시 찾아도 본 시간이 모두 남음 (DA-030 FR-015)
+class LookedAgent(DownAgent):
+    async def ask(self, question, session_id=""):
+        doc_id = "d_0123456789abcdef"
+        evidence = [Evidence(doc_id=doc_id, looked_ms=[4800, 1600]), Evidence(doc_id=doc_id, looked_ms=[1600, 9000]), Evidence(doc_id=doc_id, title="동물원")]
+        return AgentResult(session_id="s1", run_id="x", answer=f'코끼리 [{doc_id}]', evidence=evidence)
+
+
+async def test_looked_times_are_joined(setup):
+    hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: "")
+    hub.agent = LookedAgent()
+    tab = hub.new_tab()
+    hub.start_ask(tab=tab, question="어떤 동물이 나와?")
+    await collect(tab, until="answer")
+    assert tab.evidence["d_0123456789abcdef"]["looked_ms"] == [1600, 4800, 9000]
+
+
 async def test_mpower_connection_change_starts_new_conversation(setup):
     hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: setup.connection)
     hub.agent = DownAgent()
@@ -592,7 +609,7 @@ async def test_http_recipes(setup, tmp_path):
         rows = (await client.get(f'{server.base}/api/recipes')).json()["recipes"]
         by_name = {row["name"]: row for row in rows}
         assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": "",
-                                  "is_web_form": False, "is_shop": False, "has_login": False}
+                                  "is_web_form": False, "is_shop": False, "has_login": False, "is_app_recipe": False}
         assert "머리말" in by_name["깨짐"]["error"] and "꺼져 있음" in by_name["꺼진도구"]["error"]
         session = (await client.post(f'{server.base}/api/sessions')).json()["session"]
         for body, code in [({"question": "x", "recipe": 3}, 400), ({"question": "x", "recipe": "없음"}, 400), ({"question": "", "recipe": ""}, 400),

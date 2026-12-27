@@ -13,9 +13,9 @@ from da_app import web_form_cli
 from da_app.history import format_run
 from da_app.config import DEFAULT_CONFIG_PATH, load_config
 from da_app.recipes import find_recipe
-from da_app.shop_choice import ShopChooser
+from da_app.shop_choice import ShopChooser, without_tail
 from da_app.web_form_cli import check_web_recipe, run_web_recipe
-from da_web_form import (BrowserNotReady, PlaywrightBrowser, RecipeFileError, ShopItem, find_item_link, forbidden_reason, has_price, is_blocked_name,
+from da_web_form import (BrowserNotReady, FormValue, fill_url, PlaywrightBrowser, RecipeFileError, ShopItem, find_item_link, forbidden_reason, has_price, is_blocked_name,
                          is_same_name, parse_web_recipe)
 from web_form_kit import browser_path
 
@@ -244,6 +244,75 @@ def test_coupang_never_opens(shopping):
     shopping.config["web_form"]["allowed_sites"] = ["login.coupang.com", "www.coupang.com"]          # 허용 목록에 적어도
     assert shopping.run("y") == 1 and shopping.opened == 0 and "금지" in shopping.text()
     assert "금지" in check_web_recipe(config=shopping.config, recipe=shopping.recipe())
+
+
+# [bong][2026-12-27] 장바구니 · 평점이 없는 곳 => 검색 주소로 바로 열고, 싼 것 셋을 보이고, 고른 상품의 화면까지만
+def open_only(shopping):
+    text = STEPS.split("login: {")[0].replace("LOGIN, ", "").replace("http://LOGIN/", "http://SHOP/")
+    text += 'values:\n  상품: {kind: text, max: 50}\nsteps:\n  - open: "http://SHOP/search?q={상품}"\n  - choose: {by: price}\n  - hand_over: 직접 보세요\n'
+    shopping.steps_path.write_text(text.replace("SHOP", shopping.shop.shop_site), encoding="utf-8")
+
+
+def test_price_only_opens_item(shopping):
+    open_only(shopping)
+    assert shopping.run("y", "1") == 0
+    text = shopping.text()
+    cheapest = min(PRODUCTS, key=lambda product: product[1])
+    assert f'{cheapest[1]:,}원' in [line for line in shopping.shown if line.startswith("  1. [가장 싼 것]")][0]
+    assert shopping.shop.searched == ["사과"] and shopping.shop.cart == [] and shopping.shop.orders == 0
+    assert "고른 상품의 화면을 열었습니다" in text and "상품: 사과" in text and "장바구니" not in text and shopping.row()["web_form"]["end"] == "done"
+
+
+def test_price_only_not_choosing(shopping):
+    open_only(shopping)
+    assert shopping.run("y", "0") == 1 and "여기서 끝냅니다" in shopping.text()
+
+
+# '…' 로 잘린 이름은 앞부분으로 찾되, 숫자가 다르거나 여럿이면 열지 않음
+def test_find_cut_name():
+    def link(number, name):
+        return {"href": f"http://a/{number}", "lines": [name], "near": f"{name} 1,280,000원"}
+    item = ShopItem(name="아이패드 에어 11 m4 8세대 25…", price=1280000)
+    right = link(1, "아이패드 에어 11 m4 8세대 256 스그+애플펜슬프로 미개봉")
+    assert find_item_link([right, link(2, "아이패드 에어 13 m4 8세대 256 퍼플")], item)[0] == "http://a/1"
+    assert find_item_link([right, link(3, "아이패드 에어 11 m4 8세대 256 퍼플")], item)[::2] == ("", 2)
+    assert find_item_link([link(4, "아이패드 에어 11 m4 8세대 128 퍼플")], item)[2] == 0
+
+
+def test_without_tail():
+    assert without_tail("아이패드 8세대 32GB, 97000", 97000) == "아이패드 8세대 32GB"
+    assert without_tail("아이패드 8세대, 125,000원, 3시간 전, 2, 125000", 125000) == "아이패드 8세대"
+    assert without_tail("사과, 5kg", 26900) == "사과, 5kg" and without_tail("사과", None) == "사과"
+
+
+# 값은 주소의 다른 부분으로 새지 않고, 사이트 이름에는 넣을 수 없음
+def test_value_in_address():
+    values = {"상품": FormValue(name="상품", text="../a?b=c#d 사과")}
+    assert fill_url("https://a.kr/search/{상품}", values) == "https://a.kr/search/..%2Fa%3Fb%3Dc%23d%20%EC%82%AC%EA%B3%BC"
+    for wrong in ["http://{상품}/", "http://127.0.0.1:2{상품}/", "http://127.0.0.1:2/{없음}"]:
+        with pytest.raises(RecipeFileError):
+            parse(STEPS.replace("  - choose", f'  - open: "{wrong}"\n  - choose'))
+
+
+# [bong][2026-12-27] 위험을 알고 따로 적은 곳만 열리고, 확인 카드에 경고가 늘 나옴 (브라우저를 띄우기 전에 거절해 실제로는 접속하지 않음)
+def test_coupang_opens_only_when_risk_accepted(shopping):
+    steps = shopping.steps_path.read_text(encoding="utf-8").replace(shopping.shop.login_site, "login.coupang.com").replace(shopping.shop.shop_site, "www.coupang.com")
+    shopping.steps_path.write_text(steps.replace("http://", "https://"), encoding="utf-8")
+    form = shopping.config["web_form"]
+    form["allowed_sites"] = ["login.coupang.com", "www.coupang.com"]
+    form["risk_accepted_sites"] = ["www.coupang.com"]                       # 둘 가운데 하나만 적음
+    assert "금지" in check_web_recipe(config=shopping.config, recipe=shopping.recipe())
+    form["risk_accepted_sites"] = ["login.coupang.com", "www.coupang.com"]
+    assert check_web_recipe(config=shopping.config, recipe=shopping.recipe()) == ""
+    assert shopping.run("n") == 1 and shopping.opened == 0
+    assert "[주의] login.coupang.com, www.coupang.com" in shopping.text() and "제한될 수 있습니다" in shopping.text()
+    form["allowed_sites"] = ["login.coupang.com"]                           # 허용 목록은 그대로 따로 봄
+    assert "허용하지 않은 사이트" in check_web_recipe(config=shopping.config, recipe=shopping.recipe())
+
+
+# 다른 쇼핑몰의 카드에는 경고가 없음
+def test_no_risk_warning_elsewhere(shopping):
+    assert shopping.run("n") == 1 and "자동 접속을 금지" not in shopping.text()
 
 
 def test_outside_model_never_opens(shopping):

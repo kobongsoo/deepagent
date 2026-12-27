@@ -213,3 +213,21 @@ async def test_cancel_stops_before_next_file(config, docs):
         assert report.stopped == "" and report.added > 0 and report.added + report.skipped == 32
     finally:
         await app.aclose()
+
+
+# [bong][2026-12-27] 문서 번호로 원본 파일 찾기 (DA-030 T003) => 볼 수 없는 문서는 없는 것과 같음
+async def test_media_file(config, docs):
+    _needs_library(config)
+    app = App(config=config, notify=lambda text: None)
+    try:
+        await app.indexer.index(str(docs), ["인사팀"])
+        path = canonical_path(str(docs / "여비.md"))
+        doc_id = (await app.retriever.search("숙박비 한도", 5, ["인사팀"])).hits[0].doc_id
+        found = await app.retriever.media_file(doc_id=doc_id, groups=["인사팀"])
+        expected_hash = hashlib.sha256((docs / "여비.md").read_bytes()).hexdigest()
+        assert (found.path, found.title, found.kind, found.content_hash) == (path, "여비", "document", expected_hash)
+        assert await app.retriever.media_file(doc_id=doc_id, groups=["all"]) is None
+        assert await app.retriever.media_file(doc_id=doc_id, groups=[]) is None
+        assert await app.retriever.media_file(doc_id="d_000000000000", groups=["인사팀"]) is None
+    finally:
+        await app.aclose()

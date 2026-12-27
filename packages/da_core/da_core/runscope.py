@@ -34,6 +34,9 @@ class RunScope:
     # [bong][2026-12-19] 질문 하나에서 읽은 문서중앙화 파일 번호 => 읽을 파일 수 상한용 (DA-005 FR-021)
     mpower_files:set[str] = field(default_factory=set)
 
+    # [bong][2026-12-27] 질문 하나에서 동영상의 장면을 본 횟수 => 볼 수 있는 횟수 상한용 (DA-030 FR-011)
+    video_looks:int = 0
+
     # [bong][2026-12-22] 사용자 질문 그대로도 검색하기 (DA-001 T020d)
     # => 모델이 지은 검색어만 쓰면 질문의 낱말이 빠져 필요한 조항을 놓치는 일이 있음
     question:str = ""                                               # 지금 질문 글

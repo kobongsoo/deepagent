@@ -8,7 +8,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from da_compare import (CompareError, ListReader, Product, ReadStopped, compare_products, find_amount, open_image, read_line, unit_label)
+from da_compare import (CompareError, ListReader, Product, ReadStopped, compare_prices, compare_products, find_amount, open_image, read_line, unit_label)
 
 
 # 상품 하나 만들기 (용량은 이름에서)
@@ -272,3 +272,14 @@ def test_outlier_needs_check_and_list_price_only_warns():
 def test_removed_and_cut():
     items = [product(0, is_removed=True), product(1, is_cut=True), product(2, is_cut=True, edited={"price"}), product(3)]
     assert compare_products(items, min_reviews=10).excluded == {0: "직접 뺌", 1: "화면 끝에서 잘림"}
+
+
+# [bong][2026-12-27] 가격만 견주기 => 광고 · 부속품 · 다른 상품이 가장 싼 것으로 뽑히지 않게 (실제 중고나라에서 나온 모양)
+def test_compare_prices():
+    rows = [("아이패드 에어 1 2 3 케이스", 4122, True), ("[대여] 아이패드 프로 13 8세대", 29000, False), ("[가격내림] 아이패드 미니 8세대 케이스", 6000, False),
+            ("아이패드 미니 8세대 512GB", 90000, False), ("아이패드 8세대 32GB 그레이", 97000, False), ("애플 아이패드8세대+애플펜슬+케이스", 155000, False), ("아이패드 8세대", 125000, False)]
+    products = [Product(no=no, image=1, order=no + 1, name=name, price=price, is_ad=is_ad) for no, (name, price, is_ad) in enumerate(rows)]
+    result = compare_prices(products=products, query="아이패드 8세대")
+    assert [pick.no for pick in result.picks] == [4, 6, 5] and result.compared == 3
+    assert compare_prices(products=products[:3], query="아이패드 케이스").picks[0].no == 2       # 케이스를 찾을 때는 빼지 않음
+    assert compare_prices(products=[], query="사과").picks == []

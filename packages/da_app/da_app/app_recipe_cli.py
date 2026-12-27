@@ -1,7 +1,8 @@
 #----------------------------------------------------------------------
 # deepagent recipe run <프로그램 레시피> "하고 싶은 말" (DA-029) — 컴퓨터 프로그램을 열어 정해진 단계를 하고 사람에게 넘김
 # - 레시피 폴더에 프로그램단계.yaml 이 있으면 cli.py 가 에이전트 대신 이 길로 보낸다
-# - 사람이 터미널에서 시작할 때만 돈다. 예약 · MCP · 웹 화면 · 채팅의 모델은 부를 수 없다 (FR-020)
+# - 사람이 터미널이나 웹 화면에서 시작할 때만 돈다. 예약 · MCP · 채팅의 모델은 부를 수 없다 (FR-020)
+# - [bong][2026-12-27] 웹 화면은 web/web_form.py 가 같은 run_app_recipe 를 부른다. 묻고 답하는 길만 다름
 # - 캡처는 메모리에서 이 컴퓨터 · 사내 모델로만 간다. 값과 화면 글은 기록에 남기지 않는다 (FR-017 · 021)
 #----------------------------------------------------------------------
 import os
@@ -20,7 +21,7 @@ from .policy import locked_mark
 from .recipes.store import APP_RECIPE_TOOL, Recipe
 from .schedule.runner import _try_lock, _unlock
 
-__all__ = ["run_app_recipe", "app_recipe_settings", "open_app_recipe", "app_recipe_lines", "check_app_recipe"]
+__all__ = ["run_app_recipe", "app_recipe_settings", "open_app_recipe", "app_recipe_lines", "check_app_recipe", "app_recipe_reason"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -118,6 +119,35 @@ def _pick_program(config:dict, settings:dict, app_recipe, read_bundle)->Program:
     return program
 
 
+# 캡처를 보일 모델이 안쪽에 있는지 => 화면에는 고객 정보가 있을 수 있어, 밖으로 보내는 것을 푸는 설정은 두지 않음
+def _check_model(config:dict, app_recipe):
+    if app_recipe.picture_steps() == 0:
+        return
+    if not is_internal_address(url=config["llm"]["base_url"], internal_hosts=config.get("mpower", {}).get("internal_hosts", [])):
+        raise AppRecipeRefused("생성 모델이 이 컴퓨터나 사내에 있지 않아 시작하지 않습니다 (화면 캡처가 밖으로 나갑니다)")
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-27] 웹 화면의 목록에 보일, 지금 쓸 수 없는 까닭 => 프로그램을 열거나 화면을 보지 않음. 맥 권한 · 화면 잠김은 시작할 때 봄
+# -option : read_bundle = 시험에서 바꿔 넣음 (그때는 운영체제를 보지 않음)
+# -out: '' 이면 쓸 수 있음
+#----------------------------------------------------------------------
+def app_recipe_reason(config:dict, recipe:Recipe, read_bundle=None)->str:
+    try:
+        settings = app_recipe_settings(config)
+        _check_enabled(config=config, settings=settings)
+        app_recipe = open_app_recipe(recipe)
+        _check_model(config=config, app_recipe=app_recipe)
+        if read_bundle is None:
+            if sys.platform != "darwin":
+                raise ScreenNotReady("프로그램 레시피는 지금 맥에서만 됩니다 (윈도우는 다음 단계)")
+            read_bundle = _read_bundle
+        _pick_program(config=config, settings=settings, app_recipe=app_recipe, read_bundle=read_bundle)
+    except (AppRecipeRefused, AppRecipeFileError, ScreenNotReady, ConfigError, OSError) as e:
+        return str(e)
+    return ""
+
+
 #######################################################################################################
 # 레시피 열기
 #######################################################################################################
@@ -163,9 +193,9 @@ def _make_eyes(config:dict)->ModelEyes:
 
 
 # 맥에서만 부름 (다른 운영체제에서는 맥 기능을 불러오지도 않게 안에서 import)
-def _make_screen(settings:dict, program:Program):
+def _make_screen(settings:dict, program:Program, check_stop=lambda: None):
     from da_app_recipe.mac.screen import MacScreen
-    return MacScreen(program=program, step_timeout_sec=settings["step_timeout_sec"])
+    return MacScreen(program=program, step_timeout_sec=settings["step_timeout_sec"], check_stop=check_stop)
 
 
 def _read_bundle(path:str)->tuple[str, str]:
@@ -188,12 +218,13 @@ def _print_error(text:str):
 # 프로그램 레시피 돌리기
 # -in : config = 설정, recipe = find_recipe 결과, text = 하고 싶은 말, recorder = JsonlRecorder, notify = 진행 알림
 # -option : read_line · show · show_error = 묻고 보이는 길, can_ask = 사람에게 물을 수 있는지 (None 이면 터미널인지 봄)
+# [bong][2026-12-27] -option : confirm = 확인 카드의 줄들 → 시작할지 (None 이면 줄을 보이고 y/N 으로 물음), check_stop = 멈춤을 눌렀으면 KeyboardInterrupt, how_to_stop = 카드에 적을 멈추는 방법
 # -option : make_finder · make_eyes · make_screen · check_computer · read_bundle · lock_path = 시험에서 바꿔 넣음
 # -out: 종료 코드
 #----------------------------------------------------------------------
 def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_line=input, show=print, show_error=_print_error, can_ask:bool | None=None,
                    make_finder=_make_finder, make_eyes=_make_eyes, make_screen=_make_screen, check_computer=_check_computer, read_bundle=_read_bundle,
-                   lock_path:str=LOCK_PATH)->int:
+                   lock_path:str=LOCK_PATH, confirm=None, check_stop=lambda: None, how_to_stop:str="이 터미널에서 Ctrl+C")->int:
     settings = app_recipe_settings(config)
     if can_ask is None:
         can_ask = sys.stdin.isatty()
@@ -202,19 +233,17 @@ def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
         # 1) 시작해도 되는지 (모델 · 프로그램을 쓰기 전에)
         _check_enabled(config=config, settings=settings)
         if not can_ask:
-            raise AppRecipeRefused("프로그램 레시피는 사람이 터미널에서 직접 시작할 때만 됩니다")
+            raise AppRecipeRefused("프로그램 레시피는 사람이 터미널이나 웹 화면에서 직접 시작할 때만 됩니다")
         app_recipe = open_app_recipe(recipe)
-        needs_picture = app_recipe.picture_steps() > 0
-        # 화면에는 고객 정보가 있을 수 있어, 밖으로 보내는 것을 푸는 설정은 두지 않음
-        if needs_picture and not is_internal_address(url=config["llm"]["base_url"], internal_hosts=config.get("mpower", {}).get("internal_hosts", [])):
-            raise AppRecipeRefused("생성 모델이 이 컴퓨터나 사내에 있지 않아 시작하지 않습니다 (화면 캡처가 밖으로 나갑니다)")
-        check_computer(needs_picture=needs_picture)
+        _check_model(config=config, app_recipe=app_recipe)
+        check_computer(needs_picture=app_recipe.picture_steps() > 0)
         program = _pick_program(config=config, settings=settings, app_recipe=app_recipe, read_bundle=read_bundle)
         lock = _try_lock(os.path.expanduser(lock_path))
         if lock is None:
             raise AppRecipeRefused("다른 프로그램 레시피가 돌고 있습니다. 끝난 뒤 다시 하세요")
         return _run_allowed(config=config, settings=settings, recipe=recipe, app_recipe=app_recipe, program=program, text=text, recorder=recorder,
-                            read_line=read_line, show=show, show_error=show_error, make_finder=make_finder, make_eyes=make_eyes, make_screen=make_screen)
+                            read_line=read_line, show=show, show_error=show_error, make_finder=make_finder, make_eyes=make_eyes, make_screen=make_screen,
+                            confirm=confirm, check_stop=check_stop, how_to_stop=how_to_stop)
     except AppRecipeRefused as e:
         show_error(f'[error]{e}')
         return EXIT_NOT_DONE
@@ -228,7 +257,7 @@ def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
 
 # 값 정하기 → 승인 → 단계 하기 → 넘기기 → 기록
 def _run_allowed(config:dict, settings:dict, recipe:Recipe, app_recipe, program:Program, text:str, recorder, read_line, show, show_error,
-                 make_finder, make_eyes, make_screen)->int:
+                 make_finder, make_eyes, make_screen, confirm, check_stop, how_to_stop:str)->int:
     started = datetime.now().astimezone()
     run = AppRun(steps_total=len(app_recipe.steps) - 1)
     texts:dict = {}
@@ -239,6 +268,14 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, app_recipe, program:
 
     def ask_yes(prompt:str)->bool:
         return read_line(prompt).strip().lower() in ["y", "yes", "예", "네"]
+
+    # [bong][2026-12-27] 웹 화면은 카드 하나에 줄을 모두 담아 물음
+    def ask_start(lines:list[str])->bool:
+        if confirm is not None:
+            return confirm(lines)
+        for line in lines:
+            show(line)
+        return ask_yes("시작할까요? [y/N] ")
 
     show(f'레시피 {recipe.name} — 프로그램 {program.name}')
     try:
@@ -253,15 +290,15 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, app_recipe, program:
         # 2) 경로를 먼저 보고 확인 카드 (실행할 때마다)
         check_paths(recipe=app_recipe, texts=texts, folders=settings["folders"])
         model_place = "이 컴퓨터" if any(host in config["llm"]["base_url"] for host in ("127.0.0.1", "localhost")) else "사내"
-        for line in app_card_lines(recipe=app_recipe, program=program, texts=texts, said=said, model_place=model_place):
-            show(line)
-        if not ask_yes("시작할까요? [y/N] "):
+        lines = app_card_lines(recipe=app_recipe, program=program, texts=texts, said=said, model_place=model_place, how_to_stop=how_to_stop)
+        if not ask_start(lines):
             run.end = "refused"
             run.message = log_message = "시작하지 않았습니다"
         else:
             # 3) 하기
             eyes = make_eyes(config) if app_recipe.picture_steps() > 0 else None
-            runner = AppRecipeRunner(screen=make_screen(settings, program), eyes=eyes, notify=show, confirm=ask_yes, step_timeout_sec=settings["step_timeout_sec"])
+            runner = AppRecipeRunner(screen=make_screen(settings, program, check_stop), eyes=eyes, notify=show, confirm=ask_yes,
+                                     step_timeout_sec=settings["step_timeout_sec"], check_stop=check_stop)
             run = runner.run(recipe=app_recipe, texts=texts, run=run)
             log_message = run.message
             exit_code = EXIT_OK if run.end == "done" else EXIT_NOT_DONE

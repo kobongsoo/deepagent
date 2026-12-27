@@ -2,6 +2,7 @@
 # 웹 화면에서 화면 레시피 돌리기 (DA-026 3단계) — 터미널과 같은 run_web_recipe 를 쓰고, 묻고 답하는 길만 웹으로
 # - 브라우저 도구는 한 스레드 안에서만 써야 해서 실행 하나가 스레드 하나를 쓴다 (서버는 그동안에도 답함)
 # - 이벤트 : form_line(보일 글) · form_question(물음 · 확인 카드) · form_closed(물음 닫힘) · form_done(이 차례 끝)
+# - [bong][2026-12-27] 프로그램 레시피(DA-029)도 여기서 돎 => 묻고 답하는 길이 같고, 넘긴 뒤 남는 창이 없어 바로 끝남
 # - 사람에게 넘기면 웹의 차례는 끝난다. 크롬 창은 사용자가 닫을 때까지 두고, 그동안 다른 화면 레시피는 시작하지 못한다
 #
 # 호출 예시
@@ -16,6 +17,7 @@ import secrets
 import threading
 import time
 
+from ..app_recipe_cli import run_app_recipe
 from ..web_form_cli import is_shop_recipe, run_web_recipe
 
 __all__ = ["WebFormTurn"]
@@ -31,12 +33,15 @@ class WebFormTurn:
 
     # -in : tab = WebTab, recipe = 화면 레시피, timeout_sec = 물음 하나를 기다릴 시간
     # -option : run = 시험에서 바꿔 넣음
-    def __init__(self, tab, config:dict, recipe, recorder, timeout_sec:float, run=run_web_recipe):
+    def __init__(self, tab, config:dict, recipe, recorder, timeout_sec:float, run=None):
         self.tab = tab
         self.config = config
         self.recipe = recipe
         self.recorder = recorder
         self.timeout_sec = timeout_sec
+        self.is_app = recipe.is_app_recipe              # [bong][2026-12-27] 프로그램 레시피인지
+        if run is None:
+            run = run_app_recipe if self.is_app else run_web_recipe
         self.run = run
         self.loop = asyncio.get_running_loop()
         self.turn_done = asyncio.Event()                # 웹의 차례가 끝남 (넘겼거나 그만둠)
@@ -79,7 +84,7 @@ class WebFormTurn:
     def on_disconnect(self):
         with self.lock:
             is_asking = self.question_id != ""
-        if is_asking:
+        if is_asking or self.is_app:                    # [bong][2026-12-27] 프로그램 레시피는 도는 중이어도 멈춤 => 멈출 화면이 없어졌으므로
             self.stop()
 
     #------------------------------------------------------------------
@@ -147,6 +152,8 @@ class WebFormTurn:
         return self._ask(prompt=text, kind=kind)
 
     def _confirm(self, lines:list[str])->bool:
+        if self.is_app:                                 # [bong][2026-12-27] DA-029
+            return self._ask(prompt="이대로 시작할까요?", kind="confirm", lines=lines, yes="시작") == "y"
         if is_shop_recipe(self.recipe):                 # [bong][2026-12-25] 쇼핑 레시피 (DA-028)
             return self._ask(prompt="이대로 찾아볼까요?", kind="confirm", lines=lines, yes="찾기") == "y"
         return self._ask(prompt="이대로 채울까요?", kind="confirm", lines=lines) == "y"
@@ -166,14 +173,20 @@ class WebFormTurn:
             pass
 
     def _work(self, text:str):
+        options:dict = {"config": self.config, "recipe": self.recipe, "text": text, "recorder": self.recorder, "notify": self._show, "read_line": self._read_line,
+                        "show_error": self._show_error, "confirm": self._confirm, "check_stop": self._check_stop, "can_ask": True}
+        if self.is_app:                                 # [bong][2026-12-27] 멈춤은 check_stop 이 봄 => show 는 어디서 멈췄는지까지 보임
+            options.update(show=self._show, how_to_stop="이 화면의 [멈춤]")
+        else:
+            options.update(show=self._notify, on_handed=self._on_handed)
         try:
-            self.run(config=self.config, recipe=self.recipe, text=text, recorder=self.recorder, notify=self._show, read_line=self._read_line, show=self._notify,
-                     show_error=self._show_error, confirm=self._confirm, on_handed=self._on_handed, check_stop=self._check_stop, can_ask=True)
+            self.run(**options)
             if self.is_reported and not self.stopping.is_set():     # 넘긴 뒤 사용자가 크롬 창을 닫음
                 self._show("브라우저 창이 닫혀 화면 레시피를 끝냈습니다")
         except KeyboardInterrupt:                       # 정리하기 전 자리에서 멈춤
             pass
         except Exception as e:                          # 스레드의 오류는 저절로 보이지 않음 => 종류만 알림 (글에 값이 섞일 수 있음)
-            self._show_error(f'화면 레시피가 멈췄습니다 ({type(e).__name__})')
+            kind = "프로그램" if self.is_app else "화면"
+            self._show_error(f'{kind} 레시피가 멈췄습니다 ({type(e).__name__})')
         finally:
             self._finish(end="ended")

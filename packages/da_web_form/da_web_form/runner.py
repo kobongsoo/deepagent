@@ -10,7 +10,7 @@ import time
 
 from .shop import ShopItem                              # [bong][2026-12-25] DA-028
 from .types import BrowserClosed, FormValue, LoginSecret, StepStopped, WebFormRun, WebRecipe
-from .values import fill_text
+from .values import fill_text, fill_url
 
 __all__ = ["WebFormRunner"]
 
@@ -36,6 +36,7 @@ class WebFormRunner:
     #------------------------------------------------------------------
     def run(self, recipe:WebRecipe, values:dict[str, FormValue], secret:LoginSecret | None, run:WebFormRun | None=None)->WebFormRun:
         work = recipe.steps[:-1]                        # 마지막은 사람에게 넘기기
+        has_cart = any(step.kind == "cart" for step in work)       # [bong][2026-12-27] 없으면 고른 상품의 화면까지만
         if run is None:
             run = WebFormRun()
         run.steps_total = len(work)
@@ -56,7 +57,7 @@ class WebFormRunner:
                         self._choose(recipe=recipe)
                         if self.item is None:
                             run.end = "cancelled"
-                            run.message = "고르지 않아 아무것도 담지 않았습니다"
+                            run.message = "고르지 않아 아무것도 담지 않았습니다" if has_cart else "고르지 않아 여기서 끝냅니다"
                             break
                     elif step.kind == "cart":
                         self._add_to_cart(step=step, run=run)
@@ -67,7 +68,7 @@ class WebFormRunner:
             is_shop = any(step.kind == "choose" for step in work)
             if is_shop:                                 # [bong][2026-12-25] 검색 칸은 이미 지나간 화면 => 담겼는지만 봄 (DA-028)
                 if run.end != "cancelled":
-                    run.end = "done" if run.cart == "added" else "different"
+                    run.end = "done" if run.cart == "added" or not has_cart else "different"
             else:
                 self._check_place(recipe)
                 different = self._find_different(work=work, values=values)
@@ -123,7 +124,7 @@ class WebFormRunner:
 
     def _do(self, step, values:dict):
         if step.kind == "open":
-            self.browser.open(step.value)
+            self.browser.open(fill_url(step.value, values))
         elif step.kind == "click":
             self.browser.click(step.target)
         elif step.kind == "expect":

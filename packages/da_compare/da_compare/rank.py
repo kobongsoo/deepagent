@@ -5,6 +5,7 @@
 # result = compare_products(products=products, min_reviews=10)
 # result.picks[0].kind, result.picks[0].no, result.picks[0].reason
 #----------------------------------------------------------------------
+import re
 import statistics
 from collections import Counter
 
@@ -12,7 +13,7 @@ from .amount import unit_label, unit_size
 from .checks import find_outliers, list_price_warning, mark_duplicates, match_unit_prices
 from .types import CompareResult, Pick, Product
 
-__all__ = ["compare_products", "CHECK_REASONS"]
+__all__ = ["compare_products", "compare_prices", "CHECK_REASONS"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -21,6 +22,9 @@ PRIOR_REVIEWS = 50                      # 평점을 목록 평균 쪽으로 당�
 NOT_MATCHING = "확인 필요: 적힌 단위 가격과 맞지 않음"
 OUTLIER = "확인 필요: 다른 상품보다 5배 넘게 비싸거나 쌈"
 CHECK_REASONS = (NOT_MATCHING, OUTLIER)  # 사용자가 [값이 맞음]을 누르면 풀리는 까닭
+
+# [bong][2026-12-27] 이름에 있으면 본품이 아닌 것으로 봄 (compare_prices 만 씀)
+SIDE_WORDS = ("케이스", "커버", "필름", "거치대", "파우치", "충전기", "키보드", "스트랩", "대여", "렌탈", "삽니다", "구합니다", "매입")
 
 
 # 배송비까지 더한 값 (모르면 상품 값만)
@@ -124,6 +128,66 @@ def compare_products(products:list[Product], min_reviews:int, price_weight:float
     if any(product.delivery is None for product in usable):
         result.notes.append("배송비가 안 보인 상품은 상품 값만으로 견줬습니다")
     return result
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-27] 가격만으로 견주기 => 중고 거래처럼 평점 · 리뷰 수가 없는 곳 (DA-028 FR-012). 싼 것부터 셋
+# - 실제 중고나라에서 광고 · 케이스 · 대여가 가장 싼 것으로 뽑혀 (2026-12-27) => 광고는 늘 빼고, 찾는 말과 가까운 이름만 견줌
+# -in : products = 읽은 상품 모두, query = 찾는 말 '아이패드 8세대'
+# -out: CompareResult
+#----------------------------------------------------------------------
+def compare_prices(products:list[Product], query:str="")->CompareResult:
+    result = CompareResult()
+    mark_duplicates(products)
+
+    # 1) 견줄 수 없는 것 빼기
+    left:list = []
+    for product in products:
+        reason = _early_reason(product)
+        if reason == "" and product.is_ad:
+            reason = "광고"
+        if reason == "" and _is_side_item(name=product.name, query=query):
+            reason = "부속품이나 대여 · 삽니다 글로 보임"
+        if reason != "":
+            result.excluded[product.no] = reason
+            continue
+        left.append(product)
+
+    # 2) 찾는 말과 가장 가까운 것들만 남김
+    usable = _closest(products=left, query=query)
+    for product in left:
+        if product not in usable:
+            result.excluded[product.no] = "찾는 말과 이름이 다름"
+    result.compared = len(usable)
+
+    # 3) 싼 것부터 셋
+    usable.sort(key=lambda product: (_total(product), product.no))
+    for rank, product in enumerate(usable[:3], start=1):
+        kind = "가장 싼 것" if rank == 1 else f'{rank}번째로 싼 것'
+        result.picks.append(Pick(kind=kind, no=product.no, reason=f'가격 {len(usable)}개 가운데 {rank}번째로 쌈'))
+    result.notes.append("평점 없이 가격만 견줬습니다. 싼 것은 부속품 · 고장품이거나 미끼 값일 수 있으니 상품 화면을 꼭 보세요")
+    return result
+
+
+# '아이패드 8세대 케이스' → True, '아이패드 8세대 + 케이스' → False (덤으로 주는 것). 찾는 말에 든 낱말은 봐줌
+def _is_side_item(name:str, query:str)->bool:
+    main_part = name.partition("+")[0]
+    return any(word in main_part and word not in query for word in SIDE_WORDS)
+
+
+# 찾는 말이 그대로 든 것 → 없으면 낱말이 모두 든 것 → 그것도 없으면 전부
+def _closest(products:list[Product], query:str)->list[Product]:
+    phrase = _plain(query)
+    words = [_plain(word) for word in query.split()]
+    same_phrase = [product for product in products if phrase in _plain(product.name)]
+    if len(same_phrase) > 0:
+        return same_phrase
+    all_words = [product for product in products if all(word in _plain(product.name) for word in words)]
+    return all_words if len(all_words) > 0 else list(products)
+
+
+def _plain(text:str)->str:
+    return re.sub(r"[\W_]+", "", text).lower()
 
 
 #----------------------------------------------------------------------

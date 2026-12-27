@@ -152,13 +152,15 @@ def _read_step(item, number:int, sites:list[str], names:list[str])->Step:
         return Step(kind="login")
     if item == "choose":                                # [bong][2026-12-25] 검색 결과를 견줘 고르기 (DA-028)
         return Step(kind="choose")
+    if item == {"choose": {"by": "price"}}:             # [bong][2026-12-27] 평점 · 리뷰 수가 없는 곳은 가격만으로 (DA-028 FR-012)
+        return Step(kind="choose", value="price")
     if not isinstance(item, dict) or len(item) != 1:
         raise _wrong(f'{where} 는 "- 할일: 값" 모양이어야 합니다')
     kind, body = next(iter(item.items()))
 
     if kind == "open":
-        url = _text(body, where)
-        if not is_safe_url(url) or site_of(url) not in sites:
+        url = _read_filling(body, where, names)         # [bong][2026-12-27] 주소 뒤쪽에 {상품} 을 적을 수 있음 (DA-028 FR-012)
+        if not is_safe_url(url) or site_of(url) not in sites:       # {…} 가 사이트 이름에 있으면 sites 와 달라 여기서 걸림
             raise _wrong(f'{where} 의 주소는 https 이고 sites 에 적은 사이트여야 합니다')
         return Step(kind=kind, value=url)
     if kind == "hand_over":
@@ -235,9 +237,13 @@ def parse_web_recipe(name:str, data:bytes, skill_data:bytes)->WebRecipe:
         raise _wrong("로그인하려면 login 묶음과 '- login' 단계가 모두 있어야 합니다")
 
     if "choose" in kinds or "cart" in kinds:            # [bong][2026-12-25] 고르자마자 담음 => 사이에 다른 단계가 끼면 다른 상품 화면일 수 있음 (DA-028)
-        is_pair = kinds.count("choose") == 1 and kinds.count("cart") == 1 and kinds.index("cart") == kinds.index("choose") + 1
-        if not is_pair:
-            raise _wrong("choose 바로 다음에 cart 가 한 번씩 있어야 합니다")
+        # [bong][2026-12-27] 장바구니가 없는 곳은 고른 상품의 화면까지만 열고 바로 사람에게 넘김 (DA-028 FR-012)
+        has_one_choose = kinds.count("choose") == 1
+        next_kind = kinds[kinds.index("choose") + 1] if has_one_choose else ""
+        is_cart_right = next_kind == "cart" and kinds.count("cart") == 1
+        is_only_open = next_kind == "hand_over" and kinds.count("cart") == 0
+        if not is_cart_right and not is_only_open:
+            raise _wrong("choose 바로 다음에 cart 가 한 번씩 있어야 합니다 (담지 않으려면 cart 없이 바로 hand_over)")
 
     # 4) 지문 => 두 파일의 경계가 섞이지 않게 각각 지문을 낸 뒤 합침
     sha = hashlib.sha256(hashlib.sha256(skill_data).digest() + hashlib.sha256(data).digest()).hexdigest()[:12]

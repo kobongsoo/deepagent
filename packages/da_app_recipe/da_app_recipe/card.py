@@ -19,6 +19,10 @@ def step_text(step:Step, texts:dict[str, str])->str:
     if step.kind == "hand_over":
         return "사람에게 넘기기"
     text = put_values(step.shown(), texts)
+    if step.when != "":
+        text += f" ('{step.when}' 칸이 있을 때만)"
+    if step.unless != "":
+        text += f" ('{step.unless}' 칸이 없을 때만)"
     if step.kind in ("fill", "select"):
         text += f': {put_values(step.value, texts)}'
     return text
@@ -26,9 +30,11 @@ def step_text(step:Step, texts:dict[str, str])->str:
 
 #----------------------------------------------------------------------
 # 카드의 줄들
+# -option : how_to_stop = 시작한 곳에서 멈추는 방법 [bong][2026-12-27]
 # -in : texts = 정한 값, said = 값이 나온 말 {'상대': '김민지'} (되물은 것은 빠짐), model_place = '이 컴퓨터' | '사내'
 #----------------------------------------------------------------------
-def app_card_lines(recipe:AppRecipe, program:Program, texts:dict[str, str], said:dict[str, str], model_place:str)->list[str]:
+def app_card_lines(recipe:AppRecipe, program:Program, texts:dict[str, str], said:dict[str, str], model_place:str,
+                   how_to_stop:str="이 터미널에서 Ctrl+C")->list[str]:
     lines = [f'{program.name} 에서 이렇게 합니다. 보내기 · 저장 · 제출은 누르지 않습니다.']
     for number, step in enumerate(recipe.steps[:-1], start=1):
         lines.append(f'  {number}. {step_text(step, texts)}')
@@ -41,5 +47,5 @@ def app_card_lines(recipe:AppRecipe, program:Program, texts:dict[str, str], said
     lines.append(f'  자동 조작 허락 확인: {program.terms_checked}')
     lines.append("  직접 할 것:")
     lines += [f'    {number}. {line}' for number, line in enumerate(recipe.steps[-1].lines, start=1)]
-    lines.append("  멈추려면: 다른 창을 누르거나 이 터미널에서 Ctrl+C")
+    lines.append(f'  멈추려면: 다른 창을 누르거나 {how_to_stop}')
     return lines
