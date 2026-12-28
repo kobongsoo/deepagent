@@ -783,6 +783,11 @@ function documentRow(doc) {
       $("find-results").replaceChildren();
     }));
   }
+  if (doc.status === "ok" && doc.kind === "document") {                        // [bong][2026-12-28] DA-032
+    const parse = button("파싱 보기", "secondary", function () { toggleParse(doc, row, parse); });
+    parse.setAttribute("aria-expanded", "false");
+    buttons.appendChild(parse);
+  }
   if (doc.status === "ok" && doc.kind !== "document") {
     buttons.appendChild(button("비슷한 것", "secondary", function () {
       showTab("find");
@@ -795,6 +800,110 @@ function documentRow(doc) {
   buttons.appendChild(remove);
   row.appendChild(buttons);
   return row;
+}
+
+//----------------------------------------------------------------------
+// [bong][2026-12-28] [색인] 탭 — 파싱 보기 (DA-032)
+// - 원본을 다시 읽어 파서가 어디서 잘랐는지 보임. 청크를 누르면 글이 펼쳐지고, [문제 있음] 으로 적어 둘 수 있음
+//----------------------------------------------------------------------
+async function toggleParse(doc, row, opener) {
+  const old = row.querySelector(".parse-box");
+  if (old) {                                                                   // 다시 누르면 접음
+    old.remove();
+    opener.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const box = make("div", "parse-box");
+  opener.setAttribute("aria-expanded", "true");
+  row.appendChild(box);
+  await loadParse(doc, box, 0);
+}
+
+async function loadParse(doc, box, offset) {
+  const waiting = make("p", "muted", "원본을 읽는 중…");
+  waiting.setAttribute("aria-live", "polite");
+  box.appendChild(waiting);
+  const response = await api("GET", "/api/index/parse?doc_id=" + encodeURIComponent(doc.doc_id) + "&offset=" + offset + "&limit=50");
+  waiting.remove();
+  if (response.status !== 200) {
+    const note = make("p", "find-note bad", response.data.error || "읽지 못했습니다");
+    note.setAttribute("role", "alert");
+    box.appendChild(note);
+    return;
+  }
+  const view = response.data;
+  if (offset === 0) parseHead(view, box);
+  view.chunks.forEach(function (chunk) { box.appendChild(parseChunk(doc, chunk, view.issue_kinds)); });
+  const shown = offset + view.chunks.length;
+  if (shown < view.chunk_count) {
+    const more = button("더 보기 (" + shown + "/" + view.chunk_count + ")", "secondary", function () { more.remove(); loadParse(doc, box, shown); });
+    box.appendChild(more);
+  }
+}
+
+// 형식 · 청크 수 · 경고 · 색인 당시와 같은지
+function parseHead(view, box) {
+  const version = view.parser_version.split(" ")[0];
+  box.appendChild(make("div", "", view.format + " · 청크 " + view.chunk_count + "개 · 파서 " + version));
+  if (view.same_as_index === false) {
+    box.appendChild(make("p", "find-note", "색인 당시와 파서 설정이 다릅니다. 지금 검색은 옛 결과를 쓰므로 아래와 다를 수 있습니다. 다시 색인하면 같아집니다."));
+  }
+  if (view.same_as_index === null) box.appendChild(make("p", "muted", "색인 당시의 파서 설정과는 비교할 수 없습니다."));
+  view.warnings.forEach(function (warning) { box.appendChild(make("p", "find-note", warning)); });
+  if (view.chunks.every(function (chunk) { return chunk.page_from === null; })) box.appendChild(make("p", "muted", "쪽 정보 없음"));
+}
+
+function parseChunk(doc, chunk, kinds) {
+  const item = make("details", "parse-chunk");
+  const head = make("summary", "");
+  head.appendChild(make("span", "hit-kind", "청크 " + chunk.no));
+  head.appendChild(make("span", "", chunk.path.join(" > ") || "(머리 줄 없음)"));
+  const facts = [];
+  if (chunk.page_from !== null) facts.push(chunk.page_to && chunk.page_to !== chunk.page_from ? chunk.page_from + "~" + chunk.page_to + "쪽" : chunk.page_from + "쪽");
+  facts.push(chunk.tokens + "토큰");
+  if (chunk.has_table) facts.push("표");
+  head.appendChild(make("span", "muted", facts.join(" · ")));
+  item.appendChild(head);
+  item.appendChild(make("pre", "parse-text", chunk.text));
+  item.appendChild(issueForm(doc, chunk, kinds));
+  return item;
+}
+
+// [문제 있음] => 종류를 고르고 적기
+function issueForm(doc, chunk, kinds) {
+  const form = make("div", "row-note");
+  const open = button("문제 있음", "secondary", function () {
+    const select = make("select", "");
+    select.setAttribute("aria-label", "문제 종류");
+    Object.keys(kinds).forEach(function (kind) {
+      const option = make("option", "", kinds[kind]);
+      option.value = kind;
+      select.appendChild(option);
+    });
+    const note = make("input", "");
+    note.type = "text";
+    note.maxLength = 1000;
+    note.placeholder = "메모 (없어도 됨)";
+    note.setAttribute("aria-label", "메모");
+    const result = make("span", "");
+    result.setAttribute("aria-live", "polite");
+    const save = button("적기", "", async function () {
+      save.disabled = true;                                                    // 두 번 눌러 두 줄이 되지 않게
+      const response = await api("POST", "/api/index/parse/issue", { doc_id: doc.doc_id, chunk_no: chunk.no, kind: select.value, note: note.value });
+      if (response.status !== 200) {
+        save.disabled = false;
+        result.className = "bad";
+        result.textContent = response.data.error || "적지 못했습니다";
+        return;
+      }
+      const saved = response.data.text_saved ? "청크 글 앞부분과 메모도 남겼습니다" : "문서 글과 메모는 남기지 않았습니다";
+      form.replaceChildren(make("span", "muted", "적었습니다: " + kinds[select.value] + " · " + saved), open);
+    });
+    form.replaceChildren(select, note, save, button("취소", "secondary", function () { form.replaceChildren(open); }), result);
+    select.focus();
+  });
+  form.appendChild(open);
+  return form;
 }
 
 // 빼기 전에 한 번 더 물음

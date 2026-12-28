@@ -21,8 +21,11 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from da_core import AgentResult, PortError, ToolCallRecord, canonical_path, degraded_text, is_network_path, is_same_or_under, nfc
+from da_tool_document.read_block import file_hash              # [bong][2026-12-28] DA-032
 
 from ..config import av_settings, media_settings, store_backend
+from ..parse_issues import ISSUE_KINDS, ParseIssueBook        # [bong][2026-12-28] DA-032
+from ..parse_view import cut_view, index_hash_now, make_view
 from ..policy import is_tool_blocked, locked_mark
 from .fetch_url import FetchError, UrlFetcher
 from .media_settings import search_settings
@@ -42,6 +45,8 @@ STATUS_CACHE_SEC = 10                   # 서버 상태를 다시 묻는 간격
 STATUS_TIMEOUT_SEC = 5
 PROGRESS_PATTERN = re.compile(r"^(\d+)/(\d+)  (.*)$", re.DOTALL)
 READ_BYTES = 1024 * 1024
+PARSE_TIMEOUT_SEC = 180                 # [bong][2026-12-28] 파싱 보기가 기다리는 시간 (스캔 PDF 는 글자 인식이 오래 걸림, DA-032)
+MAX_PARSE_CHUNKS = 200                  # 파싱 보기가 한 번에 보낼 청크 수의 상한
 NOT_FOUND = "찾을 수 없습니다"             # 없는 것과 볼 수 없는 것을 같은 말로 (FR-007)
 
 
@@ -57,8 +62,9 @@ class MediaDesk:
     #------------------------------------------------------------------
     # 클래스 초기화
     # -in : store = UniStore (저장 방식이 다르면 쓰지 않음), config = 설정, groups = 볼 수 있는 값들, recorder = JsonlRecorder
+    # -option : parser = StructDocParser (파싱 보기에 씀) [bong][2026-12-28] DA-032
     #------------------------------------------------------------------
-    def __init__(self, store, config:dict, groups:list[str], recorder):
+    def __init__(self, store, config:dict, groups:list[str], recorder, parser=None):
         self.store = store
         self.config = config
         self.groups = groups
@@ -79,6 +85,10 @@ class MediaDesk:
         self._fetch_task:asyncio.Task | None = None
         self._stop = threading.Event()
         self._file_search = asyncio.Lock()                          # 파일로 찾기는 한 번에 하나 (처리기 · 모델이 무거움)
+        self.parser = parser                                        # [bong][2026-12-28] DA-032
+        self.issue_book = ParseIssueBook(config)
+        self._parse_lock = asyncio.Lock()                           # 파싱 보기도 한 번에 하나
+        self._parsed:tuple | None = None                            # 마지막으로 읽은 문서 (열쇠, ParsedDoc, 파일 지문) => [더 보기]마다 다시 읽지 않게
         self._servers:list = []
         self._servers_at = 0.0
 
@@ -348,6 +358,105 @@ class MediaDesk:
         return {"url": f'/play/{ticket}', "media_type": self.tickets.open(ticket)[1], "is_rough": is_rough}
 
     #######################################################################################################
+    # [bong][2026-12-28] 파싱 보기 · 문제 표시 (DA-032) => 원본을 다시 읽어 파서가 어떻게 자르는지 보임. 색인은 바꾸지 않음
+    #######################################################################################################
+    #------------------------------------------------------------------
+    # 파싱 보기
+    # -in : doc_id = 'd_…', offset = 0, limit = 50
+    # -out: make_view 결과 (청크는 잘라서) + 'offset' · 'issue_kinds' (문제 종류 → 화면 이름)
+    #------------------------------------------------------------------
+    async def parse_view(self, doc_id:str, offset:int=0, limit:int=50)->dict:
+        start_time = time.monotonic()
+        if offset < 0 or not 1 <= limit <= MAX_PARSE_CHUNKS:
+            raise DeskError(f'offset 은 0 이상, limit 은 1 ~ {MAX_PARSE_CHUNKS} 이어야 합니다')
+        try:
+            view, _, _ = await self._read_view(doc_id)
+        except DeskError:
+            self._record_parse(name="web_parse_view", doc_id=doc_id, count=0, ok=False, start_time=start_time)
+            raise
+        self._record_parse(name="web_parse_view", doc_id=doc_id, count=view["chunk_count"], ok=True, start_time=start_time)
+        return {**cut_view(view=view, offset=offset, limit=limit), "offset": offset, "issue_kinds": ISSUE_KINDS}
+
+    # 문제 표시 -in : chunk_no = 3, kind = 'table_broken', note = '칸 합침'
+    async def mark_parse_issue(self, doc_id:str, chunk_no:int, kind:str, note:str="")->dict:
+        start_time = time.monotonic()
+        view, path, file_sha256 = await self._read_view(doc_id)
+        try:
+            await asyncio.to_thread(self.issue_book.add, view, path, file_sha256, chunk_no, kind, "web", note)
+        except ValueError as e:
+            raise DeskError(str(e)) from e
+        except OSError as e:
+            raise DeskError(f'기록하지 못했습니다: {e.strerror}', status=500) from e
+        self._record_parse(name="web_parse_issue", doc_id=doc_id, count=1, ok=True, start_time=start_time)
+        return {"ok": True, "text_saved": self.issue_book.save_text}
+
+    #------------------------------------------------------------------
+    # 볼 수 있는 문서인지 확인하고 원본을 다시 읽기 -out: (자르지 않은 보기, 실제 경로, 파일 지문)
+    #------------------------------------------------------------------
+    async def _read_view(self, doc_id:str)->tuple[dict, str, str]:
+        # 1) 볼 수 있는 문서인지 => 색인에 있고, 보기 범위 안이고, 허락한 폴더 안
+        self.check_on()
+        if doc_id.startswith("m_"):                                 # 문서중앙화 문서는 이 컴퓨터에 원본이 없음 (있는지 없는지는 알리지 않음)
+            raise DeskError("문서중앙화 문서는 파싱 보기를 할 수 없습니다", status=403)
+        document = await self.visible_document(doc_id)
+        if document["kind"] not in COLUMNS["document"]:
+            raise DeskError("글 문서만 파싱 보기를 할 수 있습니다", status=415)
+        if self.is_indexing():
+            raise DeskError("색인이 끝난 뒤에 눌러 주세요", status=409)
+        path = await asyncio.to_thread(self._original_path, document["path"])
+
+        # 2) 읽기 => 그사이 파일이 바뀌지 않았으면 앞에서 읽은 것을 그대로
+        async with self._parse_lock:
+            parsed, file_sha256 = await self._parse_original(path)
+
+        # 3) 색인 당시와 파서 · 설정이 같은지
+        def build()->dict:
+            hash_now = index_hash_now(parser=self.parser, config=self.config, groups=document["groups"])
+            return make_view(parsed=parsed, parser_version=self.parser.version(), chunk_fingerprint=self.parser.fingerprint(),
+                             hash_now=hash_now, hash_then=document.get("index_hash"))
+        try:
+            return await asyncio.to_thread(build), path, file_sha256
+        except PortError as e:
+            raise DeskError(f'파서를 쓸 수 없습니다: {e.message}', status=502) from e
+
+    # 원본 파일의 실제 경로 (화면에서 올려 보관한 파일은 허락한 폴더 밖이어도 됨)
+    def _original_path(self, path:str)->str:
+        missing = DeskError("원본 파일이 없어 다시 읽을 수 없습니다", status=404)
+        if self.uploads.is_kept(path):
+            real_path = path
+        else:
+            try:
+                real_path = self.allowed_path(path)
+            except DeskError as e:
+                raise missing if e.status == 404 else e
+        if not os.path.isfile(real_path):
+            raise missing
+        return real_path
+
+    async def _parse_original(self, path:str)->tuple:
+        if self.parser is None:
+            raise DeskError("파서가 없어 파싱 보기를 할 수 없습니다", status=409)
+        try:
+            state = os.stat(path)
+            key = (path, state.st_mtime_ns, state.st_size)
+            if self._parsed is not None and self._parsed[0] == key:
+                return self._parsed[1], self._parsed[2]
+            file_sha256 = await asyncio.to_thread(file_hash, path)
+            parsed = await asyncio.wait_for(self.parser.parse(path), timeout=PARSE_TIMEOUT_SEC)
+        except TimeoutError as e:
+            raise DeskError(f'{PARSE_TIMEOUT_SEC}초 안에 다 읽지 못했습니다. 터미널에서 deepagent parse 로 보세요', status=502) from e
+        except PortError as e:
+            raise DeskError(f'문서를 읽지 못했습니다: {e.message}', status=502) from e
+        except OSError as e:
+            raise DeskError(f'파일을 열 수 없습니다: {e.strerror}', status=502) from e
+        self._parsed = (key, parsed, file_sha256)
+        return parsed, file_sha256
+
+    # 실행 이력에는 이름과 결과 수만 (FR-011)
+    def _record_parse(self, name:str, doc_id:str, count:int, ok:bool, start_time:float):
+        self.record(name=name, args={"doc_id": doc_id}, ok=ok, start_time=start_time, result_count=count)
+
+    #######################################################################################################
     # 색인 작업
     #######################################################################################################
     def is_indexing(self)->bool:
@@ -557,9 +666,10 @@ class MediaDesk:
     # 기록 · 끝내기
     #######################################################################################################
     # 실행 이력에 한 줄 (FR-020) => 인자 값은 [trace].save_text 가 켜졌을 때만 남음 (기록기가 이름만 남김)
-    def record(self, name:str, args:dict, ok:bool, start_time:float):
+    # [bong][2026-12-28] -option : result_count = 결과 수 (DA-032)
+    def record(self, name:str, args:dict, ok:bool, start_time:float, result_count:int=0):
         elapsed_sec = round(time.monotonic() - start_time, 2)
-        call = ToolCallRecord(name=name, args=args, ok=ok, elapsed_sec=elapsed_sec)
+        call = ToolCallRecord(name=name, args=args, ok=ok, elapsed_sec=elapsed_sec, result_count=result_count)
         result = AgentResult(run_id=uuid4().hex[:12], status="ok" if ok else "error", tool_calls=[call], elapsed_sec=elapsed_sec)
         self.recorder.write(question="", result=result, source="web")
 

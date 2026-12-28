@@ -11,7 +11,7 @@
 import os
 from typing import Callable
 
-from da_adapters import (JevJudge, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
+from da_adapters import (JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
                          UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
@@ -231,6 +231,20 @@ class App:
         return VideoSceneReader(ffmpeg=av_settings(self.config)["ffmpeg"], base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""),
                                 frames=look["frames"], max_side=look["max_side"], span_sec=look["around_sec"], timeout_sec=look["timeout_sec"])
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-28] 서식 문서 항목 추출에 줄 포트 (DA-031) => 켜져 있을 때만. 주소가 사내인지는 config.py 가 이미 봄
+    # -out: {'field_reader': …, 'extract_desk': …} | {}
+    #------------------------------------------------------------------
+    def make_extract_ports(self)->dict:
+        if "extract" not in self.config["tools"]["enabled"]:
+            return {}
+        from .extract_desk import AppExtractDesk
+        settings = self.config["tools"]["extract"]
+        llm = self.config["llm"]
+        reader = LlmFieldReader(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""),
+                                json_mode=settings.get("json_mode", "auto"))
+        return {"field_reader": reader, "extract_desk": AppExtractDesk(settings=settings, notify=self.notify)}
+
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
     def load_blocks(self, without:list[str] | None=None, read_only:bool=False)->list:
@@ -244,12 +258,17 @@ class App:
         # [bong][2026-12-27] 예약 실행 · MCP 서버에는 동영상 장면 보기를 주지 않음 (DA-030 FR-014)
         if read_only and "media" in tools_config:
             tools_config = {**tools_config, "media": {**tools_config["media"], "look": {"enabled": False}}}
+        # [bong][2026-12-28] 표 저장 도구도 주지 않음 (DA-031 FR-012)
+        if read_only and "extract" in tools_config:
+            tools_config = {**tools_config, "extract": {**tools_config["extract"], "can_save": False}}
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
                  "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
                  "grade_checker": self.document_grade_checker}
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
             ports["media_search"] = self.retriever
             ports["scene_reader"] = self.make_scene_reader()        # [bong][2026-12-27] DA-030
+        if "extract" in tools_config["enabled"]:            # [bong][2026-12-28] DA-031
+            ports.update(self.make_extract_ports())
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
         return load_blocks(tools_config=tools_config, ports=ports, groups=groups, index_groups=index_groups,

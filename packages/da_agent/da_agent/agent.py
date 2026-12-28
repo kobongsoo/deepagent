@@ -301,6 +301,7 @@ class DocAgent:
         result.memory_chars, result.memory_hash = len(memory.text), memory.digest
         scope = RunScope(question=question if topic is None else topic, memory_text=memory.text)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
         scope.answer_stream = stream
+        scope.session_id, scope.shows_tables = session_id, True             # [bong][2026-12-28] DA-031
         scope_token = RUN_SCOPE.set(scope)
         start_time = time.monotonic()
         state:dict | None = None
@@ -344,10 +345,27 @@ class DocAgent:
             RUN_SCOPE.reset(scope_token)
 
         self._fill_result(result=result, scope=scope)
+        await self._append_tables(state=state, session_id=session_id, result=result, scope=scope)      # [bong][2026-12-28] DA-031
         if stream is not None:                              # [bong][2026-12-23] 화면의 글을 결과와 같게 (DA-019 FR-004)
             stream.show(result.answer if result.status != "error" else "")
         result.elapsed_sec = round(time.monotonic() - start_time, 1)
         return result
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-28] 도구가 만든 표를 답 아래에 그대로 붙이기 (DA-031)
+    # => 모델이 표를 다시 쓰면 금액 · 이름이 바뀌거나 길이 상한에서 잘릴 수 있어, 값이 든 표는 프로그램이 붙임
+    # => 인용 · 값 검사가 끝난 뒤에 붙임 (표의 값은 도구가 이미 원문과 견줌). 대화 기록에도 넣어 다음 질문이 같은 답을 봄
+    #------------------------------------------------------------------
+    async def _append_tables(self, state:dict | None, session_id:str, result:AgentResult, scope:RunScope):
+        if len(scope.answer_tables) == 0 or result.status == "error":
+            return
+        draft_answer = result.draft_answer                  # 초안 칸은 답 고쳐 쓰기의 것이라 그대로 둠
+        answer = "\n\n".join([result.answer] + list(scope.answer_tables.values()))
+        if state is None:                                   # 시간 상한 => 끝난 답이 대화 기록에 없음
+            result.answer = answer
+            return
+        await self._replace_answer(answer=answer, messages=state["messages"], session_id=session_id, result=result)
+        result.draft_answer = draft_answer
 
     #------------------------------------------------------------------
     # [bong][2026-12-23] 답을 고르는 중에 멈췄을 때 대화 기록의 초안 지우기 (DA-019 FR-006)

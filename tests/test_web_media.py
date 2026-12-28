@@ -63,9 +63,11 @@ class _MediaHandler(BaseHTTPRequestHandler):
 class Recorder:                                         # 실행 기록 대신
     def __init__(self):
         self.rows:list = []
+        self.calls:list = []
 
     def write(self, question, result, source="", **_options):
         self.rows.append((result.tool_calls[0].name, result.status, source))
+        self.calls.append(result.tool_calls[0])                  # [bong][2026-12-28] DA-032
 
 
 #----------------------------------------------------------------------
@@ -77,7 +79,7 @@ class Web:
         self.recorder = Recorder()
         self.app = App(config=config, notify=lambda _text: None)
         self.store = self.app.store
-        self.desk = MediaDesk(store=self.store, config=config, groups=groups, recorder=self.recorder)
+        self.desk = MediaDesk(store=self.store, config=config, groups=groups, recorder=self.recorder, parser=self.app.parser)
         hub = WebHub(approval_timeout_sec=5, recorder=self.recorder, connection_of=lambda: "")
 
         async def no_evidence(_evidence):
@@ -694,3 +696,78 @@ async def test_evidence_shows_looked_times(make_web, tmp_path):
         assert "looked_ms" not in hidden and hidden["text"] == ""
     async with make_web(groups=["영업"]) as web:
         assert (await web.post("/api/play", doc_id=doc_id)).status_code == 404 and web.desk.tickets.tickets == {}
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-28] 파싱 보기 · 문제 표시 (DA-032)
+#----------------------------------------------------------------------
+async def parse_of(web, doc_id, **options):
+    return await web.client.get("/api/index/parse", params={"doc_id": doc_id, **options})
+
+
+async def test_parse_view(make_web, media_config, tmp_path):
+    media_config["trace"]["dir"] = str(tmp_path / "logs")
+    sections = "\n\n".join(f'## 제{number}조\n\n' + f'{number}번째 조항의 글이다. ' * 60 for number in range(1, 71))
+    (tmp_path / "자료" / "긴글.md").write_text(f'# 긴글\n\n{sections}\n\n| 지역 | 금액 |\n|---|---|\n| 서울 | 9만원 |\n', encoding="utf-8")
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        documents = await web.documents()
+        doc_id = documents["긴글"]["doc_id"]
+        first = (await parse_of(web, doc_id)).json()
+        assert first["chunk_count"] == documents["긴글"]["chunks"] > 50 and len(first["chunks"]) == 50 and first["same_as_index"] is True
+        rest = (await parse_of(web, doc_id, offset=50, limit=200)).json()
+        numbers = [chunk["no"] for chunk in first["chunks"] + rest["chunks"]]
+        assert numbers == list(range(first["chunk_count"])) and [chunk["no"] for chunk in rest["chunks"] if chunk["has_table"]] == [numbers[-1]]
+        # 이력에는 이름과 청크 수만 (FR-011)
+        call = web.recorder.calls[-1]
+        assert (call.name, call.result_count, list(call.args)) == ("web_parse_view", first["chunk_count"], ["doc_id"])
+        # 문제 표시 => 글은 남지 않음
+        assert first["issue_kinds"]["table_broken"] == "표 깨짐"
+        answer = await web.post("/api/index/parse/issue", doc_id=doc_id, chunk_no=3, kind="table_broken", note="비밀 메모")
+        assert answer.json() == {"ok": True, "text_saved": False}
+        row = json.loads((tmp_path / "logs" / "parse_issues.jsonl").read_text(encoding="utf-8"))
+        assert (row["file_name"], row["chunk_no"], row["source"], row["note_len"]) == ("긴글.md", 3, "web", 5) and "비밀" not in str(row) and "조항" not in str(row)
+        for wrong in [{"chunk_no": 9999, "kind": "other"}, {"chunk_no": 3, "kind": "엉뚱"}, {"chunk_no": "3", "kind": "other"}, {"chunk_no": 3, "kind": "other", "note": "가" * 1001}]:
+            assert (await web.post("/api/index/parse/issue", doc_id=doc_id, **wrong)).status_code == 400
+        for wrong in [{"offset": "-1"}, {"limit": "0"}, {"limit": "9999"}, {"limit": "가"}]:
+            assert (await parse_of(web, doc_id, **wrong)).status_code == 400
+    # 색인한 뒤 청킹 설정을 바꾸면 알림 (FR-010)
+    media_config["parser"]["chunk"]["tokens"] = 128
+    async with make_web() as web:
+        assert (await parse_of(web, doc_id)).json()["same_as_index"] is False
+
+
+# 볼 수 없는 것 => 모두 거절 (SC-005)
+async def test_parse_view_refuses(make_web, media_config, tmp_path):
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        documents = {title: row["doc_id"] for title, row in (await web.documents()).items()}
+        assert (await parse_of(web, documents["회의"])).status_code == 415
+        # 색인 중이면 기다리게
+        web.desk.is_indexing = lambda: True
+        assert (await parse_of(web, documents["규정"])).status_code == 409
+        del web.desk.is_indexing
+        # 원본이 사라짐
+        (tmp_path / "자료" / "규정.md").rename(tmp_path / "자료" / "옮김.md")
+        gone = await parse_of(web, documents["규정"])
+        assert gone.status_code == 404 and gone.json()["error"] == "원본 파일이 없어 다시 읽을 수 없습니다"
+        (tmp_path / "자료" / "옮김.md").rename(tmp_path / "자료" / "규정.md")
+        unknown = [await parse_of(web, doc_id) for doc_id in ["d_없음", "", "../규정"]]
+        assert {(answer.status_code, answer.json()["error"]) for answer in unknown} == {(404, "찾을 수 없습니다")}
+        for doc_id in ["m_1234", "m_없음"]:
+            assert (await parse_of(web, doc_id)).status_code == 403
+    # 보기 범위 밖 => 없는 문서와 같은 말
+    async with make_web(groups=["인사팀"]) as web:
+        for answer in [await parse_of(web, documents["규정"]), await web.post("/api/index/parse/issue", doc_id=documents["규정"], chunk_no=0, kind="other")]:
+            assert (answer.status_code, answer.json()["error"]) == (404, "찾을 수 없습니다")
+    # 허락한 폴더가 바뀌어 밖이 된 문서 · 원본 자리에 놓인 바깥 바로가기
+    outside = tmp_path / "밖.md"
+    outside.write_text("밖의 비밀", encoding="utf-8")
+    (tmp_path / "자료" / "규정.md").unlink()
+    (tmp_path / "자료" / "규정.md").symlink_to(outside)
+    async with make_web() as web:
+        answer = await parse_of(web, documents["규정"])
+        assert answer.status_code == 403 and "비밀" not in answer.text
+    media_config["web"]["search"]["index_roots"] = [str(tmp_path / "다른곳")]
+    async with make_web() as web:
+        assert (await parse_of(web, documents["규정"])).status_code == 403

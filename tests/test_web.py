@@ -510,6 +510,12 @@ def test_static_never_parses_html():
         assert dangerous not in script, dangerous
 
 
+# [bong][2026-12-28] 답의 표는 표 요소로 (DA-031). 화면 모양은 브라우저로 확인했고, 여기서는 코드가 있는지만 봄
+def test_answer_table_is_drawn():
+    script = _static_texts()["app.js"]
+    assert 'make("table", "answer-table")' in script and "TABLE_RULE_PATTERN.test" in script
+
+
 def test_static_calls_no_external_address():
     for name, text in _static_texts().items():
         assert re.search(r"https?://", text) is None, name                # 외부 주소 없음

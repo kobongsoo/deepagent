@@ -1,0 +1,24 @@
+#----------------------------------------------------------------------
+# 칸 목록 "계약서" (DA-031) — "계약서 칸으로 뽑아 줘" 라고 하면 씀
+# - 이 파일을 복사해 청구서.yaml 처럼 이름을 바꾸면 칸 목록이 하나 더 생긴다
+# - kind : money(금액) · date(날짜) · period(기간) · person(사람) · text(글)
+#----------------------------------------------------------------------
+description: 용역 · 물품 계약서
+fields:
+  - name: 계약금액
+    kind: money
+    aliases: [계약대금, 용역대금, 총 계약금액]
+    description: 계약 전체의 금액 (선금 · 잔금처럼 나눠 내는 금액이 아님)
+    required: true
+  - name: 계약기간
+    kind: period
+    aliases: [용역기간, 이행기간, 납품기간]
+    required: true
+  - name: 계약상대자
+    kind: text
+    aliases: [수급인, 공급자, 을]
+    description: 일을 맡는 쪽의 회사 이름
+  - name: 담당자
+    kind: person
+    aliases: [을의 담당자, 업무 담당자]
+    description: 일을 맡는 쪽(을)의 업무 담당자. 대표자 · 맡기는 쪽(갑)의 담당자는 아님

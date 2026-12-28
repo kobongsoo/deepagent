@@ -8,6 +8,7 @@
 #          .venv/bin/deepagent sessions [rm 출장]          (저장된 대화 보기 · 지우기)
 #          .venv/bin/deepagent ask --connect "내 문서함에 뭐 있어?"   (문서중앙화에 연결해 묻기)
 #          .venv/bin/deepagent status | tools | doctor
+#          .venv/bin/deepagent parse 규정집.hwp [--issue 3 --kind table_broken] | parse --issues   (파서가 읽고 자른 결과 보기, DA-032)
 #          .venv/bin/deepagent mcp serve                  (다른 AI 클라이언트에 검색 도구 내주기, DA-017)
 #          .venv/bin/deepagent recipe run 규정근거확인 "건강지원"   (적힌 도구 · 단계로만, DA-013)
 #          .venv/bin/deepagent memory [show | edit | rm | path]   (질문마다 읽을 내 지침, DA-016)
@@ -106,6 +107,15 @@ def _make_parser()->argparse.ArgumentParser:
     commands.add_parser("status", parents=[common], help="색인된 문서 보기")
     commands.add_parser("tools", parents=[common], help="켜진 도구 보기")
     commands.add_parser("doctor", parents=[common], help="서버 · DB · 파서 점검")
+    # [bong][2026-12-28] 파싱 결과 보기 · 문제 표시 (DA-032, DA-001 T017) => 파서만 열므로 서버 · DB 가 꺼져 있어도 됨
+    parse_parser = commands.add_parser("parse", parents=[common], help="파서가 문서를 어떻게 읽고 잘랐는지 보기 (서버 없이)")
+    parse_parser.add_argument("path", nargs="?", default="", help="볼 파일 ([tools.read].read_roots 안)")
+    parse_parser.add_argument("--markdown", action="store_true", help="자르기 전 문서 전체를 Markdown 으로")
+    parse_parser.add_argument("--limit", type=int, default=0, help="앞 청크 몇 개만 (기본 0 = 모두)")
+    parse_parser.add_argument("--issue", type=int, default=None, help="이 번호의 청크에 문제가 있다고 적어 둠 (--kind 와 함께)")
+    parse_parser.add_argument("--kind", default="", help="문제 종류: table_broken · text_missing · order_wrong · bad_split · wrong_heading · garbled · other")
+    parse_parser.add_argument("--note", default="", help="메모 (기본은 글자 수만 남김 — [parse_issues].save_text)")
+    parse_parser.add_argument("--issues", action="store_true", help="적어 둔 문제 모아 보기")
 
     # [bong][2026-12-25] DA-025 : 고른 창을 보고 누를 곳을 표시 (직접 누르지 않음)
     guide_parser = commands.add_parser("guide", parents=[common], help="프로그램 창을 보고 누를 곳을 표시 (윈도우, 직접 누르지 않음)")
@@ -125,8 +135,8 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
-    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe"],
-                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029)")
+    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse"],
+                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029), parse 면 파싱 보기만 (DA-032)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
     # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
@@ -963,7 +973,7 @@ class Commands:
             hub.recipes = WebRecipes(config=self.config, make_agent=make_recipe_agent)
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
-            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
+            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder, parser=self.app.parser)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
             compare_desk = CompareDesk(config=self.config, recorder=hub.recorder)       # [bong][2026-12-25] 비교 탭 (DA-027)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk)
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
@@ -1168,6 +1178,9 @@ def _main(args)->int:
         if args.command == "memory":                     # [bong][2026-12-23] 지침 파일만 봄 (DA-016)
             from .memory_cli import run_memory
             return run_memory(config=config, args=args, read_yes=_read_yes)
+        if args.command == "parse":                      # [bong][2026-12-28] 파서만 엶 (DA-032)
+            from .parse_cli import run_parse
+            return run_parse(config=config, args=args, recorder=_make_recorder(config))
         is_schedule_admin = args.command == "schedule" and args.schedule_command != "run"
         if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
             return _schedule_admin(config=config, args=args)

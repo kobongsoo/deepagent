@@ -43,7 +43,8 @@ TOP_KEYS = ["version", "name", "fixed"] + list(SECTION_KEYS)
 STANDARD_BLOCKS = {"rag": "RagToolBlock", "index": "IndexToolBlock", "shell": "ShellToolBlock", "read": "ReadToolBlock",
                    "create": "CreateToolBlock", "mpower": "MpowerToolBlock", "mpower_save": "MpowerSaveBlock",
                    "grade": "GradeToolBlock",          # [bong][2026-12-23] DA-018
-                   "media": "MediaToolBlock"}          # [bong][2026-12-24] UI-001 2단계
+                   "media": "MediaToolBlock",          # [bong][2026-12-24] UI-001 2단계
+                   "extract": "ExtractToolBlock"}      # [bong][2026-12-28] DA-031
 SECRET_WORDS = ["uri", "key", "secret", "password", "token"]     # 이런 말이 든 키의 값은 화면에 보이지 않음 (비밀번호가 들 수 있음)
 
 

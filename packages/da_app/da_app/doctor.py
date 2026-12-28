@@ -117,6 +117,19 @@ async def _check_look(app:App)->str:
     return f'{detail} · 한 번에 {look["frames"]}장 · 질문 하나에 {look["max_looks"]}번까지'
 
 
+# [bong][2026-12-28] 서식 문서 항목 추출 (DA-031 FR-013) — 칸 목록 수와 틀린 파일
+async def _check_extract(app:App)->str:
+    if "extract" not in app.config["tools"]["enabled"]:
+        reason = app.config["tools"].get("extract", {}).get("off_reason", '[tools].enabled 에 "extract" 가 없음')
+        return f'꺼짐 ({reason})'
+    for loaded in app.load_blocks():
+        if loaded.info.name == "extract":
+            names = " · ".join(loaded.block.schemas)
+            saves = "엑셀 저장 됨" if loaded.block.can_save else "엑셀 저장 꺼짐 ([tools.create])"
+            return f'칸 목록 {len(loaded.block.schemas)}개{f" ({names})" if names else ""} · {saves}'
+    return "꺼짐"
+
+
 async def _check_parser(app:App)->str:
     return f'struct_docparse {app.parser.version()}'
 
@@ -297,7 +310,7 @@ async def _check_guide_elements(app:App)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("동영상 장면 보기", _check_look), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
     checks.append(("프로그램 레시피", _check_app_recipe))       # [bong][2026-12-25] DA-029

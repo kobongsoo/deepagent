@@ -501,6 +501,7 @@ class RunGuard(AgentMiddleware):
         record.set_grade(grade)                                     # [bong][2026-12-23] DA-015
         if provenance is not None:                                  # [bong][2026-12-25] DA-023
             record.provenance = dict(provenance.origins)
+        record.extraction = scope.take_extraction()                 # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 개수 (DA-031)
         scope.tool_calls.append(record)
         for degraded_name in scope.take_new_degraded():      # [bong][2026-12-25] 검색 서버가 안 되면 답이 다 되기 전에 바로 알림
             self.notify(f'       {degraded_line(degraded_name)}')

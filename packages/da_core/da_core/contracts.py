@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field, model_serializer      # pip install pydan
 
 __all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "MediaFile", "SceneView", "DocumentText", "Evidence",
            "IndexFailure", "IndexReport", "MpowerState", "time_range", "clock_text",
-           "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult"]
+           "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult",
+           "FieldDef", "FieldSchema", "FieldValue", "DocExtraction", "ExtractionTable"]       # [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
 
 
 #######################################################################################################
@@ -319,6 +320,7 @@ class ToolCallRecord(BaseModel):
     ok:bool = True
     elapsed_sec:float = 0.0
     result_chars:int = 0
+    result_count:int = 0                        # [bong][2026-12-28] 결과 수 — 파싱 보기의 청크 수 (DA-032, 0 이면 기록에 칸 없음)
     approval:Literal["none", "approved", "rejected_user", "rejected_no_approver", "unknown"] = "none"     # [bong][2026-12-21] DA-008
     # [bong][2026-12-23] 저장 전 등급 검사 (DA-015) => 검사하지 않은 호출이면 아래 네 칸은 기록에 나오지 않음
     grade:str = ""                              # 'C' | 'S' | 'O' | 'unknown' | 'skipped'
@@ -326,6 +328,7 @@ class ToolCallRecord(BaseModel):
     grade_checked_chars:int = 0
     grade_keywords:list[str] = []               # [trace].save_text = true 일 때만 기록
     reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음)
+    extraction:dict = {}                        # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 문서 수 · 결과 개수만 (DA-031, 다른 도구면 기록에 칸 없음. 뽑은 값은 여기에 넣지 않음)
     provenance:dict[str, str] = {}              # [bong][2026-12-25] 칸 이름 → 출처 {'file_name': 'document'} (DA-023, 검사하지 않았으면 기록에 칸 없음. 값은 남기지 않음)
 
     # 검사 결과 옮겨 적기 (None 이면 그대로)
@@ -347,6 +350,10 @@ class ToolCallRecord(BaseModel):
             row.pop("reason", None)
         if len(self.provenance) == 0:           # [bong][2026-12-25] DA-023
             row.pop("provenance", None)
+        if self.result_count == 0:              # [bong][2026-12-28] DA-032
+            row.pop("result_count", None)
+        if len(self.extraction) == 0:           # [bong][2026-12-28] DA-031
+            row.pop("extraction", None)
         return row
 
 
@@ -384,3 +391,62 @@ class AgentResult(BaseModel):
     run_id:str = ""
     memory_chars:int = 0                        # [bong][2026-12-23] 지시문에 넣은 사용자 지침의 글자 수 · 지문 (DA-016)
     memory_hash:str = ""
+
+
+#######################################################################################################
+# [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
+#######################################################################################################
+# 뽑을 칸 하나
+class FieldDef(BaseModel):
+    name:str                                    # '계약금액'
+    description:str = ""                        # '부가세를 뺀 금액' (모델에 함께 줌)
+    aliases:list[str] = []                      # 문서에서 달리 부르는 이름 ['계약대금', '용역대금']
+    kind:Literal["money", "date", "period", "person", "text"] = "text"      # 원문 대조 방법을 정함
+    required:bool = False                       # True 면 찾지 못했을 때 확인 칸에 알림
+    multiple:bool = False                       # True 면 값 여러 개를 모두 적음
+
+
+# 칸 목록 (파일에서 읽었거나 사용자가 말로 준 것)
+class FieldSchema(BaseModel):
+    name:str                                    # '계약서' ('' 이면 말로 준 임시 목록)
+    description:str = ""
+    fields:list[FieldDef]
+
+
+# 뽑은 값 하나와 근거
+class FieldValue(BaseModel):
+    field:str                                   # 칸 이름
+    value:str = ""                              # 문서에 적힌 글
+    status:Literal["ok", "check", "missing"] = "missing"        # 맞음(원문에 있음) · 확인 필요(원문에서 찾지 못함) · 찾지 못함
+    doc_title:str = ""
+    page_from:int | None = None                 # 쪽은 PDF 만 있음
+    page_to:int | None = None
+    path:list[str] = []                         # 절 경로 ['제2장 대금', '제3조 (계약금액)']
+    chunk_no:int | None = None                  # 근거 조각 번호
+    note:str = ""                               # '원문에서 찾지 못함' · '값이 2개'
+
+
+# 문서 하나의 결과
+class DocExtraction(BaseModel):
+    source:str                                  # 파일 경로 또는 'd_…'
+    title:str
+    values:list[FieldValue] = []
+    warnings:list[str] = []                     # 'OCR 부분 10/37쪽 (상한)' · 읽기 실패 까닭
+    failed:bool = False                         # True 면 이 문서는 읽지 못함
+
+
+# 한 번 뽑은 결과 전체 (칸 이름은 pydantic 의 schema 와 겹치지 않게 field_schema)
+class ExtractionTable(BaseModel):
+    field_schema:FieldSchema
+    docs:list[DocExtraction] = []
+
+    # 결과 개수 -out: {'ok': 12, 'check': 2, 'missing': 1, 'failed': 0}
+    def counts(self)->dict[str, int]:
+        result = {"ok": 0, "check": 0, "missing": 0, "failed": 0}
+        for doc in self.docs:
+            if doc.failed:
+                result["failed"] += 1
+                continue
+            for value in doc.values:
+                result[value.status] += 1
+        return result

@@ -60,6 +60,20 @@ class RunScope:
     answer_stream:object | None = None                              # 만들어지는 답을 받을 곳 (None 이면 흘리지 않음)
     search_check:asyncio.Task | None = None                         # 앞당겨 부른 '문서를 찾아볼 질문인지' 판정 => 답을 고를 때 그대로 씀
 
+    #==============================================================
+    # [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
+    #==============================================================
+    session_id:str = ""                                             # 이 질문이 속한 대화 => 다음 질문의 '방금 뽑은 표 저장' 이 다른 대화의 표를 쓰지 않게
+    shows_tables:bool = False                                       # True = 답 아래에 표를 그대로 붙여 주는 실행 (에이전트). MCP 는 False
+    answer_tables:dict[str, str] = field(default_factory=dict)      # 답 아래에 그대로 붙일 표 {무엇을 뽑았는지: 표 글} => 모델이 값을 다시 쓰지 않게
+    extraction_note:dict = field(default_factory=dict)              # 방금 끝난 추출의 칸 이름 · 개수 => 가드가 꺼내 기록
+
+    # 추출 도구가 남긴 개수 (없으면 {}, 한 번 꺼내면 지움)
+    def take_extraction(self)->dict:
+        note = self.extraction_note
+        self.extraction_note = {}
+        return note
+
     # 찾은 조각 적기 (같은 조각 · 같은 본문은 한 번만)
     def add_hits(self, hits:list[SearchHit]):
         for hit in hits:

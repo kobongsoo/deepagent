@@ -9,7 +9,7 @@ from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, Index
                         MpowerSnapshot, ParsedDoc, SceneView, SearchHit, SearchResult, SimilarResult)
 
 __all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "SceneReader", "DocIndexer", "MpowerReader",
-           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker"]
+           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker", "FieldReader", "ExtractDesk"]
 
 
 # 문서 파서 — 파일 → Markdown + 청크
@@ -119,3 +119,21 @@ class MpowerGate(Protocol):
 # [bong][2026-12-23] 저장할 글의 보안 등급 미리 보기 (DA-015) — 실패해도 예외 대신 grade='unknown'
 class GradeChecker(Protocol):
     async def check(self, text:str, client_ref:str="")->GradeNote: ...
+
+
+# [bong][2026-12-28] 문서 조각에서 칸의 값을 JSON 으로 받기 (DA-031). 실패하면 PortError, JSON 이 두 번 깨지면 {}가 아니라 PortError
+class FieldReader(Protocol):
+    # chunks = ['[1] …', …], schema = 받을 JSON 의 모양(JSON Schema), rules = 지시문 -out: {'계약금액': [{'value': …, 'chunk': 1}]}
+    async def read(self, chunks:list[str], schema:dict, rules:str, timeout_sec:float)->dict: ...
+
+
+# [bong][2026-12-28] 추출 블록이 쓰는 파일 · 저장 · 값 견주기 (DA-031)
+# => 다른 블록에 이미 있는 규칙(읽기 폴더 · 덮어쓰기 없음 · 금액 표기)을 조립기가 묶어 줌. 블록끼리 서로 import 하지 않게
+class ExtractDesk(Protocol):
+    def find_files(self, target:str)->tuple[list[str], str]: ...                # (읽어도 되는 파일들, 못 찾은 까닭)
+    def content_hash(self, path:str)->str: ...
+    def check_name(self, file_name:str)->tuple[str, str, str]: ...              # (저장할 이름, 전체 경로, 거부 이유)
+    def save_table(self, name:str, markdown:str)->str: ...                      # 저장한 경로 (같은 이름이 있으면 FileExistsError)
+    def value_facts(self, text:str)->list: ...                                  # 뽑은 값 속의 금액 · 날짜 · 퍼센트
+    def source_facts(self, text:str)->list: ...                                 # 원문 속의 것 (넉넉히)
+    def is_same_fact(self, a, b)->bool: ...

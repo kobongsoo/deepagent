@@ -105,6 +105,9 @@ html, body {
 .answer.live.stopped { border-left-color: var(--warn); color: var(--muted); }
 .answer .line-heading { font-weight: 700; }
 .answer .line-bullet { display: block; padding-left: 1.1em; text-indent: -1.1em; }
+.answer-table { border-collapse: collapse; font-size: 13px; white-space: normal; margin: 4px 0; }
+.answer-table th, .answer-table td { padding: 6px 10px; text-align: left; vertical-align: top; border: 1px solid var(--line); min-width: 90px; }
+.answer-table th { background: var(--bg); white-space: nowrap; }
 .answer-meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
 .notice { margin-top: 6px; font-size: 13px; color: var(--warn); }
 .cite {
@@ -321,6 +324,12 @@ button.link { padding: 0; border: none; background: none; color: var(--accent); 
 .job-title { font-weight: 600; }
 .job-line { font-size: 13.5px; word-break: break-word; }
 .job progress, .file-state progress { width: 220px; margin-right: 10px; }
+/* [bong][2026-12-28] 파싱 보기 (DA-032) */
+.parse-box { flex-basis: 100%; min-width: 0; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.parse-chunk { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; }
+.parse-chunk summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; }
+.parse-chunk .row-note { padding: 0 10px 10px; }
+.parse-text { margin: 0; padding: 4px 10px 10px; max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
 .work .document-filter { width: 100%; margin-bottom: 10px; }
 
 /* [bong][2026-12-25] 비교 탭 (DA-027) */

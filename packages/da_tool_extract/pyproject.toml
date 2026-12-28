@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_tool_extract — 도구 블록 — 서식 문서에서 정한 칸 뽑기 (DA-031)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_extract
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_extract"
+version = "0.1.0"
+description = "deepagent 도구 블록 — 서식 문서에서 정한 칸 뽑기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core", "pyyaml"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_extract"]

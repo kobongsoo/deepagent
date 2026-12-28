@@ -132,11 +132,13 @@ function addProgress(kind, text) {
 
 //----------------------------------------------------------------------
 // 답 글 → 글 조각과 근거 버튼 (HTML 문자열을 조립하지 않음)
-// - 마크다운은 자주 쓰는 것만 요소로 바꿈: '# 제목' 줄, '* · - 목록' 줄, '**굵게**'
+// - 마크다운은 자주 쓰는 것만 요소로 바꿈: '# 제목' 줄, '* · - 목록' 줄, '**굵게**', 표
 //   => 모두 createElement · textContent 로 만들어 글 속 <script> 같은 것이 해석되지 않음 (FR-007)
 //----------------------------------------------------------------------
 const HEADING_PATTERN = /^#{1,6}\s+/;           // '## 제목'
 const BULLET_PATTERN = /^(\s*)[*-]\s+/;          // '* 항목' · '- 항목' (앞 빈칸은 들여쓰기)
+const TABLE_ROW_PATTERN = /^\s*\|.*\|\s*$/;                    // '| 가 | 나 |'
+const TABLE_RULE_PATTERN = /^\s*\|(\s*:?-+:?\s*\|)+\s*$/;     // '| --- | :-: |'
 const BOLD_PATTERN = /\*\*([^*\n]+)\*\*/g;       // '**굵게**'
 
 // 한 줄 안의 근거 번호 → 버튼, 그 밖은 글
@@ -178,10 +180,56 @@ function appendInline(container, text) {
   appendCites(container, text.slice(last));
 }
 
+// [bong][2026-12-28] 표 한 줄 → 칸들 (DA-031) -in : '| 가\\|나 | 1 |' -out: ['가|나', '1']
+function splitTableRow(line) {
+  const inside = line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1");
+  const cells = [];
+  let cell = "";
+  for (let index = 0; index < inside.length; index += 1) {
+    if (inside[index] === "\\" && inside[index + 1] === "|") {      // 값 안의 | 는 \| 로 적혀 있음
+      cell += "|";
+      index += 1;
+    } else if (inside[index] === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += inside[index];
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+// [bong][2026-12-28] 표 → <table>. 첫 줄은 머리 줄, 둘째 줄('| --- |')은 버림
+function makeTable(lines) {
+  const box = make("div", "table-box");                         // 칸이 많으면 이 상자 안에서 옆으로 밀어 봄
+  const table = make("table", "answer-table");
+  box.appendChild(table);
+  lines.forEach(function (line, index) {
+    if (index === 1) return;
+    const row = make("tr");
+    for (const cell of splitTableRow(line)) {
+      const cellBox = make(index === 0 ? "th" : "td");
+      appendInline(cellBox, cell);
+      row.appendChild(cellBox);
+    }
+    table.appendChild(row);
+  });
+  return box;
+}
+
 function renderAnswerText(container, text) {
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     let line = lines[index];
+    // [bong][2026-12-28] '| 가 | 나 |' 다음 줄이 '| --- | --- |' 이면 표
+    if (TABLE_ROW_PATTERN.test(line) && TABLE_RULE_PATTERN.test(lines[index + 1] || "")) {
+      let end = index + 2;
+      while (end < lines.length && TABLE_ROW_PATTERN.test(lines[end])) end += 1;
+      container.appendChild(makeTable(lines.slice(index, end)));
+      index = end - 1;
+      continue;
+    }
     let lineBox = container;
     if (HEADING_PATTERN.test(line)) {                // 제목 줄 => 굵게
       lineBox = make("span", "line-heading");

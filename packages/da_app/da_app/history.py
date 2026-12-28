@@ -73,6 +73,18 @@ def _provenance_text(call:dict)->str:
     return text
 
 
+# [bong][2026-12-28] 서식 항목 추출의 개수 -out: ' · 문서 5건 · 맞음 12 · 확인 필요 2 · 찾지 못함 1' | '' (DA-031)
+def _extraction_text(call:dict)->str:
+    note = call.get("extraction")
+    if not isinstance(note, dict) or len(note) == 0:
+        return ""
+    text = f' · 문서 {note.get("docs", 0)}건'
+    for key, title in [("ok", "맞음"), ("check", "확인 필요"), ("missing", "찾지 못함"), ("failed", "읽기 실패")]:
+        if note.get(key, 0) > 0:
+            text += f' · {title} {note[key]}'
+    return text
+
+
 def _tool_calls(row:dict)->list[dict]:
     calls = row.get("tool_calls")
     if not isinstance(calls, list):
@@ -256,6 +268,7 @@ def format_run(row:dict, uses:list[dict])->str:
                 mark += f' · {APPROVAL_TEXTS[approval]}'
         mark += _grade_text(call)                       # [bong][2026-12-23] DA-015
         mark += _provenance_text(call)                  # [bong][2026-12-25] DA-023
+        mark += _extraction_text(call)                  # [bong][2026-12-28] DA-031
         args = call.get("args", [])
         arg_names = list(args) if isinstance(args, (list, dict)) else []       # 값은 save_text 일 때만 있음 => 이름만 보임
         arg_text = f' ({", ".join(str(name) for name in arg_names)})' if len(arg_names) > 0 else ""

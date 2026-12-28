@@ -81,6 +81,21 @@ def media_routes(desk, read_json)->list[Route]:
         values = await read_fields(request, {"doc_id": (str, "")})
         return JSONResponse(await desk.remove(**values))
 
+    # [bong][2026-12-28] GET /api/index/parse?doc_id=d_…&offset=0&limit=50 — 파서가 어떻게 읽고 잘랐는지 (DA-032)
+    async def parse_view(request:Request):
+        numbers:dict = {}
+        for name, default in [("offset", "0"), ("limit", "50")]:
+            text = request.query_params.get(name, default)
+            if not (text.isascii() and text.isdecimal() and len(text) <= 9):
+                raise DeskError(f'{name} 값이 잘못됐습니다')
+            numbers[name] = int(text)
+        return JSONResponse(await desk.parse_view(doc_id=request.query_params.get("doc_id", ""), **numbers))
+
+    # [bong][2026-12-28] POST /api/index/parse/issue — {'doc_id', 'chunk_no', 'kind', 'note'} => 문제 있음 적기 (DA-032)
+    async def parse_issue(request:Request):
+        values = await read_fields(request, {"doc_id": (str, ""), "chunk_no": (int, -1), "kind": (str, ""), "note": (str, "")})
+        return JSONResponse(await desk.mark_parse_issue(**values))
+
     # GET /api/index/folders?path=… — 허락한 폴더 안의 폴더들
     async def folders(request:Request):
         return JSONResponse({"folders": await desk.folders(request.query_params.get("path", ""))})
@@ -150,6 +165,8 @@ def media_routes(desk, read_json)->list[Route]:
         Route("/api/search/preview/{media_id:int}", guarded(preview), methods=["GET"]),
         Route("/api/index/documents", guarded(documents), methods=["GET"]),
         Route("/api/index/remove", guarded(remove), methods=["POST"]),
+        Route("/api/index/parse", guarded(parse_view), methods=["GET"]),              # [bong][2026-12-28] DA-032
+        Route("/api/index/parse/issue", guarded(parse_issue), methods=["POST"]),
         Route("/api/index/folders", guarded(folders), methods=["GET"]),
         Route("/api/index/start", guarded(start), methods=["POST"]),
         Route("/api/index/stop", guarded(stop), methods=["POST"]),

@@ -20,6 +20,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(o
 DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "config", "config.toml")
 LOCAL_CONFIG_NAME = "config.local.toml"
 MEDIA_TOOL = "media"            # [bong][2026-12-24] 도면 · 사진 찾기 블록의 이름 [tools.media] (UI-001 2단계)
+EXTRACT_TOOL = "extract"        # [bong][2026-12-28] 서식 문서 항목 추출 블록의 이름 [tools.extract] (DA-031)
 GRADE_TOOL = "grade"            # [bong][2026-12-23] 문서 등급 확인 블록의 이름 [tools.grade] (DA-018)
 ENV_PREFIX = "env:"
 # [bong][2026-12-22] 평가(deepagent eval)가 하위 프로세스에만 넣는 값 => 설정 파일을 고치지 않고 모델만 바꿔 잼 (DA-012)
@@ -34,6 +35,7 @@ PATH_KEYS = [(["parser"], "lib_path"), (["parser", "chunk"], "tokenizer"),
              (["store", "uni", "media"], "worker_python"), (["store", "uni", "media"], "worker"), (["store", "uni", "media"], "dwg2dxf"),
              (["store", "uni", "media", "av"], "worker"), (["store", "uni", "media", "av"], "ffmpeg"),        # [bong][2026-12-24] 3단계
              (["web_form"], "holidays_dir"),                                                     # [bong][2026-12-25] DA-026
+             (["tools", "extract"], "schema_dir"),                                               # [bong][2026-12-28] DA-031
              (["web", "search"], "upload_dir")]                                                  # [bong][2026-12-24] DA-024
 
 # 꼭 있어야 하는 값 (절, 키)
@@ -307,6 +309,56 @@ def _prepare_media_tool(config:dict):
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-28] 서식 문서 항목 추출 도구의 설정 맞추기 (DA-031)
+# - 모델이 이 컴퓨터나 사내에 있지 않으면 도구를 만들지 않음 (FR-010). 파일 읽기 도구(read)가 꺼져 있어도 뺌 => 까닭은 off_reason 에 두고 doctor 가 보여 줌
+# - 읽기 폴더 · 형식 · 크기는 [tools.read], 저장 폴더는 [tools.create] 값을 베낌 => 관리자 정책이 폴더를 줄인 뒤에 불러야 함
+# - [tools.create] 가 꺼졌거나 .xlsx 를 만들 수 없으면 저장 도구는 만들지 않음 (can_save)
+#----------------------------------------------------------------------
+EXTRACT_RANGES = {"max_files": (1, 200), "max_fields": (1, 50), "document_chars": (1000, 30000), "timeout_sec": (5, 600), "max_total_sec": (10, 3600)}
+
+
+def _prepare_extract_tool(config:dict):
+    from .mpower_setup import is_internal_address
+
+    # 1) 켰는지
+    tools = config.get("tools", {})
+    enabled = tools.get("enabled")
+    if not isinstance(enabled, list) or EXTRACT_TOOL not in enabled:
+        return
+    settings = dict(tools.get(EXTRACT_TOOL, {}))
+
+    # 2) 값 검사
+    for key, (low, high) in EXTRACT_RANGES.items():
+        value = settings.get(key)
+        is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if value is not None and (not is_number or not low <= value <= high):
+            raise ConfigError(f'[tools.extract].{key} 는 {low} ~ {high} 여야 함:{value!r}')
+    if settings.get("json_mode", "auto") not in ["auto", "schema", "prompt"]:
+        raise ConfigError(f'[tools.extract].json_mode 는 auto · schema · prompt 가운데 하나여야 함:{settings["json_mode"]!r}')
+
+    # 3) 쓸 수 있는 상태인지
+    base_url = str(config.get("llm", {}).get("base_url", ""))
+    off_reason:str = ""
+    if not is_internal_address(url=base_url, internal_hosts=config.get("mpower", {}).get("internal_hosts", [])):
+        off_reason = "생성 모델이 이 컴퓨터나 사내에 있지 않음 (문서 글이 밖으로 나감)"
+    elif "read" not in enabled:
+        off_reason = "파일 읽기 도구(read)가 꺼져 있음"
+    if off_reason != "":
+        tools["enabled"] = [name for name in enabled if name != EXTRACT_TOOL]
+        tools[EXTRACT_TOOL] = {**settings, "off_reason": off_reason}
+        return
+
+    # 4) 다른 절의 값 베끼기
+    for key in ["read_roots", "extensions", "max_file_mb"]:
+        if key in tools.get("read", {}):
+            settings[key] = tools["read"][key]
+    create = tools.get("create", {})
+    settings["output_dir"] = create.get("output_dir")
+    settings["can_save"] = "create" in enabled and ".xlsx" in create.get("extensions", [".xlsx"])
+    tools[EXTRACT_TOOL] = settings
+
+
+#----------------------------------------------------------------------
 # 설정 읽기
 # -option : path = 설정 파일 (default=None → deepagent/config/config.toml)
 # [bong][2026-12-23] -option : policy_path = 관리자 정책 파일 (default=None → 운영체제마다 고정된 곳). 시험만 넘긴다 (DA-014 FR-002)
@@ -352,6 +404,7 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
 
     _prepare_grade_tool(config)
     _prepare_media_tool(config)                         # [bong][2026-12-24] UI-001 2단계
+    _prepare_extract_tool(config)                       # [bong][2026-12-28] DA-031
 
     # 3) 꼭 있어야 하는 값 확인
     for section_name, key in REQUIRED_KEYS:

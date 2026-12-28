@@ -233,6 +233,19 @@ extensions = [".md", ".txt", ".docx", ".hwpx", ".xlsx"]    # 저장할 수 있�
 # file = "~/Documents/양식/공문.hwpx"              # 상대경로는 이 저장소 폴더 기준. .hwp 는 한글에서 .hwpx 로 다시 저장
 # required = ["제목", "본문"]                      # 비면 저장하지 않는 칸 (없으면 모두 선택)
 
+# [bong][2026-12-28] extract_fields · save_extracted — 계약서 · 청구서 같은 서식 문서에서 정한 칸을 뽑아 표로 (DA-031)
+# - 기본 꺼짐. 켜려면 위 [tools].enabled 에 "extract" 를 더함. 문서 글은 위 [llm] 서버로만 보냄 (이 컴퓨터나 사내 주소가 아니면 켜도 도구가 만들어지지 않음)
+# - 읽기 폴더 · 형식 · 크기는 [tools.read], 저장 폴더는 [tools.create] 의 값을 씀
+[tools.extract]
+block = "da_tool_extract:ExtractToolBlock"
+schema_dir = "config/extract_fields"   # 칸 목록 YAML 폴더 (파일 하나 = 목록 하나)
+max_files = 30             # 한 번에 처리할 문서 수
+max_fields = 20            # 칸 목록 하나의 칸 수
+document_chars = 6000      # 문서 하나에서 모델에 줄 글자 수 (길면 칸과 관련 있는 조각만)
+json_mode = "auto"         # "schema" = 서버에 JSON 모양을 강제, "prompt" = 지시문만, "auto" = 강제를 해 보고 안 되면 지시문만 (8085 는 강제를 못 함)
+timeout_sec = 60           # 문서 하나의 시간 상한
+max_total_sec = 300        # 한 번에 쓸 시간 상한 (넘으면 끝난 문서까지만 표로). [agent].time_budget_sec 에는 넣지 않음
+
 [tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기
 block = "da_tool_mpower.block:MpowerToolBlock"
 index_top_k = 5            # 색인한 문서의 본문에서 찾을 때 모델에 줄 부분의 수 (DA-006)
@@ -384,6 +397,11 @@ programs = []                 # 다뤄도 되는 프로그램 (config.local.toml
 # command = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"      # 공식 명령줄 (없으면 맥의 open 으로 엶)
 # args = ["-n"]                                             # 늘 붙일 인자
 # terms_checked = "2026-12-25 홍길동"
+
+# [bong][2026-12-28] 파싱 '문제 있음' 기록 (DA-032) — [trace].dir 의 parse_issues.jsonl. deepagent parse 와 웹 [색인] 탭의 [파싱 보기] 에서 표시함
+[parse_issues]
+save_text = false             # true 면 그 청크의 글 앞부분과 메모도 남김 (기본 끔: 파일 지문 · 파일 이름 · 청크 번호 · 문제 종류만)
+text_head_chars = 400         # save_text 일 때 남길 글자 수
 
 [trace]
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008
