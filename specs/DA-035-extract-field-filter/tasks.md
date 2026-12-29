@@ -81,3 +81,9 @@ T015 는 `da_index` 가 아니라 `mongo_store.remove_document` 에서 한다(pr
 - [x] T029 정한 문서 안에서만 찾기, 문서 지우기 · prune 때 저장 값도 지우기 — packages/da_adapters/da_adapters/uni_store.py
 - [x] T030 포트 연결, 색인을 서버에 둔 때만 끔 (T010 을 갈음) — packages/da_app/da_app/app.py, config.py
 - [x] T031 시험(값 저장 묶음은 두 방식 모두로) · 실제 UNI-INDEX 로 재기 — tests/test_uni_fields.py, tests/test_extract_index_tool.py, tests/eval/field_filter_eval.py `--store uni`
+
+### 견적서에서 금액 · 날짜 조건 고침 (2026-12-29)
+
+- [x] T032 "원" 없는 금액 · 엑셀 끝자리 읽기, 다른 단위가 있으면 읽지 않기 — packages/da_tool_extract/da_tool_extract/normalize.py, block.py
+- [x] T033 조건에 `<` · `>` 와 해 · 달까지만 적은 날짜, "이전 · 까지 · 전" 을 사용자 말에 맞춤 — packages/da_tool_extract/da_tool_extract/filters.py
+- [x] T034 견적서 칸 목록 — config/extract_fields/견적서.yaml

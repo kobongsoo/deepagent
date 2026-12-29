@@ -1026,7 +1026,9 @@ class Commands:
 
         async def serve()->int:
             # 2) 에이전트 · 앱 만들기 (DB 연결이 이 루프에 묶여 있어 같은 루프에서)
-            hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory)
+            groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
+            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder, parser=self.app.parser)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
+            hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, shows_pictures=desk.can_show_pictures())      # [bong][2026-12-29] FR-025
             # [bong][2026-12-24] 레시피 에이전트 => 대화 · 근거 · 모델 호출 자리를 보통 에이전트와 함께 씀 (DA-013 2단계)
             def make_recipe_agent(recipe):
                 agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, recipe=recipe,
@@ -1034,9 +1036,7 @@ class Commands:
                 agent.share_evidence(hub.agent)
                 return agent
             hub.recipes = WebRecipes(config=self.config, make_agent=make_recipe_agent)
-            groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
-            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder, parser=self.app.parser)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
             compare_desk = CompareDesk(config=self.config, recorder=hub.recorder)       # [bong][2026-12-25] 비교 탭 (DA-027)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk)
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,

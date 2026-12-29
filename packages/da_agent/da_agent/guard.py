@@ -5,6 +5,7 @@
 #----------------------------------------------------------------------
 import asyncio
 import json
+import re
 import time
 from typing import Callable
 
@@ -80,6 +81,28 @@ def _with_tool_notice(messages:list)->list:
         return messages
     question = messages[-1].model_copy(update={"content": f'{messages[-1].content}\n\n{TOOL_FIRST_NOTICE}'})
     return list(messages[:-1]) + [question]
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 그림을 보여 달라는 질문이면 뒤에 붙이는 안내 (DA-024 FR-025, 그림을 붙이는 화면에서만)
+# => 지시문에만 적었더니 그림이 붙는데도 '보여 줄 수 없습니다' 라고 답함
+#----------------------------------------------------------------------
+PICTURE_ASK_WORDS = ["보여", "미리보기", "화면", "그림"]
+PICTURE_ITEM_WORDS = ["캐드", "cad", "도면", "사진", "3d", "이미지", "배치도", "설계도", "화면", "그림", "미리보기"]
+PICTURE_NOTICE = ("(시스템 안내: 너는 색인한 도면 · 캐드 · 사진의 그림을 보여 줄 수 있다. 앞에서 찾은 파일을 보여 달라는 말이면 "
+                  "'네, 파일이름 [d_…] 의 미리보기입니다.' 처럼 한두 문장으로만 답하라. 아직 찾지 않은 파일이면 먼저 도구로 찾아라. "
+                  "보여 줄 수 없다고 하거나, 그림이 어떻게 붙는지 설명하지 마라.)")
+
+
+def _with_picture_notice(messages:list)->list:
+    is_question_last = len(messages) > 0 and isinstance(messages[-1], HumanMessage) and isinstance(messages[-1].content, str)
+    if not is_question_last:
+        return messages
+    question = messages[-1].content.split("\n\n(시스템 안내")[0].lower()        # 앞에서 붙인 안내 글의 낱말은 보지 않음
+    asks_picture = any(word in question for word in PICTURE_ASK_WORDS) and any(word in question for word in PICTURE_ITEM_WORDS)
+    if not asks_picture:
+        return messages
+    return list(messages[:-1]) + [messages[-1].model_copy(update={"content": f'{messages[-1].content}\n\n{PICTURE_NOTICE}'})]
 
 
 #----------------------------------------------------------------------
@@ -197,6 +220,82 @@ def _with_answer_notice(messages:list)->list:
 #==============================================================
 
 
+#==============================================================
+# [bong][2026-12-29] 도면 · 사진 · 동영상 찾기 결과 뒤 안내 (DA-002 FR-018)
+# => '아파트 모델링된 캐드가 있나?' 에서 색인이 맞는 도면을 맨 위에 돌려줬는데도, 모델이 폴더를 bash 로 10번 뒤지고 없다고 답했다
+#==============================================================
+MEDIA_TOOL = "find_media"
+SHELL_TOOL = "bash"
+MEDIA_NOTICE = ("(시스템 안내: 위는 색인에서 찾은 결과다. 사용자가 폴더나 파일 이름을 뒤지라고 한 것이 아니면 bash 로 폴더를 찾지 말고 이 결과로 답하라. "
+                "질문과 뜻이 통하는 것이 있으면 이름과 [d_…] 를 적고, 물은 것과 다른 점(예: 3D 를 물었는데 2D 도면)이 있으면 함께 밝혀라. "
+                "생김새가 가깝다고만 나온 다른 물건은 적지 마라. 맞는 것이 없으면 '색인한 것 가운데에는 없습니다' 라고 답하라.)")
+
+
+#----------------------------------------------------------------------
+# 색인에서 찾았으니 이 질문에서는 bash 를 보이지 않을지
+# => 위 안내만으로는 문구를 조금만 바꿔도 다시 폴더를 뒤져(5번 중 5번), 프로그램이 정함
+# -in : question = 사용자 질문, records = 이번 질문에서 한 도구 호출들
+#----------------------------------------------------------------------
+FILE_WORDS = ["폴더", "디렉터리", "디렉토리", "경로", "파일명", "파일 이름", "파일이름", "디스크", "컴퓨터", "하드", "몇 개", "몇개", "개수", "갯수",
+              "크기", "용량", "날짜", "목록", "bash", "명령", "/", "\\"]      # 하나라도 있으면 폴더 · 파일을 묻는 말일 수 있어 그대로 둠
+
+
+def _is_shell_hidden(question:str, records:list[ToolCallRecord])->bool:
+    has_found = any(record.name == MEDIA_TOOL and record.ok for record in records)
+    asks_files = any(word in question.lower() for word in FILE_WORDS)
+    return has_found and not asks_files
+
+
+# 마지막이 find_media 결과면 뒤에 위 안내를 붙인 메시지 목록 (모델에 보낼 때만 => 대화 기록에는 남지 않음)
+def _with_media_notice(messages:list)->list:
+    is_media_last = len(messages) > 0 and isinstance(messages[-1], ToolMessage) and messages[-1].name == MEDIA_TOOL
+    if not is_media_last or str(messages[-1].content).startswith("오류"):
+        return messages
+    last_result = messages[-1].model_copy(update={"content": f'{messages[-1].content}\n\n{MEDIA_NOTICE}'})
+    return list(messages[:-1]) + [last_result]
+
+
+#==============================================================
+# [bong][2026-12-29] 비슷한 bash 명령 되풀이 막기 (DA-002 FR-019)
+# => 지시문의 '같은 호출을 되풀이하지 않는다' 만으로는 막히지 않아 프로그램이 셈
+# => 이름 조건만 조금씩 바꾸는 일이라 글자가 똑같지는 않음 => 명령에 적힌 폴더가 같으면 같은 일로 봄 (다른 폴더를 차례로 보는 것은 막지 않음)
+#==============================================================
+MAX_SAME_FOLDER_COMMANDS = 4                        # 같은 폴더를 이만큼 본 뒤에는 실행하지 않음 (확장자별로 나눠 세는 정도는 되게)
+MAX_REPEAT_REFUSALS = 2                             # 이만큼 막혔으면 다음부터 모델에게 bash 를 보이지 않음 => 막힌 채로 상한까지 도는 일이 없게
+REPEAT_REASON = "repeated"
+PATH_PATTERN = re.compile(r"""(["'])((?:/|[A-Za-z]:\\).*?)\1|(?<![\w"'*])(/[^\s"'|;&()]+)""")       # 따옴표 안의 절대경로, 또는 따옴표 없는 절대경로
+
+
+# 명령에 적힌 절대경로들 -in : command = 'find "/자료/캐드" -type f' -out: {'/자료/캐드'}
+def _command_folders(command:str)->frozenset:
+    folders:set = set()
+    for _, quoted, bare in PATH_PATTERN.findall(command):
+        path = quoted if quoted != "" else bare
+        if path != "/dev/null":                     # '2>/dev/null' 은 폴더가 아님
+            folders.add(path.rstrip("/\\"))
+    return frozenset(folders)
+
+
+#----------------------------------------------------------------------
+# 이 bash 명령이 되풀이인지
+# -in : command = 지금 명령, records = 이번 질문에서 한 도구 호출들
+# -out: 모델에 돌려줄 글 ('' = 되풀이가 아님)
+#----------------------------------------------------------------------
+def _repeat_text(command:str, records:list[ToolCallRecord])->str:
+    done_commands:list = []
+    for record in records:
+        if record.name == SHELL_TOOL and record.ok:             # 실패한 명령은 고쳐서 다시 해도 됨
+            done_commands.append(str(record.args.get("command", "")))
+    if command.strip() in [done.strip() for done in done_commands]:
+        return "오류: 방금 한 것과 똑같은 명령이라 실행하지 않았습니다. 앞의 결과로 답하세요."
+    folders = _command_folders(command)
+    same_count = sum(1 for done in done_commands if _command_folders(done) == folders)
+    if same_count >= MAX_SAME_FOLDER_COMMANDS:
+        return (f'오류: 같은 폴더를 이미 {same_count}번 찾아봐서 실행하지 않았습니다. 조건만 바꿔 다시 찾지 말고 지금까지의 결과로 답하세요. '
+                '찾지 못했으면 찾지 못했다고 답하세요.')
+    return ""
+
+
 #----------------------------------------------------------------------
 # [bong][2026-12-23] 마지막이 도구 결과면 뒤에 레시피 안내를 붙인 메시지 목록 (DA-013, 대화 기록에는 남지 않음)
 #----------------------------------------------------------------------
@@ -226,7 +325,7 @@ def _short_args(args:dict)->str:
         value_text = json.dumps(value, ensure_ascii=False)
         # [bong][2026-12-19] 80 → 300자 : 실행한 bash 명령을 사용자가 끝까지 확인할 수 있게
         if len(value_text) > 300:
-            value_text = value_text[:300] + "…"
+            value_text = value_text[:200] + " … " + value_text[-100:]      # [bong][2026-12-29] 끝도 보임 => 뒷부분만 다른 명령이 똑같아 보이지 않게
         parts.append(f'{name}={value_text}')
     return ", ".join(parts)
 
@@ -302,13 +401,22 @@ class RunGuard(AgentMiddleware):
             request = request.override(tools=[], messages=messages)
         elif len(request.tools) > 0:
             messages = _with_tool_notice(request.messages)
+            if self.settings.get("shows_pictures", False) and self.allowed is None:      # [bong][2026-12-29] DA-024 FR-025
+                messages = _with_picture_notice(messages)
             tool_names = [getattr(tool, "name", "") for tool in request.tools]
             if self.allowed is not None:                        # [bong][2026-12-23] DA-013
                 messages = _with_recipe_notice(messages)
             else:
                 messages = _with_write_notice(messages=messages, tool_names=tool_names)
                 messages = _with_answer_notice(messages)        # [bong][2026-12-21] 답 짧게 · 그만 찾기 (DA-001 T020a)
+                messages = _with_media_notice(messages)         # [bong][2026-12-29] 색인에서 찾은 것으로 답하기 (DA-002 FR-018)
             request = request.override(messages=messages)
+
+        # [bong][2026-12-29] 되풀이로 여러 번 막혔으면 bash 를 뺌 (DA-002 FR-019)
+        refused_count = sum(1 for record in scope.tool_calls if record.reason == REPEAT_REASON)
+        is_media_answer = self.allowed is None and _is_shell_hidden(question=scope.question, records=scope.tool_calls)      # 레시피는 단계에 적힌 대로 (FR-018)
+        if refused_count >= MAX_REPEAT_REFUSALS or is_media_answer:
+            request = request.override(tools=[tool for tool in request.tools if getattr(tool, "name", "") != SHELL_TOOL])
 
         # [bong][2026-12-22] 검색만 한 질문은 답 전용 단계가 답을 새로 씀 => 에이전트가 답을 쓰기 시작하면 끊음 (DA-001 T020j)
         used_names = [record.name for record in scope.tool_calls]
@@ -455,6 +563,14 @@ class RunGuard(AgentMiddleware):
             self.notify(f'[거부] {refused_text}')
             scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="not_in_recipe"))
             return ToolMessage(content=refused_text, name=name, tool_call_id=tool_call["id"], status="error")
+
+        # [bong][2026-12-29] 비슷한 명령을 되풀이하면 실행하지 않음 (DA-002 FR-019)
+        if name == SHELL_TOOL:
+            repeat_text = _repeat_text(command=str(args.get("command", "")), records=scope.tool_calls)
+            if repeat_text != "":
+                self.notify("[알림] 비슷한 명령을 되풀이해서 실행하지 않고, 지금까지의 결과로 답하게 했습니다")
+                scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason=REPEAT_REASON))
+                return ToolMessage(content=repeat_text, name=name, tool_call_id=tool_call["id"], status="error")
 
         #==============================================================
         # [bong][2026-12-29] 관리자 정책의 인자 제약을 어긴 저장은 실행하지 않음 (DA-034 FR-003 ~ 005)

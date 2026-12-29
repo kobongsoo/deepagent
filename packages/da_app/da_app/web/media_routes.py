@@ -74,6 +74,17 @@ def media_routes(desk, read_json)->list[Route]:
     async def preview(request:Request):
         return Response(await desk.preview(request.path_params["media_id"]), media_type="image/jpeg")
 
+    # [bong][2026-12-29] GET /api/search/pictures?doc_id=d_…&doc_id=d_… — 답의 근거 가운데 도면 · 사진의 그림 번호들 (FR-025)
+    async def pictures(request:Request):
+        return JSONResponse({"documents": await desk.pictures(request.query_params.getlist("doc_id")[:50])})
+
+    # [bong][2026-12-29] GET /api/search/scene?doc_id=d_…&at_ms=38000 — 동영상의 그 시간 장면 (FR-026)
+    async def scene(request:Request):
+        at_text = request.query_params.get("at_ms", "")
+        if not at_text.isascii() or not at_text.isdigit() or len(at_text) > 10:
+            raise DeskError("at_ms 는 0 이상의 정수여야 합니다")
+        return JSONResponse(await desk.scene(doc_id=request.query_params.get("doc_id", ""), at_ms=int(at_text)))
+
     async def documents(request:Request):
         return JSONResponse({"documents": await desk.documents()})
 
@@ -98,7 +109,15 @@ def media_routes(desk, read_json)->list[Route]:
 
     # GET /api/index/folders?path=… — 허락한 폴더 안의 폴더들
     async def folders(request:Request):
-        return JSONResponse({"folders": await desk.folders(request.query_params.get("path", ""))})
+        return JSONResponse(await desk.folders(request.query_params.get("path", "")))
+
+    # [bong][2026-12-29] POST /api/index/pick — 이 컴퓨터에 폴더 선택 창을 띄움. 경로는 받지 않음 (FR-023)
+    async def pick(request:Request):
+        return JSONResponse(await desk.pick())
+
+    # [bong][2026-12-29] POST /api/index/unpick — {'path'} => 고른 폴더를 목록에서 뺌
+    async def unpick(request:Request):
+        return JSONResponse(await desk.unpick(**await read_fields(request, {"path": (str, "")})))
 
     # POST /api/index/start — {'path', 'confirmed', 'force'} => 202 작업 또는 200 {'confirm': 파일 수}
     async def start(request:Request):
@@ -162,12 +181,16 @@ def media_routes(desk, read_json)->list[Route]:
         Route("/api/search/status", guarded(status), methods=["GET"]),
         Route("/api/search", guarded(search), methods=["POST"]),
         Route("/api/search/file", guarded(search_file), methods=["POST"]),
+        Route("/api/search/pictures", guarded(pictures), methods=["GET"]),              # [bong][2026-12-29] FR-025
+        Route("/api/search/scene", guarded(scene), methods=["GET"]),                    # [bong][2026-12-29] FR-026
         Route("/api/search/preview/{media_id:int}", guarded(preview), methods=["GET"]),
         Route("/api/index/documents", guarded(documents), methods=["GET"]),
         Route("/api/index/remove", guarded(remove), methods=["POST"]),
         Route("/api/index/parse", guarded(parse_view), methods=["GET"]),              # [bong][2026-12-28] DA-032
         Route("/api/index/parse/issue", guarded(parse_issue), methods=["POST"]),
         Route("/api/index/folders", guarded(folders), methods=["GET"]),
+        Route("/api/index/pick", guarded(pick), methods=["POST"]),                    # [bong][2026-12-29] FR-023
+        Route("/api/index/unpick", guarded(unpick), methods=["POST"]),
         Route("/api/index/start", guarded(start), methods=["POST"]),
         Route("/api/index/stop", guarded(stop), methods=["POST"]),
         Route("/api/index/job", guarded(job), methods=["GET"]),

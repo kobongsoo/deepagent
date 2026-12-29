@@ -15,8 +15,8 @@ from da_app.app import App
 from da_app.config import load_config
 from da_app.history import format_run
 from da_app.registry import load_blocks
-from da_core import ConfigError, FieldRecord
-from da_tool_extract.filters import FieldFinder
+from da_core import ConfigError, FieldFilter, FieldRecord
+from da_tool_extract.filters import FieldFinder, follow_words
 from fakes import FakeStore, call
 from test_extract_tool import Setup
 from test_media_tool import write_config
@@ -186,6 +186,20 @@ async def test_needs_shown_table(setup):
     assert setup.store.fields == []
 
 
+# [bong][2026-12-29] 견적서처럼 '원' 없이 적힌 금액 => 조건으로 찾음. 문서 어딘가에 천원 단위 표시가 있으면 찾지 않고 '확인하지 못함' 으로 알림
+async def test_amount_without_won(setup):
+    setup.write("문서/계약서/가.md", "계약금액: 119999999.999999999\n계약기간: 2026. 1. 1. ~ 2027. 6. 30.\n담당자: 김민수")
+    setup.write("문서/계약서/나.md", "계약금액: 48,000,000\n계약기간: 2027. 1. 1. ~ 2027. 12. 31.\n담당자: 이서연\n\n# 붙임\n\n(단위: 천원)")
+    setup.write("문서/계약서/다.md", "계약금액: 200,000,000\n계약기간: 2028. 1. 1. ~ 2028. 12. 31.")
+    await setup.index_all()
+    await setup.save()
+    rows = setup.rows()
+    row = rows[(setup.doc_id("가"), "계약금액")]
+    assert (row.value, row.norm_num) == ("120,000,000", 120000000)
+    assert rows[(setup.doc_id("나"), "계약금액")].norm_num is None
+    assert rows[(setup.doc_id("다"), "계약금액")].norm_num == 200000000
+
+
 async def test_several_values(setup):
     setup.write("목록/여럿.yaml", "fields:\n  - name: 계약금액\n    kind: money\n    multiple: true\n")
     setup.write("문서/계약서/가.md", "계약금액: 5,000원\n\n계약금액: 1억원")
@@ -250,16 +264,41 @@ def test_copied_table_is_dropped():
 
 @pytest.mark.parametrize("filters,titles", [
     ("계약금액 = 48,000,000", "나"), ("계약금액 <= 48000000", "나"), ("계약금액≥1억", "가다"), ("계약금액 between 100000000 200000000", "가다"), ("계약금액 between 1억 ~ 2억", "가다"),
-    ("계약금액 between 48,000,000, 120,000,000", "가나"), ("계약기간.시작 >= 2027-01-01", "나다"), ("계약기간.끝 <= 2027-06-30", "가"), ("계약금액 >= 200000001", "")])
+    ("계약금액 between 48,000,000, 120,000,000", "가나"), ("계약기간.시작 >= 2027-01-01", "나다"), ("계약기간.끝 <= 2027-06-30", "가"), ("계약금액 >= 200000001", ""),
+    # [bong][2026-12-29] 해 · 달까지만 적은 날짜 => 이하 · 범위 뒤쪽은 끝날, 이상 · 앞쪽은 첫날
+    ("계약기간.끝 <= 2027", "가나"), ("계약기간.끝 <= 2027년", "가나"), ("계약기간.끝 <= 2026", ""), ("계약기간.끝 between 2027 2027", "가나"), ("계약기간.끝 <= 2027-06", "가"), ("계약기간.끝 <= 2027년 6월", "가"),
+    ("계약기간.끝 >= 2028", "다"), ("계약기간.시작 >= 2027", "나다"), ("계약기간.시작 >= 2026-02", "나다"),
+    ("계약기간.끝 < 2028", "가나"), ("계약기간.끝 < 2027", ""), ("계약기간.끝 > 2027", "다"), ("계약기간.끝 > 2027-06", "나다"), ("계약기간.끝 < 2027-06-30", ""), ("계약금액 < 1억 2천만", "나"), ("계약금액 > 120000000", "다")])
 async def test_operators(setup, filters, titles):
     await saved(setup)
     found = await FieldFinder(store=setup.store, facts=setup.blocks()[0].block.desk).find(filters=filters, groups=["all"])
     assert found.error == "" and "".join(match.title for match in found.matches) == titles
 
 
+# [bong][2026-12-29] '이전' · '까지' 는 그 해도 들어가고 '전' 은 안 들어감 => 모델이 거꾸로 읽은 끝 날짜만 고침
+@pytest.mark.parametrize("question,written,answer", [
+    ("2020년 이전 견적서", "2019-12-31", "2020-12-31"), ("2020년 이전 견적서", "2020-12-31", "2020-12-31"), ("2020년 까지 쓴 것", "2019-12-31", "2020-12-31"), ("2022년 3월 이전", "2022-02-28", "2022-03-31"),
+    ("2020년 전에 쓴 것", "2020-12-31", "2019-12-31"), ("2024년 되기 전에", "2024-12-31", "2023-12-31"), ("2020년 전에 쓴 것", "2019-12-31", "2019-12-31"),
+    ("2020년 전체 견적서", "2020-12-31", "2020-12-31"), ("2020년 전산 장비", "2020-12-31", "2020-12-31"), ("2020년 이전 견적서", "2018-12-31", "2018-12-31"), ("견적서 찾아줘", "2019-12-31", "2019-12-31"),
+    ("2019년까지는 가, 2020년 이전은 나", "2019-12-31", "2019-12-31"), ("2020년 13월 이전", "2019-12-31", "2019-12-31")])
+def test_follow_words(question, written, answer):
+    until = FieldFilter(field="견적일자", kind="date", side="", op="lte", values=[written])
+    assert follow_words(filters=[until], question=question)[0].values == [answer]
+    since = FieldFilter(field="견적일자", kind="date", side="", op="gte", values=[written])
+    assert follow_words(filters=[since], question=question) == [since]
+    between = FieldFilter(field="견적일자", kind="date", side="", op="between", values=["2015-01-01", written])
+    assert follow_words(filters=[between], question=question)[0].values == ["2015-01-01", answer]
+
+
+async def test_question_words_reach_the_finder(setup):
+    await saved(setup)
+    result = await setup.agent(call("find_by_fields", filters="계약기간.끝 < 2027"), "찾았습니다.").ask("2027년 이전에 끝나는 계약 찾아 줘")
+    assert "2027-12-31" in result.answer and "문서 2건" in result.answer
+
+
 @pytest.mark.parametrize("filters,error", [
     ("용역대금 >= 1", "저장된 칸: 계약금액, 계약기간, 담당자"), ("담당자 = 1", "글자 칸"), ("계약기간 >= 2027-01-01", "계약기간.끝"), ("계약금액.끝 >= 1", "기간이 아니라"), ("계약기간.끝 = 2027-01-01", "between"),
-    ("계약금액 > 1억", "읽을 수 없습니다"), ("계약금액 >= 많이", "값을 읽을 수 없습니다"), ("계약금액 between 5 1", "앞이 뒤보다"), ("계약금액 between 5", "둘이어야"), ("계약기간.끝 >= 2027-13-01", "값을 읽을 수"),
+    ("계약금액 <> 1억", "읽을 수 없습니다"), ("계약금액 >= 많이", "값을 읽을 수 없습니다"), ("계약금액 between 5 1", "앞이 뒤보다"), ("계약금액 between 5", "둘이어야"), ("계약기간.끝 >= 2027-13-01", "값을 읽을 수"), ("계약기간.끝 >= 2027-13", "값을 읽을 수"), ("계약기간.끝 <= 27", "값을 읽을 수"),
     ("", "비어"), ("아무 말", "읽을 수 없습니다"), ("계약금액 >= 1 <= 5", "읽을 수 없습니다"), ("계약금액 >= -5", "값을 읽을 수")])
 async def test_bad_filters(setup, filters, error):
     await saved(setup)

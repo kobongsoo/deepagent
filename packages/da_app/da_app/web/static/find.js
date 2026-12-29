@@ -293,12 +293,51 @@ async function loadPreview(frame, mediaId, title) {
   frame.appendChild(image);
 }
 
+// [bong][2026-12-29] 채팅의 답 · 근거 칸에 도면 · 사진 미리보기 (FR-025)
+// -in : box = 그림을 넣을 칸, docIds = 문서 번호들, isAnswer = 답 아래면 true (제목이 보이고, 누르면 근거 칸이 열림)
+async function showPictures(box, docIds, isAnswer) {
+  const query = docIds.map(function (docId) { return "doc_id=" + encodeURIComponent(docId); }).join("&");
+  const response = await api("GET", "/api/search/pictures?" + query).catch(function () { return { status: 0, data: {} }; });
+  const documents = response.status === 200 ? response.data.documents : [];
+  if (documents.length === 0) {                                                // 글 문서뿐이거나 찾기가 꺼짐
+    box.remove();
+    return;
+  }
+  const wasAtBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;      // 위로 올려 읽는 중이면 끌어내리지 않음
+  for (const doc of documents) {
+    const card = make("figure", "picture-card");
+    const frames = make("div", "picture-frames");
+    if (doc.pictures.length > 1) frames.classList.add("many");
+    card.appendChild(frames);
+    if (isAnswer) {
+      const caption = button(doc.title + " (" + (KIND_NAMES[doc.kind] || "") + ")", "picture-title", function () { showEvidence(doc.doc_id, caption); });
+      caption.title = "근거 원문 보기";
+      card.appendChild(caption);
+    }
+    box.appendChild(card);
+    for (const mediaId of doc.pictures) {
+      const frame = make("div", "picture-frame");
+      frames.appendChild(frame);
+      await loadPreview(frame, mediaId, doc.title);
+    }
+  }
+  box.appendChild(make("div", "picture-note", "색인할 때 저장한 작은 미리보기입니다. 자세한 것은 원본 파일을 열어 보세요."));
+  if (isAnswer && wasAtBottom) scrollDown();
+}
+
 // 오른쪽 칸에 원문 조각
 function showText(hit) {
   stopPlayer();
   evidenceBody.replaceChildren(make("div", "ev-title", hit.title));
   const place = placeText(hit);
   if (place) evidenceBody.appendChild(make("div", "ev-place", place));
+  // [bong][2026-12-29] 도면 · 3D · 이미지면 글 위에 미리보기 (FR-026)
+  if (["cad", "cad3d", "image"].includes(hit.kind)) {
+    const pictures = make("div", "ev-pictures");
+    evidenceBody.appendChild(pictures);
+    showPictures(pictures, [hit.doc_id], false);
+  }
+  showScene(hit, 0);                                                           // 이름으로 찾은 동영상은 시간이 없음 => 첫 장면
   if (hit.text) evidenceBody.appendChild(make("div", "ev-text", hit.text));
   else evidenceBody.appendChild(make("p", "muted", "생김새로 찾은 것이라 보일 글이 없습니다. 원본은 [색인] 탭의 경로에서 열 수 있습니다."));
   evidenceClose.hidden = false;
@@ -356,7 +395,7 @@ async function playAt(hit, startMs) {
   // 1) 같은 파일이면 자리만 옮김
   if (player !== null && player.doc_id === hit.doc_id) {
     player.place.textContent = clock(startMs) + "부터";
-    showHitText(hit);
+    showHitText(hit, startMs);
     seekAndPlay(player, startMs);
     return;
   }
@@ -368,7 +407,7 @@ async function playAt(hit, startMs) {
   const response = await api("POST", "/api/play", { doc_id: hit.doc_id });
   if (response.status !== 200) {
     evidenceBody.appendChild(make("div", "ev-note", (response.data.error || "재생할 수 없습니다") + "\n찾은 자리: " + clock(startMs)));
-    showHitText(hit);
+    showHitText(hit, startMs);
     return;
   }
 
@@ -388,7 +427,7 @@ async function playAt(hit, startMs) {
   if (response.data.is_rough) {
     evidenceBody.appendChild(make("div", "ev-note", "이 mp3는 길이 정보가 없어 브라우저가 다른 곳(몇 분까지)을 들려줄 수 있습니다. 아래 글과 다르면 다른 프로그램으로 " + clock(startMs) + "부터 들어 주세요."));
   }
-  showHitText(hit);
+  showHitText(hit, startMs);
   element.src = response.data.url;
   seekAndPlay(mine, startMs);
 }
@@ -404,11 +443,39 @@ function seekAndPlay(target, startMs) {
   else element.addEventListener("loadedmetadata", move, { once: true });
 }
 
-function showHitText(hit) {
+function showHitText(hit, startMs) {
+  showScene(hit, startMs);
   const old = evidenceBody.querySelector(".ev-text");
   if (old) old.remove();
   if (hit.text) evidenceBody.appendChild(make("div", "ev-text", hit.text));
   if (hit.looked_ms) showLooked(hit);
+}
+
+//----------------------------------------------------------------------
+// [bong][2026-12-29] 동영상이면 찾은 시간의 장면 그림 (FR-026) => 재생이 안 되거나 원본이 없어도 보임. 누르면 그 장면부터 재생
+// -in : hit = 찾은 결과 (장면으로 찾은 것은 media_id 가 있음), startMs = 누른 시간
+//----------------------------------------------------------------------
+async function showScene(hit, startMs) {
+  const old = evidenceBody.querySelector(".ev-scene");
+  if (old) old.remove();
+  if (hit.kind !== "video") return;
+  const box = make("div", "ev-scene");
+  evidenceBody.appendChild(box);
+  let scene = { media_id: hit.media_id, start_ms: hit.start_ms, end_ms: hit.end_ms };
+  if (!hit.media_id) {
+    const path = "/api/search/scene?doc_id=" + encodeURIComponent(hit.doc_id) + "&at_ms=" + Math.max(Math.floor(startMs), 0);
+    const response = await api("GET", path).catch(function () { return { status: 0, data: {} }; });
+    scene = response.status === 200 ? response.data : {};
+  }
+  if (!box.isConnected) return;                                                // 그사이 다른 것을 누름
+  if (!scene.media_id) {
+    box.remove();
+    return;
+  }
+  box.appendChild(make("div", "ev-place", (hasTime(hit) ? "찾은 장면 " : "첫 장면 ") + clock(scene.start_ms) + " ~ " + clock(scene.end_ms) + " — 누르면 여기부터 재생"));
+  const frame = button("", "picture-frame", function () { playAt(hit, scene.start_ms); });
+  box.appendChild(frame);
+  await loadPreview(frame, scene.media_id, hit.title);
 }
 
 //----------------------------------------------------------------------
@@ -654,7 +721,7 @@ function showJob(job, isFresh) {
     const report = job.report;
     const counts = "새로 " + report.added + " · 바뀜 " + report.updated + " · 그대로 " + report.skipped + " · 실패 " + report.failed.length + " (" + job.elapsed_sec + "초)";
     box.appendChild(make("div", "job-line", counts));
-    if (report.stopped) box.appendChild(make("div", "find-note", "중간에 멈춤: " + report.stopped + ". 다시 [색인]을 누르면 이어서 합니다."));
+    if (report.stopped) box.appendChild(make("div", "find-note", "중간에 멈춤: " + report.stopped + ". 같은 단추를 다시 누르면 이어서 합니다."));
     report.failed.forEach(function (failure) { box.appendChild(make("div", "find-note bad", failure.path + "\n" + failure.reason)); });
     const unsupported = Object.keys(report.unsupported).map(function (extension) { return extension + " " + report.unsupported[extension] + "개"; });
     if (unsupported.length > 0) box.appendChild(make("div", "find-note", "설정이 꺼져 있어 지나친 형식: " + unsupported.join(", ")));
@@ -678,17 +745,60 @@ function showJob(job, isFresh) {
 //----------------------------------------------------------------------
 // [색인] 탭 — 폴더 고르기
 //----------------------------------------------------------------------
+// [bong][2026-12-29] [폴더 고르기] · 파일 보기 · 위로 (FR-023 · FR-024)
 function showRoots() {
   const box = $("roots");
   say($("index-block"), searchStatus.index_reason, true);
   if (folderPath !== "") return;                                               // 폴더를 열어 보는 중이면 그대로
   box.replaceChildren();
+  if (searchStatus.can_pick) box.appendChild(pickRow());
   if (searchStatus.roots.length === 0) {
-    box.appendChild(make("p", "muted", "허락된 폴더가 없습니다. 설정 [web.search].index_roots 에 폴더를 적어 주세요."));
+    box.appendChild(make("p", "muted", searchStatus.can_pick ? "아직 고른 폴더가 없습니다. [폴더 고르기]를 눌러 주세요."
+      : "허락된 폴더가 없습니다. 설정 [web.search].index_roots 에 폴더를 적어 주세요."));
   }
   searchStatus.roots.forEach(function (root) {
-    box.appendChild(folderRow(root.path, root.path, root.exists));
+    const row = folderRow(root.path, root.path, root.exists);
+    if (root.picked) row.appendChild(button("목록에서 빼기", "secondary", function () { unpickFolder(root.path, row); }));
+    box.appendChild(row);
   });
+}
+
+// 폴더 선택 창은 이 컴퓨터의 창이라 브라우저 밖에 뜸 => 기다리는 동안 알림
+function pickRow() {
+  const row = make("div", "pick-row");
+  const note = make("span", "muted", "색인할 폴더를 이 컴퓨터에서 고릅니다. 문서 · 도면 · 사진 · 동영상이 든 폴더를 고르세요.");
+  const pick = button("폴더 고르기", "", async function () {
+    pick.disabled = true;
+    note.className = "muted";
+    note.textContent = "폴더 선택 창을 열었습니다. 안 보이면 다른 창 뒤를 봐 주세요.";
+    const response = await api("POST", "/api/index/pick").catch(function () { return { status: 0, data: {} }; });
+    pick.disabled = false;
+    if (response.status !== 200) {
+      note.className = "bad";
+      note.textContent = response.data.error || "폴더 선택 창을 띄우지 못했습니다";
+      return;
+    }
+    if (response.data.path === "") {
+      note.textContent = "고르지 않았습니다.";
+      return;
+    }
+    await loadStatus();
+    openFolder(response.data.path);
+  });
+  pick.disabled = searchStatus.index_reason !== "";
+  row.appendChild(pick);
+  row.appendChild(note);
+  return row;
+}
+
+async function unpickFolder(path, row) {
+  const response = await api("POST", "/api/index/unpick", { path: path });
+  if (response.status === 200) {
+    await loadStatus();
+    showRoots();
+  } else {
+    row.appendChild(make("div", "row-note bad", response.data.error || "빼지 못했습니다"));
+  }
 }
 
 function folderRow(path, name, exists) {
@@ -696,11 +806,20 @@ function folderRow(path, name, exists) {
   row.appendChild(make("span", "folder-name", name + (exists ? "" : " (폴더 없음)")));
   const isBlocked = !exists || searchStatus.index_reason !== "";
   const open = button("열기", "secondary", function () { openFolder(path); });
-  const run = button("색인", "", function () { startIndex(path, false, row); });
+  const run = button("모두 색인", "", function () { startIndex(path, false, row); });
   open.disabled = isBlocked;
   run.disabled = isBlocked;
   row.appendChild(open);
   row.appendChild(run);
+  return row;
+}
+
+// 파일 하나 => 이 파일만 색인
+function fileRow(file) {
+  const row = make("div", "folder-row inner");
+  row.appendChild(make("span", "folder-name", file.name));
+  row.appendChild(make("span", "muted", sizeText(file.size)));
+  row.appendChild(button("색인", "secondary", function () { startIndex(file.path, false, row); }));
   return row;
 }
 
@@ -711,15 +830,28 @@ async function openFolder(path) {
     box.appendChild(make("p", "find-note bad", response.data.error || "폴더를 열 수 없습니다"));
     return;
   }
+  const found = response.data;
   folderPath = path;
-  const back = button("← 처음으로", "secondary", function () { folderPath = ""; showRoots(); });
-  box.replaceChildren(back, folderRow(path, path, true));
-  response.data.folders.forEach(function (folder) {
-    const row = folderRow(folder.path, folder.name, true);
+  // 1) 돌아가기 단추와 지금 폴더
+  const moves = make("div", "pick-row");
+  moves.appendChild(button("← 처음으로", "secondary", function () { folderPath = ""; showRoots(); }));
+  if (found.parent !== "") moves.appendChild(button("↑ 위 폴더", "secondary", function () { openFolder(found.parent); }));
+  const current = folderRow(path, path, true);
+  current.querySelector("button").remove();                                    // 이미 연 폴더라 [열기]는 뺌
+  box.replaceChildren(moves, current);
+  // 2) 안의 폴더 · 파일
+  found.folders.forEach(function (folder) {
+    const row = folderRow(folder.path, "📁 " + folder.name, true);
     row.classList.add("inner");
     box.appendChild(row);
   });
-  if (response.data.folders.length === 0) box.appendChild(make("p", "muted", "안에 폴더가 없습니다"));
+  found.files.forEach(function (file) { box.appendChild(fileRow(file)); });
+  // 3) 다 보이지 않은 것
+  const notes = [];
+  if (found.folders.length === 0 && found.file_count === 0) notes.push("이 폴더에는 색인할 수 있는 파일이 없습니다.");
+  if (found.file_count > found.files.length) notes.push("파일 " + found.file_count + "개 가운데 앞의 " + found.files.length + "개만 보였습니다. [모두 색인]은 전부 색인합니다.");
+  if (found.other_count > 0) notes.push("색인할 수 없는 형식의 파일 " + found.other_count + "개는 보이지 않습니다.");
+  notes.forEach(function (text) { box.appendChild(make("p", "muted", text)); });
 }
 
 async function startIndex(path, isConfirmed, row) {

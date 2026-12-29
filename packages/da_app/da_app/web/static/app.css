@@ -253,6 +253,18 @@ button.link { padding: 0; border: none; background: none; color: var(--accent); 
 }
 .muted { color: var(--muted); }
 
+/* [bong][2026-12-29] 채팅의 도면 · 사진 미리보기 (DA-024 FR-025) */
+.answer-pictures, .ev-pictures { margin-top: 12px; }
+.picture-card { margin: 0 0 10px; }
+.picture-frames { max-width: 480px; }
+.picture-frames.many { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; max-width: 640px; }
+.picture-frame { background: #fff; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: 12px; }
+.ev-scene { margin-top: 12px; }
+button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top: 6px; padding: 0; cursor: pointer; }
+.picture-frame img { display: block; width: 100%; height: auto; }
+.picture-title { margin-top: 4px; padding: 0; font: inherit; font-size: 13px; color: var(--accent); background: none; border: none; cursor: pointer; text-align: left; }
+.picture-note { font-size: 12px; color: var(--muted); }
+
 /* [bong][2026-12-24] 찾기 · 색인 탭 (DA-024) */
 [hidden] { display: none !important; }
 .tabs { display: flex; gap: 4px; }
@@ -316,6 +328,7 @@ button.link { padding: 0; border: none; background: none; color: var(--accent); 
 .player { width: 100%; margin-top: 10px; }
 .folder-row, .doc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .folder-row.inner { margin-left: 22px; }
+.pick-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }      /* [bong][2026-12-29] 폴더 고르기 */
 .folder-name { flex: 1; min-width: 0; word-break: break-all; }
 .doc-main { flex: 1; min-width: 240px; }
 .doc-buttons { display: flex; gap: 6px; }

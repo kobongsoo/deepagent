@@ -9,27 +9,33 @@
 # finder = FieldFinder(store=store, facts=desk)
 # found = await finder.find(filters='계약금액 >= 1억', groups=['all'])       # found.error != '' 이면 조건이 틀림
 #--------------------------------------------------------------------------------
+import calendar
 import re
+from datetime import date, timedelta
 
-from da_core import FieldFilter, FieldMatch, FieldRecord, FieldSearchResult, nfc
+from da_core import FieldFilter, FieldMatch, FieldRecord, FieldSearchResult, current_scope, nfc
 
 from .normalize import normalize_date, normalize_money
 from .table import _cell, _row, place_text
 
-__all__ = ["FieldFinder", "parse_filters", "match_table"]
+__all__ = ["FieldFinder", "follow_words", "parse_filters", "match_table"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
-CONDITION = re.compile(r"^(?P<name>.+?)\s*(?P<op>>=|<=|==|=|≥|≤|(?<=\s)between(?=\s))\s*(?P<value>.+)$", re.IGNORECASE)
-OPS = {">=": "gte", "≥": "gte", "<=": "lte", "≤": "lte", "=": "eq", "==": "eq", "between": "between"}
+CONDITION = re.compile(r"^(?P<name>.+?)\s*(?P<op>>=|<=|==|=|≥|≤|<|>|(?<=\s)between(?=\s))\s*(?P<value>.+)$", re.IGNORECASE)
+OPS = {">=": "gte", "≥": "gte", "<=": "lte", "≤": "lte", "=": "eq", "==": "eq", ">": "gt", "<": "lt", "between": "between"}
 OP_TEXTS = {"gte": "이상", "lte": "이하", "eq": "과 같음"}
 SIDES = {"시작": "from", "끝": "to"}
 SIDE_NAMES = {"from": "시작", "to": "끝"}
 RANGE_SPLIT = re.compile(r"\s*(?:~|\band\b|,(?!\d{3}))\s*|\s+", re.IGNORECASE)
+# [bong][2026-12-29] 해 · 달까지만 적은 날짜 : '2020' · '2020년' · '2020-06' · '2020년 6월'
+YEAR_OR_MONTH = re.compile(r"(?P<year>(?:19|20)\d{2})\s*년?(?:\s*[-./]?\s*(?P<month>\d{1,2})\s*월?)?")
+# [bong][2026-12-29] 사용자가 쓴 말 : '2020년 이전' · '2022년 3월까지' (그 해 · 달도 들어감), '2020년 전에' · '2024년 되기 전' (안 들어감). '2020년 전체' 는 걸리지 않음
+SAID_UNTIL = re.compile(r"(?P<when>(?:19|20)\d{2}\s*년(?:\s*\d{1,2}\s*월)?)\s*(?:말\s*)?(?:(?P<until>이전|까지|이하)|(?:이?\s*되기\s*)?(?P<before>전)(?=에|의|까지|\s|$|[.,?!]))")
 MAX_CONDITIONS = 10
 MAX_NAMED = 10                                  # 이름을 보일 '확인하지 못한' 문서 수
-HOW_TO = "조건은 '칸 >= 값', '칸 <= 값', '칸 between 값 값' 으로 쓰고 ; 로 잇습니다. 금액은 원 단위 숫자, 날짜는 2027-01-01, 기간 칸은 '계약기간.끝' 처럼 .시작 · .끝 을 붙입니다"
+HOW_TO = "조건은 '칸 >= 값', '칸 <= 값', '칸 < 값', '칸 > 값', '칸 between 값 값' 으로 쓰고 ; 로 잇습니다. 금액은 원 단위 숫자, 날짜는 2027-01-01 (해만이면 2027, 달까지면 2027-06), 기간 칸은 '계약기간.끝' 처럼 .시작 · .끝 을 붙입니다"
 
 
 #----------------------------------------------------------------------
@@ -63,14 +69,36 @@ def _split_conditions(text:str)->tuple[list, str]:
     return conditions, ""
 
 
-# 조건의 값 글 → 견줄 값 -out: int | '2027-01-01' | None
-def _read_value(text:str, kind:str, facts)->int | str | None:
+# [bong][2026-12-29] 해 · 달까지만 적은 날짜 → 첫날 또는 끝날 => '2020년 이전' 을 모델이 2019년 말로 셈하는 일이 있어 프로그램이 정함
+# -in : text = '2020', is_end = True (그 해의 끝날) -out: '2020-12-31' | None (해 · 달 모양이 아니거나 없는 달)
+def _whole_period(text:str, is_end:bool)->str | None:
+    match = YEAR_OR_MONTH.fullmatch(text.strip())
+    if match is None:
+        return None
+    year = int(match["year"])
+    month = int(match["month"] or (12 if is_end else 1))
+    if not 1 <= month <= 12:
+        return None
+    day = calendar.monthrange(year, month)[1] if is_end else 1
+    return f'{year}-{month:02d}-{day:02d}'
+
+
+# 조건의 값 글 → 견줄 값 -option : is_end = True 면 해 · 달까지만 적은 날짜를 그 끝날로 -out: int | '2027-01-01' | None
+def _read_value(text:str, kind:str, facts, is_end:bool=False)->int | str | None:
     if kind == "money":
         digits = text.replace(",", "").replace("_", "")
         if digits.isascii() and digits.isdigit():
             return int(digits)
         return normalize_money(value=text if text.endswith("원") else f'{text}원', facts=facts)      # '1억'
-    return normalize_date(value=text, facts=facts)
+    whole = _whole_period(text=text, is_end=is_end)
+    return whole if whole is not None else normalize_date(value=text, facts=facts)
+
+
+# [bong][2026-12-29] 바로 앞 · 뒤 값 -in : value = 5000000 | '2028-01-01', step = -1 | 1 -out: 4999999 | '2027-12-31'
+def _next_value(value:int | str, step:int)->int | str:
+    if isinstance(value, int):
+        return value + step
+    return (date.fromisoformat(value) + timedelta(days=step)).isoformat()
 
 
 #----------------------------------------------------------------------
@@ -101,13 +129,47 @@ def parse_filters(text:str, kinds:dict[str, set], facts)->tuple[list[FieldFilter
         if op == "eq" and kind != "money":
             return [], f'날짜 · 기간 칸에는 = 을 쓸 수 없습니다. between 으로 범위를 쓰세요: {name}'
         # 3) 값
-        read = [_read_value(text=value, kind=kind, facts=facts) for value in values]
+        read:list = []
+        for place, value in enumerate(values):
+            is_end = op in ["lte", "gt"] or place == 1      # '이하' · '넘는' 과 범위의 뒤쪽은 그 해 · 달의 끝날이 기준
+            read.append(_read_value(text=value, kind=kind, facts=facts, is_end=is_end))
         if None in read:
             return [], f'값을 읽을 수 없습니다: {" ".join(values)} ({name}) — {HOW_TO}'
+        # [bong][2026-12-29] '<' · '>' 는 1원 · 하루 옮겨 이하 · 이상으로 => 이 셈을 모델에 맡기면 '2020년 이전' 까지 하나 빼는 일이 있었음
+        if op in ["lt", "gt"]:
+            read = [_next_value(value=read[0], step=-1 if op == "lt" else 1)]
+            op = "lte" if op == "lt" else "gte"
         if op == "between" and read[0] > read[1]:
             return [], f'범위의 앞이 뒤보다 큽니다: {" ".join(values)} ({name})'
         filters.append(FieldFilter(field=name, kind=kind, side=side, op=op, values=read))
     return filters, ""
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 끝 날짜를 사용자가 쓴 말에 맞춤 => 모델이 '2020년 이전' 을 2019년 말까지로 바꾸는 일이 잦아, 말없이 문서가 빠졌음
+# - 모델이 쓴 끝 날짜가 '그 말을 거꾸로 읽은 날짜' 와 꼭 같을 때만 고침. 다른 날짜면 그대로 둠
+# -in : filters = [견적일자 <= 2019-12-31], question = '2020년 이전 견적서 찾아줘' -out: [견적일자 <= 2020-12-31]
+#----------------------------------------------------------------------
+def follow_words(filters:list[FieldFilter], question:str)->list[FieldFilter]:
+    # 1) 말마다 바른 끝 날짜와 거꾸로 읽은 끝 날짜
+    right_days:set = set()
+    fixes:dict = {}                             # 거꾸로 읽은 날짜 → 바른 날짜
+    for match in SAID_UNTIL.finditer(nfc(question)):
+        first, last = _whole_period(text=match["when"], is_end=False), _whole_period(text=match["when"], is_end=True)
+        if first is None or last is None:
+            continue
+        day_before = _next_value(value=first, step=-1)
+        right, wrong = (last, day_before) if match["until"] is not None else (day_before, last)
+        right_days.add(right)
+        fixes[wrong] = right
+    # 2) 끝 날짜가 있는 조건만 봄
+    result:list = []
+    for one in filters:
+        has_end = one.kind != "money" and one.op in ["lte", "between"]
+        if has_end and one.values[-1] in fixes and one.values[-1] not in right_days:
+            one = one.model_copy(update={"values": one.values[:-1] + [fixes[one.values[-1]]]})
+        result.append(one)
+    return result
 
 
 #----------------------------------------------------------------------
@@ -171,6 +233,8 @@ class FieldFinder:
         parsed, error = parse_filters(text=filters, kinds=kinds, facts=self.facts)
         if error != "":
             return FieldSearchResult(error=error)
+
+        parsed = follow_words(filters=parsed, question=current_scope().question)        # [bong][2026-12-29] 말한 해 · 달에 맞춤
 
         # 2) 문서마다 견줌
         result = FieldSearchResult(filters=parsed)

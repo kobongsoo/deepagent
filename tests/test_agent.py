@@ -354,3 +354,147 @@ async def test_question_reaches_tools(setup, monkeypatch):
     for loaded_question in ["숙박비 한도는?", "그럼 휴가는?"]:
         await agent.ask(loaded_question, session_id="same")
     assert seen == ["숙박비", "숙박비 한도는?", "휴가", "그럼 휴가는?"]
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 색인에서 찾은 것으로 답하기 · bash 되풀이 막기 (DA-002 FR-018 · FR-019)
+#----------------------------------------------------------------------
+def test_media_notice():
+    from langchain_core.messages import ToolMessage
+    from da_agent.guard import MEDIA_NOTICE, _with_media_notice
+    found = [HumanMessage("아파트 캐드 있나?"), ToolMessage(content="[d_1] 아파트배치도", name="find_media", tool_call_id="1")]
+    assert _with_media_notice(found)[-1].content == f"[d_1] 아파트배치도\n\n{MEDIA_NOTICE}"
+    assert found[-1].content == "[d_1] 아파트배치도"                                       # 대화 기록은 그대로
+    for other in [ToolMessage(content="오류: 서버 꺼짐", name="find_media", tool_call_id="1"),
+                  ToolMessage(content="a.dwg", name="bash", tool_call_id="1"), HumanMessage("안녕")]:
+        assert _with_media_notice([other]) == [other]
+    assert _with_media_notice([]) == []
+
+
+def test_command_folders():
+    from da_agent.guard import _command_folders
+    for command, folders in [('find "/자료/캐드 도면" -iname "*.dwg" 2>/dev/null | sort', {"/자료/캐드 도면"}),
+                             ("ls /자료/캐드/ && ls '/자료/문서'", {"/자료/캐드", "/자료/문서"}),
+                             ('Get-ChildItem "C:\\자료\\캐드" -Recurse', {"C:\\자료\\캐드"}),
+                             ('find "/자료" -iname "*집/마당*"', {"/자료"}), ("pwd", set())]:
+        assert _command_folders(command) == folders, command
+
+
+# 가짜 bash 를 붙인 에이전트로 (모델은 정해진 명령을 차례로 부름)
+async def _run_commands(setup, monkeypatch, commands):
+    from langchain_core.tools import tool
+    from da_core import BlockInfo, ToolSpec
+    ran:list = []
+
+    @tool
+    async def bash(command:str)->str:
+        """명령"""
+        ran.append(command)
+        return "오류: 틀림" if "틀림" in command else "결과"
+
+    class ShellBlock:
+        def info(self):
+            return BlockInfo(name="shell", description="셸", tools=[ToolSpec(name="bash", for_subagents=False)])
+
+        def prompt_rules(self):
+            return ""
+
+    script = [call("bash", command=command) for command in commands] + [AIMessage(content="끝")]
+    agent = setup.agent(*script, max_model_calls=20, max_tool_calls=15)
+    shell = type(agent_blocks(setup)[0])(info=ShellBlock().info(), block=ShellBlock(), tools=[bash])
+    agent = DocAgent(model=setup.model, blocks=agent_blocks(setup) + [shell], notify=setup.notices.append,
+                     settings={**SETTINGS, "max_model_calls": 20, "max_tool_calls": 15})
+    return ran, await agent.ask("캐드 찾아줘")
+
+
+def agent_blocks(setup):
+    return load_blocks(tools_config=TOOLS_CONFIG, ports={"doc_search": setup.retriever, "doc_indexer": setup.indexer},
+                       groups=["all"], index_groups=["all"], notify=setup.notices.append)
+
+
+async def test_repeated_bash_is_stopped(setup, monkeypatch):
+    commands = [f'find "/자료/캐드" -iname "*{word}*"' for word in "가나다라마바"]
+    ran, result = await _run_commands(setup, monkeypatch, commands)
+    assert ran == commands[:4]                                                          # 다섯 번째부터 실행하지 않음
+    assert [record.reason for record in result.tool_calls] == ["", "", "", "", "repeated", "repeated"]
+    assert "bash" in setup.model.seen[5]["tools"] and "bash" not in setup.model.seen[6]["tools"]      # 두 번 막힌 뒤에는 보이지 않음
+    assert (result.status, result.answer) == ("ok", "끝")
+
+
+async def test_bash_not_repeated(setup, monkeypatch):
+    # 다른 폴더를 차례로 보거나, 실패한 명령을 고쳐 하는 것은 막지 않음
+    commands = [f'ls "/자료/{number}"' for number in range(6)] + ['ls "/틀림"'] * 3
+    ran, result = await _run_commands(setup, monkeypatch, commands)
+    assert ran == commands
+    # 똑같은 명령은 두 번째부터 막음
+    setup.notices.clear()
+    ran, result = await _run_commands(setup, monkeypatch, ['ls "/자료"', ' ls "/자료" '])
+    assert ran == ['ls "/자료"'] and any("되풀이" in notice for notice in setup.notices)
+
+
+def test_long_command_shows_end():
+    from da_agent.guard import _short_args
+    text = _short_args({"command": "가" * 400 + "끝부분"})
+    assert text.endswith('끝부분"') and len(text) < 330
+
+
+def test_shell_hidden_after_media():
+    from da_agent.guard import _is_shell_hidden
+    from da_core import ToolCallRecord
+    found = [ToolCallRecord(name="find_media", agent="main", args={}, ok=True)]
+    failed = [ToolCallRecord(name="find_media", agent="main", args={}, ok=False)]
+    assert _is_shell_hidden("아파트 모델링된 캐드가 있나?", found)
+    assert _is_shell_hidden("색인된 곳에서 아파트 캐드 찾아줘", found)
+    assert not _is_shell_hidden("아파트 모델링된 캐드가 있나?", failed)                    # 색인 찾기가 안 됐으면 그대로
+    assert not _is_shell_hidden("아파트 모델링된 캐드가 있나?", [])
+    for question in ["캐드 폴더에서 아파트 도면 찾아줘", "아파트 도면이 몇 개야?", "/자료/캐드 에 아파트 도면 있나?", "이름이 아파트인 파일 이름 알려줘"]:
+        assert not _is_shell_hidden(question, found), question
+
+
+async def test_no_shell_after_media(setup, monkeypatch):
+    from langchain_core.tools import tool
+    from da_core import BlockInfo, ToolSpec
+
+    @tool
+    async def bash(command:str)->str:
+        """명령"""
+        return "a.dwg"
+
+    @tool
+    async def find_media(query:str)->str:
+        """찾기"""
+        return "[d_1] 아파트배치도"
+
+    class MediaBlock:
+        def info(self):
+            return BlockInfo(name="media", description="찾기", tools=[ToolSpec(name="bash", for_subagents=False), ToolSpec(name="find_media", for_subagents=False)])
+
+        def prompt_rules(self):
+            return ""
+
+    for question, is_shown in [("아파트 캐드 있나?", False), ("캐드 폴더에 아파트 있나?", True)]:
+        setup.agent(call("find_media", query="아파트"), AIMessage(content="있습니다"))
+        blocks = agent_blocks(setup)
+        block = type(blocks[0])(info=MediaBlock().info(), block=MediaBlock(), tools=[bash, find_media])
+        agent = DocAgent(model=setup.model, blocks=blocks + [block], notify=setup.notices.append, settings=dict(SETTINGS))
+        await agent.ask(question)
+        assert "bash" in setup.model.seen[0]["tools"]                      # 찾기 전에는 보임
+        assert ("bash" in setup.model.seen[1]["tools"]) is is_shown, question
+
+
+# [bong][2026-12-29] 그림을 붙이는 화면에서만 그 규칙을 넣음 (DA-024 FR-025)
+async def test_picture_rule_only_on_web(setup):
+    from da_agent.agent import PICTURE_RULE
+    for shows_pictures in [True, False]:
+        agent = setup.agent(AIMessage(content="안녕하세요"), shows_pictures=shows_pictures)
+        await agent.ask("안녕")
+        assert (PICTURE_RULE in str(setup.model.seen[0]["messages"][0].content)) is shows_pictures
+
+
+async def test_picture_notice(setup):
+    from da_agent.guard import PICTURE_NOTICE
+    for question, shows_pictures, has_notice in [("캐드화면을 보여줄수 있어?", True, True), ("캐드화면을 보여줄수 있어?", False, False),
+                                                 ("숙박비 규정 보여줘", True, False), ("도면 있어?", True, False)]:
+        agent = setup.agent(AIMessage(content="네"), shows_pictures=shows_pictures)
+        await agent.ask(question)
+        assert (PICTURE_NOTICE in str(setup.model.seen[0]["messages"][-1].content)) is has_notice, question

@@ -69,6 +69,9 @@ BASE_PROMPT = """너는 회사 업무를 돕는 에이전트다.
 # [bong][2026-12-21] 읽기 전용 실행에서 붙이는 규칙 (DA-011) => 저장을 시켜도 지어내지 않고 내용만 답하게
 READ_ONLY_RULE = """- 이번 실행은 사람이 지켜보지 않는 예약 실행이라 파일 저장 · 외부 저장 도구가 없다. 저장하거나 만들라는 요청이 있으면 저장하지 않았다고 한 줄 밝히고, 내용만 답한다."""
 
+# [bong][2026-12-29] 미리보기 그림을 함께 보이는 화면(웹)에서만 붙이는 규칙 (DA-024 FR-025) => 그림은 프로그램이 근거 번호를 보고 붙임
+PICTURE_RULE = """- 이 화면에서는 색인한 도면 · 캐드 · 사진의 미리보기 그림을 보여 줄 수 있다. 답에 그 파일의 이름과 [d_…] 를 적으면 된다. 그림이 붙는 방법은 설명하지 않는다."""
+
 # [bong][2026-12-23] 레시피로 돌 때 지시문 끝에 붙이는 절 (DA-013 FR-007)
 RECIPE_RULE = """
 # 레시피: {name}
@@ -279,6 +282,8 @@ class DocAgent:
 
         if is_read_only:                                # [bong][2026-12-21] DA-011
             rules.append(READ_ONLY_RULE)
+        if self.settings.get("shows_pictures", False):      # [bong][2026-12-29] DA-024 FR-025
+            rules.append(PICTURE_RULE)
         if recipe is not None:                          # 다른 규칙 뒤에
             rules.append(RECIPE_RULE.format(name=recipe["name"], today=time.strftime("%Y-%m-%d"), steps=recipe["steps"]))
         system_prompt = "\n".join([BASE_PROMPT] + rules)

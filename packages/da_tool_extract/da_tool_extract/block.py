@@ -19,7 +19,7 @@ from da_core import (BlockContext, BlockInfo, DocExtraction, Evidence, Extractio
 
 from .filters import left_out_notes, match_table
 from .narrow import pick_chunks, split_markdown
-from .normalize import normalize
+from .normalize import has_other_unit, normalize, tidy_money
 from .prompt import answer_schema, make_rules, number_chunks, read_answer
 from .schema import load_schemas, spoken_schema
 from .table import count_line, field_names, screen_table, sheet_markdown
@@ -220,7 +220,7 @@ class ExtractToolBlock(ToolBlock):
                 """색인에 저장된 금액 · 날짜 · 기간으로 조건에 맞는 문서를 빠짐없이 찾아 표로 만든다. "계약금액 1억 이상이고 2027년에 끝나는 계약서" 처럼 조건만으로 문서 목록을 찾을 때 쓴다. 조건에 맞는 문서 안에서 내용을 찾으려면 search_docs 의 filters 를 쓴다.
 
                 Args:
-                    filters: 조건들을 ; 로 잇는다(모두 맞아야 함). 금액은 원 단위 숫자, 날짜는 2027-01-01, 기간 칸은 .시작 · .끝 을 붙인다. 사용자가 말한 쪽만 쓴다: "6월 말까지" 는 <= 하나, "2027년에" 는 between. "미만" 은 1원 · 하루 작은 값으로 <= 을 쓴다. 예: 계약금액 >= 100000000; 계약기간.끝 between 2027-01-01 2027-12-31
+                    filters: 조건들을 ; 로 잇는다(모두 맞아야 함). 금액은 원 단위 숫자, 기간 칸은 .시작 · .끝 을 붙인다. 숫자 · 해는 사용자가 말한 그대로 적고 더하거나 빼지 않는다. 말과 기호: 이전 · 까지 · 이하는 <=, 전 · 미만은 <, 이후 · 부터 · 이상은 >=, 넘는 · 초과는 >, "2027년에" 는 between 2027 2027. 날짜는 말한 데까지만: 2023, 2027-06, 2027-01-15. 사용자가 말한 쪽만 쓴다. 예: "2023년 이전" 은 계약기간.끝 <= 2023; 계약금액 >= 100000000; 계약기간.끝 between 2027 2027
                     limit: 표에 보일 문서 수
                 """
                 return await self._find_by_fields(filters=filters, limit=limit)
@@ -331,6 +331,9 @@ class ExtractToolBlock(ToolBlock):
             doc_id = source if is_index_document else make_file_id(canonical_path(source))
             current_scope().add_evidence(Evidence(doc_id=doc_id, title=doc.title, section_path="칸 뽑기"))
 
+            # [bong][2026-12-29] 문서 전체를 봄 => 단위는 값과 먼 표 머리에 있을 수 있음
+            doc.is_won = not has_other_unit([doc.title] + [chunk.text for chunk in chunks])
+
             # 2) 모델에 묻기
             chunks = split_sections(chunks=chunks, title=doc.title)
             pieces = pick_chunks(chunks=chunks, schema=schema, max_chars=self.document_chars)
@@ -401,6 +404,8 @@ class ExtractToolBlock(ToolBlock):
         # 2) 같은 값을 달리 적은 것은 하나로
         distinct:list = []                          # [(값, 조각 자리, 맞음)]
         for (value, index), is_ok in zip(found, is_ok_list):
+            if field.kind == "money":
+                value = tidy_money(value)           # [bong][2026-12-29] 원문과 견준 뒤에 고침
             is_repeated = any(is_same_value(a=value, b=kept[0], kind=field.kind, facts=self.desk) for kept in distinct)
             if not is_repeated:
                 distinct.append((value, index, is_ok))
@@ -516,7 +521,7 @@ class ExtractToolBlock(ToolBlock):
                 plan.several += "값이 " in value.note
                 for text in value.parts or [value.value]:
                     kind = kinds[value.field]
-                    norm = normalize(value=text, kind=kind, facts=self.desk)
+                    norm = normalize(value=text, kind=kind, facts=self.desk, is_won=doc.is_won)
                     is_plain = norm.number is None and norm.date_from is None and norm.date_to is None
                     plan.plain += is_plain and kind in ["money", "date", "period"]
                     plan.records.append(FieldRecord(doc_id=doc.doc_id, content_hash=doc.content_hash, schema_name=table.field_schema.name, field=value.field,

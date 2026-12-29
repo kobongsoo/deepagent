@@ -291,6 +291,12 @@ function showAnswer(data, isError) {
     renderAnswerText(answer, data.answer || "");
   }
   turn.body.appendChild(answer);
+  // [bong][2026-12-29] 근거로 쓴 도면 · 사진의 미리보기 (DA-024 FR-025)
+  if (data.picture_docs && data.picture_docs.length > 0) {
+    const pictures = make("div", "answer-pictures");
+    turn.body.appendChild(pictures);
+    showPictures(pictures, data.picture_docs, true);
+  }
 
   // 상태 · 걸린 시간
   const statusName = STATUS_NAMES[data.status] || data.status;
@@ -502,6 +508,12 @@ async function showEvidence(docId, button) {
   }
   if (place) evidenceBody.appendChild(make("div", "ev-place", place));
   if (shown.note) evidenceBody.appendChild(make("div", "ev-note", shown.note));
+  // [bong][2026-12-29] 도면 · 사진이면 글 위에 미리보기 (DA-024 FR-025)
+  if (shown.kind === "d" && !shown.note) {
+    const pictures = make("div", "ev-pictures");
+    evidenceBody.appendChild(pictures);
+    showPictures(pictures, [shown.doc_id], false);
+  }
   if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
   if (shown.looked_ms) showLooked({ doc_id: shown.doc_id, title: shown.title, text: shown.text, looked_ms: shown.looked_ms });      // [bong][2026-12-27] DA-030
 }

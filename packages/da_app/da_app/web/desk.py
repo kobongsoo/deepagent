@@ -28,6 +28,7 @@ from ..parse_issues import ISSUE_KINDS, ParseIssueBook        # [bong][2026-12-2
 from ..parse_view import cut_view, index_hash_now, make_view
 from ..policy import is_tool_blocked, locked_mark
 from .fetch_url import FetchError, UrlFetcher
+from .folder_picker import PickedFolders, PickError, is_too_wide, pick_folder      # [bong][2026-12-29] FR-023
 from .media_settings import search_settings
 from .uploads import PLAY_TYPES, PlayTickets, UploadError, Uploads, is_seek_rough
 
@@ -47,6 +48,12 @@ PROGRESS_PATTERN = re.compile(r"^(\d+)/(\d+)  (.*)$", re.DOTALL)
 READ_BYTES = 1024 * 1024
 PARSE_TIMEOUT_SEC = 180                 # [bong][2026-12-28] 파싱 보기가 기다리는 시간 (스캔 PDF 는 글자 인식이 오래 걸림, DA-032)
 MAX_PARSE_CHUNKS = 200                  # 파싱 보기가 한 번에 보낼 청크 수의 상한
+MAX_FILE_ROWS = 300                     # [bong][2026-12-29] 폴더를 열었을 때 보일 파일 수의 상한
+# [bong][2026-12-29] 채팅의 미리보기 그림 (FR-025)
+PICTURE_KINDS = ["cad", "cad3d", "image"]       # 미리보기가 있는 것 (동영상 장면은 본 시간 단추가 따로 있음, DA-030)
+MAX_PICTURE_DOCS = 3                            # 답 하나에 그림을 붙일 문서 수
+MAX_SCENES = 1000                               # 동영상 하나에서 살펴볼 장면 수 (FR-026)
+MAX_PICTURES = 6                                # 문서 하나에서 보일 그림 수 (3D 는 3장, 여러 장짜리 그림도 있음)
 NOT_FOUND = "찾을 수 없습니다"             # 없는 것과 볼 수 없는 것을 같은 말로 (FR-007)
 
 
@@ -91,6 +98,8 @@ class MediaDesk:
         self._parsed:tuple | None = None                            # 마지막으로 읽은 문서 (열쇠, ParsedDoc, 파일 지문) => [더 보기]마다 다시 읽지 않게
         self._servers:list = []
         self._servers_at = 0.0
+        self.picked = PickedFolders(path=os.path.join(config["trace"]["dir"], "picked_folders.json"))      # [bong][2026-12-29] 사람이 창에서 고른 폴더 (FR-023)
+        self._pick_lock = asyncio.Lock()                            # 폴더 선택 창은 한 번에 하나
 
     # 쓸 수 없는 까닭 (쓸 수 있으면 '')
     def _why_off(self)->str:
@@ -116,6 +125,59 @@ class MediaDesk:
         if reason != "":
             raise DeskError(reason, status=403)
 
+    #==============================================================
+    # [bong][2026-12-29] 폴더 고르기 (FR-023) => 화면은 경로를 보내지 못하고, 사람이 운영체제의 창에서 고른 것만 받음
+    #==============================================================
+    def can_pick(self)->bool:
+        is_locked = locked_mark(self.config, "web.search.index_roots") != ""       # 관리자가 폴더를 고정했으면 늘릴 수 없음
+        return self.settings["folder_picker"] and not is_locked and self.index_block_reason() == ""
+
+    # 색인할 수 있는 폴더들 = 설정에 적은 것 + 고른 것
+    def index_roots(self)->list[str]:
+        return self.settings["index_roots"] + (self.picked.folders if self.can_pick() else [])
+
+    def _check_can_pick(self):
+        self._check_index_allowed()
+        if not self.can_pick():
+            raise DeskError("폴더 고르기가 꺼져 있습니다. 설정 [web.search].folder_picker 를 true 로 바꾸면 켜집니다"
+                            + locked_mark(self.config, "web.search.index_roots"), status=403)
+
+    # -out: {'path': 고른 폴더} ('' = 취소)
+    async def pick(self)->dict:
+        self._check_can_pick()
+        if self._pick_lock.locked():
+            raise DeskError("폴더 선택 창이 이미 열려 있습니다. 다른 창 뒤에 있는지 봐 주세요", status=409)
+        start_time = time.monotonic()
+        async with self._pick_lock:
+            try:
+                chosen = await pick_folder()
+            except PickError as e:
+                raise DeskError(str(e), status=502) from e
+        if chosen == "":
+            return {"path": ""}
+        if is_network_path(chosen):
+            raise DeskError("네트워크 주소는 고를 수 없습니다. 설정 [web.search].index_roots 에 적어 주세요", status=400)
+        real_path = canonical_path(chosen)
+        if is_too_wide(real_path):
+            raise DeskError("너무 넓은 곳입니다. 디스크나 사용자 폴더 전체 대신 그 안의 폴더를 골라 주세요", status=400)
+        if not os.path.isdir(real_path):
+            raise DeskError("폴더가 없습니다", status=404)
+        if not any(is_same_or_under(real_path, root) for root in self.index_roots()):       # 이미 되는 곳이면 더하지 않고 열기만
+            try:
+                self.picked.add(real_path)
+            except OSError as e:
+                raise DeskError(f'고른 폴더를 적어 두지 못했습니다: {e.strerror}', status=502) from e
+        self.record(name="web_pick_folder", args={"path": real_path}, ok=True, start_time=start_time)
+        return {"path": real_path}
+
+    # 고른 폴더를 목록에서 빼기 => 색인한 문서와 원본은 그대로
+    async def unpick(self, path:str)->dict:
+        self._check_can_pick()
+        if path not in self.picked.folders:
+            raise DeskError(NOT_FOUND, status=404)
+        self.picked.remove(path)
+        return {"path": path}
+
     # 받을 수 있는 형식 (켜 둔 것만)
     def picture_extensions(self)->list[str]:
         return [] if self.media is None else [extension.lower() for extension in self.media.get("extensions", [])]
@@ -129,10 +191,12 @@ class MediaDesk:
     async def status(self)->dict:
         if self.off_reason != "":
             return {"enabled": False, "reason": self.off_reason}
-        roots = [{"path": root, "exists": os.path.isdir(root)} for root in self.settings["index_roots"]]
+        picked = self.picked.folders
+        roots = [{"path": root, "exists": os.path.isdir(root), "picked": root in picked and root not in self.settings["index_roots"]}
+                 for root in self.index_roots()]
         index_reason = self.index_block_reason()
         return {"enabled": True, "reason": "", "picture_extensions": self.picture_extensions(), "av_extensions": self.av_extensions(),
-                "model_extensions": MODEL_EXTENSIONS, "roots": roots, "index_reason": index_reason,
+                "model_extensions": MODEL_EXTENSIONS, "roots": roots, "can_pick": self.can_pick(), "index_reason": index_reason,
                 "can_url": len(self.settings["url_hosts"]) > 0, "url_hosts": self.settings["url_hosts"],
                 "upload_max": self.settings["upload_max"], "servers": await self.server_states()}
 
@@ -287,6 +351,60 @@ class MediaDesk:
             _add_note(notes, "화면이 없어 장면으로는 견줄 수 없습니다")
         return {"mode": "av", "scene_hits": [_similar_row(hit) for hit in answer["scene_hits"]],
                 "speech_hits": [_similar_row(hit) for hit in answer["speech_hits"]], "question": question, "notes": notes}
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 채팅에서 근거로 쓴 도면 · 사진의 미리보기 (FR-025)
+    # => UNI-INDEX 에 문서 번호로 그림 목록을 받는 기능이 없어, 그 문서 안에서만 찾아 그림 번호를 얻음
+    # -in : doc_ids = 답에 적힌 차례의 문서 번호들
+    # -out: [{'doc_id', 'title', 'kind', 'pictures': [그림 번호]}] = 볼 수 없는 문서 · 글 문서 · 그림이 없는 문서는 빠짐
+    #------------------------------------------------------------------
+    def can_show_pictures(self)->bool:
+        return self.off_reason == "" and self.media is not None
+
+    async def pictures(self, doc_ids:list[str])->list[dict]:
+        self.check_on()
+        if not self.can_show_pictures():
+            return []
+        documents = await self._documents()                          # 볼 수 있는 문서만 (FR-007)
+        chosen:list = []
+        for doc_id in dict.fromkeys(doc_ids):                       # 같은 번호는 한 번만
+            if doc_id in documents and documents[doc_id]["kind"] in PICTURE_KINDS:
+                chosen.append(doc_id)
+        chosen = chosen[:MAX_PICTURE_DOCS]
+
+        async def find(doc_id:str)->dict:
+            document = documents[doc_id]
+            answer = await self.store.call("search", {"query": document["title"], "top_k": 1, "groups": self.groups, "kinds": [document["kind"]],
+                                                      "doc_ids": [doc_id], "media_top_k": MAX_PICTURES, "media_per_doc": MAX_PICTURES})
+            hits = [hit for hit in answer["media_hits"] + answer["model_hits"] if hit["doc_id"] == doc_id and hit["has_preview"]]
+            return {"doc_id": doc_id, "title": document["title"], "kind": document["kind"], "pictures": sorted(hit["media_id"] for hit in hits)}      # 저장한 차례로
+        try:
+            rows = await asyncio.gather(*[find(doc_id) for doc_id in chosen])
+        except PortError as e:
+            raise DeskError(f'미리보기를 찾지 못했습니다: {e}', status=502) from e
+        return [row for row in rows if len(row["pictures"]) > 0]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 동영상의 그 시간 장면 (FR-026) => 말로 찾은 결과에는 그림 번호가 없어, 그 동영상 안에서만 찾아 시간이 맞는 것을 고름
+    # -in : doc_id = 'd_…', at_ms = 38000
+    # -out: {'media_id', 'start_ms', 'end_ms'}. 맞는 장면이 없으면 media_id 가 None (다른 시간의 그림을 대신 내지 않음)
+    #------------------------------------------------------------------
+    async def scene(self, doc_id:str, at_ms:int)->dict:
+        self.check_on()
+        document = await self.visible_document(doc_id)
+        empty = {"media_id": None, "start_ms": None, "end_ms": None}
+        if self.av is None or document["kind"] != "video":
+            return empty
+        try:
+            answer = await self.store.call("search", {"query": document["title"], "top_k": 1, "groups": self.groups, "kinds": ["video"],
+                                                      "doc_ids": [doc_id], "media_top_k": MAX_SCENES, "media_per_doc": MAX_SCENES})
+        except PortError as e:
+            raise DeskError(f'장면을 찾지 못했습니다: {e}', status=502) from e
+        for hit in answer["media_hits"]:
+            has_place = hit["has_preview"] and hit["start_ms"] is not None and hit["end_ms"] is not None
+            if has_place and hit["doc_id"] == doc_id and hit["start_ms"] <= at_ms < hit["end_ms"]:
+                return {"media_id": hit["media_id"], "start_ms": hit["start_ms"], "end_ms": hit["end_ms"]}
+        return empty
 
     # 미리보기 그림 -out: bytes (JPEG)
     async def preview(self, media_id:int)->bytes:
@@ -484,35 +602,50 @@ class MediaDesk:
     # 허락한 폴더인지 => 바로가기와 '..' 를 풀어 낸 진짜 경로로 봄 (FR-004)
     #------------------------------------------------------------------
     def allowed_path(self, path:str)->str:
-        refused = DeskError("허락된 폴더가 아닙니다. 설정 [web.search].index_roots 에 적은 폴더 안만 됩니다"
+        refused = DeskError("허락된 폴더가 아닙니다. 설정 [web.search].index_roots 에 적었거나 [폴더 고르기]로 고른 폴더 안만 됩니다"
                             + locked_mark(self.config, "web.search.index_roots"), status=403)
+        roots = self.index_roots()
         path = path.strip()
         if not os.path.isabs(path) or "\x00" in path:
             raise refused
         # 네트워크 주소는 '있는지' 묻기만 해도 로그인 정보가 나갈 수 있어, 적어 둔 폴더 아래일 때만 열어 봄
-        if is_network_path(path) and not any(is_same_or_under(nfc(os.path.normpath(path)), root) for root in self.settings["index_roots"]):
+        if is_network_path(path) and not any(is_same_or_under(nfc(os.path.normpath(path)), root) for root in roots):
             raise refused
         real_path = canonical_path(path)
-        if not any(is_same_or_under(real_path, root) for root in self.settings["index_roots"]):
+        if not any(is_same_or_under(real_path, root) for root in roots):
             raise refused                                           # 밖이면 있는지 없는지도 알리지 않음
         if not os.path.exists(real_path):
             raise DeskError("폴더가 없습니다", status=404)
         return real_path
 
     # 허락한 폴더 안의 폴더 이름들 (화면에서 고르게)
-    async def folders(self, path:str)->list[dict]:
+    # [bong][2026-12-29] 색인할 수 있는 파일도 함께 => 폴더가 없는 곳에서 [열기]가 아무 일도 안 한 것처럼 보였음 (FR-024)
+    # -out: {'folders': [{'name', 'path'}], 'files': [{'name', 'path', 'size'}] (앞의 300개), 'file_count', 'other_count' = 색인할 수 없는 형식의 수, 'parent' = 위 폴더 ('' = 더 못 올라감)}
+    async def folders(self, path:str)->dict:
         self._check_index_allowed()
+        extensions = {extension.lower() for extension in self.config["index"]["extensions"]} | set(self.picture_extensions()) | set(self.av_extensions())
 
-        def read()->list[dict]:
+        def read()->dict:
             real_path = self.allowed_path(path)
-            rows:list = []
+            if not os.path.isdir(real_path):
+                raise DeskError("폴더가 아닙니다", status=400)
+            rows:list = []; files:list = []; other_count = 0
             try:
                 for entry in os.scandir(real_path):
                     if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
                         rows.append({"name": nfc(entry.name), "path": nfc(entry.path)})
+                    elif entry.is_file(follow_symlinks=False) and not entry.name.startswith((".", "~$")):
+                        if os.path.splitext(entry.name)[1].lower() in extensions:
+                            files.append({"name": nfc(entry.name), "path": nfc(entry.path), "size": entry.stat(follow_symlinks=False).st_size})
+                        else:
+                            other_count += 1
             except OSError as e:
                 raise DeskError(f'폴더를 열 수 없습니다: {e.strerror}', status=403) from e
-            return sorted(rows, key=lambda row: row["name"])
+            files.sort(key=lambda row: row["name"])
+            parent = os.path.dirname(real_path)
+            is_top = not any(is_same_or_under(parent, root) for root in self.index_roots())
+            return {"folders": sorted(rows, key=lambda row: row["name"]), "files": files[:MAX_FILE_ROWS], "file_count": len(files),
+                    "other_count": other_count, "parent": "" if is_top else parent}
         return await asyncio.to_thread(read)
 
     #------------------------------------------------------------------

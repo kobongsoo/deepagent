@@ -252,7 +252,7 @@ timeout_sec = 60           # 문서 하나의 시간 상한
 max_total_sec = 300        # 한 번에 쓸 시간 상한 (넘으면 끝난 문서까지만 표로). [agent].time_budget_sec 에는 넣지 않음
 
 [tools.extract.index]      # [bong][2026-12-29] 뽑은 값을 색인에 저장 · 조건으로 문서 찾기 (DA-035). extract 가 켜져 있을 때만
-enabled = false            # 실제 회사 서식으로 뽑기 정확도를 확인한 뒤 켤 것 (틀린 값이 저장되면 조건 찾기도 틀림). UNI-INDEX 색인을 서버에 둔 때([store.uni].type)는 안 됨
+enabled = false            # 쓸 서식 몇 건으로 뽑기 정확도를 확인한 뒤 켤 것 (틀린 값이 저장되면 조건 찾기도 틀림). UNI-INDEX 색인을 서버에 둔 때([store.uni].type)는 안 됨
 max_matches = 200          # 한 번에 보일 문서 수 상한
 
 [tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기
@@ -288,7 +288,8 @@ open_browser = true           # 실행하며 브라우저 열기 (--no-browser �
 # [bong][2026-12-24] 웹 화면의 [찾기] · [색인] 탭 (DA-024) — [store].backend = "uni" 일 때만. 그림 · 동영상은 [store.uni.media] 도 켜야 함
 [web.search]
 enabled = false
-index_roots = []              # 화면에서 색인할 수 있는 폴더 ["~/Documents/자료"]. 비면 화면에서 폴더를 색인할 수 없음
+index_roots = []              # 화면에서 색인할 수 있는 폴더 ["~/Documents/자료"]
+folder_picker = false         # [bong][2026-12-29] true 면 [색인] 탭에 [폴더 고르기] 가 생김 — 이 컴퓨터의 폴더 선택 창에서 고른 폴더도 색인할 수 있음 (관리자가 index_roots 를 고정했으면 안 됨)
 upload_dir = "uploads"        # 그 안에서 찾으려고 올린 동영상 · 녹음을 두는 곳 (화면에서 지울 때까지 남음)
 upload_max_mb = 2048          # 올리는 파일 하나의 상한
 upload_total_mb = 20480       # 두는 곳 전체의 상한. 넘으면 저절로 지우지 않고 알림

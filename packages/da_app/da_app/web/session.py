@@ -82,6 +82,26 @@ def progress_kind(text:str)->str:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-29] 답 아래에 그림을 붙일 문서들 (DA-024 FR-025) => 모델이 아니라 프로그램이 답의 근거 번호로 정함. 도면 · 사진인지는 desk 가 가름
+# -in : tab = 대화, question = 질문, result = AgentResult
+# -out: 문서 번호들 (답에 적힌 차례). 보여 달라는 말인데 번호가 없으면 바로 앞에서 근거로 쓴 것
+#----------------------------------------------------------------------
+SHOW_WORDS = ["보여", "화면", "미리보기", "그림", "이미지"]
+
+
+def picture_docs(tab, question:str, result:AgentResult)->list[str]:
+    if result.status == "error":
+        return []
+    doc_ids = [evidence.doc_id for evidence in result.evidence if evidence.doc_id.startswith("d_")]
+    doc_ids.sort(key=lambda doc_id: result.answer.find(doc_id) if doc_id in result.answer else len(result.answer))
+    if len(doc_ids) > 0:
+        tab.last_docs = doc_ids
+        return doc_ids
+    wants_picture = any(word in question for word in SHOW_WORDS)
+    return tab.last_docs if wants_picture and len(result.tool_calls) == 0 else []      # 새로 찾았는데 없었으면 앞의 것을 내놓지 않음
+
+
+#----------------------------------------------------------------------
 # 답 결과 → 화면에 보낼 값 (AgentResult 일부 그대로)
 # -in : result = AgentResult
 # -out: data:dict = {'answer', 'evidence': [...], 'citation_ok', 'status', 'error', 'elapsed_sec', …}
@@ -142,6 +162,7 @@ class WebTab:
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
         self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
         self.evidence:dict[str, dict] = {}              # 이 탭의 답에 나온 근거 (doc_id → 값) => 근거 보기는 이 안에서만
+        self.last_docs:list[str] = []                   # [bong][2026-12-29] 바로 앞 답이 근거로 쓴 색인 문서들 (DA-024 FR-025)
         self.form:WebFormTurn | None = None             # [bong][2026-12-25] 지금 묻거나 채우는 화면 레시피 (DA-026)
         self.event_number = 0                           # 이벤트 번호 (화면에서 차례 확인용)
 
@@ -241,6 +262,7 @@ class WebHub:
             tab.agent_session_id = ""
             tab.read_connection = ""
             tab.evidence.clear()
+            tab.last_docs = []
             tab.push(kind="progress", data={"text": "문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다."})
 
         # 2) 묻기
@@ -284,6 +306,7 @@ class WebHub:
             tab.push(kind="progress", data={"text": f'[주의] 실행 기록을 남기지 못했습니다: {e}'})
         data = answer_data(result)
         data["run"] = run_id
+        data["picture_docs"] = picture_docs(tab=tab, question=question, result=result)      # [bong][2026-12-29] DA-024 FR-025
         if result.status == "error":
             tab.push(kind="failed", data=data)          # 'error' 는 브라우저 EventSource 의 연결 오류 이름이라 피함
         else:

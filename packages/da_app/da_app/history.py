@@ -309,6 +309,8 @@ def format_run(row:dict, uses:list[dict])->str:
             mark = f'✗ {APPROVAL_TEXTS[approval]}'
         elif call.get("reason") == "not_in_recipe":     # [bong][2026-12-23] 돌지 않은 호출 (DA-013)
             mark = "✗ 레시피에 없는 도구라 실행 안 함"
+        elif call.get("reason") == "repeated":          # [bong][2026-12-29] 같은 폴더를 되풀이해 뒤진 호출 (DA-002 FR-019)
+            mark = "✗ 되풀이라 실행 안 함"
         elif call.get("reason") == "policy_constraint":     # [bong][2026-12-29] 정책의 인자 제약을 어긴 호출 (DA-034)
             violations = [VIOLATION_NAMES.get(violation, str(violation)) for violation in call.get("violations") or []]
             mark = f'✗ 정책으로 거부({" · ".join(violations)})'
@@ -384,6 +386,8 @@ def format_list(rows:list[dict])->str:
                 name += "✗거절"
             elif call.get("reason") == "not_in_recipe":
                 name += "✗레시피밖"
+            elif call.get("reason") == "repeated":      # [bong][2026-12-29] DA-002 FR-019
+                name += "✗되풀이"
             elif call.get("reason") == "policy_constraint":
                 name += "✗정책"
             elif call.get("reason") == "volume_rejected":

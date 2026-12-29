@@ -23,6 +23,8 @@ import uvicorn
 from da_app.app import App
 from da_app.config import load_config
 from da_app.policy import POLICY_KEY, PolicyReport
+from da_app.web import folder_picker
+from da_app.web.folder_picker import PickedFolders, PickError
 from da_app.web import (FetchError, MediaDesk, PlayTickets, UploadError, Uploads, UrlFetcher, WebHub, build_web_app,
                         make_evidence_reader, search_settings)
 from da_core import ConfigError, Evidence, canonical_path
@@ -148,7 +150,8 @@ def media_config(config, tmp_path, monkeypatch):                                
     (folder / "펌프.dxf").write_text("ok 원심펌프 조립도 축 임펠러 케이싱", encoding="utf-8")
     (folder / "부품.step").write_text("ok 육각 볼트 나사산 머리", encoding="utf-8")
     (folder / "회의.mp3").write_text("주간 시설 회의를 시작하겠습니다\n화장실 배관 누수 공사는 목요일 저녁에 합니다", encoding="utf-8")
-    config["web"]["search"].update({"enabled": True, "index_roots": [str(folder)], "upload_dir": str(tmp_path / "올린파일")})
+    config["web"]["search"].update({"enabled": True, "index_roots": [str(folder)], "folder_picker": False, "upload_dir": str(tmp_path / "올린파일")})
+    config["trace"]["dir"] = str(tmp_path / "기록")          # [bong][2026-12-29] 고른 폴더 목록이 진짜 기록 폴더에 남지 않게
     yield config
     server.shutdown()
     server.server_close()
@@ -168,7 +171,7 @@ def test_settings():
     config = load_config()
     config["web"]["search"] = {}
     assert search_settings(config)["enabled"] is False
-    for bad in [{"enabled": "예"}, {"index_roots": "~/자료"}, {"index_roots": ["자료"]}, {"upload_max_mb": 0}, {"enabled": True},
+    for bad in [{"enabled": "예"}, {"index_roots": "~/자료"}, {"index_roots": ["자료"]}, {"folder_picker": "예"}, {"upload_max_mb": 0}, {"enabled": True},
                 {"url_hosts": ["https://files.example.com"]}, {"url_hosts": ["*.example.com"]}, {"url_private_nets": ["10.1.1"]}]:
         config["web"]["search"] = bad
         with pytest.raises(ConfigError):
@@ -267,6 +270,131 @@ async def test_index_only_allowed_folders(make_web, media_config, tmp_path):
         assert "비밀" not in str(await web.documents()) and "링크글" not in str(await web.documents())
         folders = (await web.client.get("/api/index/folders", params={"path": str(tmp_path / "자료")})).json()["folders"]
         assert folders == []                                    # 바로가기 폴더는 보이지도 않음
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 폴더 고르기 · 파일 보기 (FR-023 · FR-024) => 창은 띄우지 않고 고른 결과만 흉내
+#----------------------------------------------------------------------
+def fake_pick(monkeypatch, answer):
+    async def pick():
+        if isinstance(answer, Exception):
+            raise answer
+        return str(answer)
+    monkeypatch.setattr("da_app.web.desk.pick_folder", pick)
+
+
+async def test_open_shows_files(make_web, tmp_path):
+    folder = tmp_path / "자료"
+    (folder / "안쪽").mkdir()
+    (folder / "모르는것.xyz").write_text("x", encoding="utf-8")
+    (folder / ".숨김.md").write_text("x", encoding="utf-8")
+    (folder / "링크.md").symlink_to(folder / "규정.md")
+    async with make_web() as web:
+        found = (await web.client.get("/api/index/folders", params={"path": str(folder)})).json()
+        assert sorted(file["name"] for file in found["files"]) == sorted(["규정.md", "펌프.dxf", "부품.step", "회의.mp3"])
+        assert found["file_count"] == 4 and found["other_count"] == 1 and found["parent"] == "" and [one["name"] for one in found["folders"]] == ["안쪽"]
+        inner = (await web.client.get("/api/index/folders", params={"path": found["folders"][0]["path"]})).json()
+        assert inner["files"] == [] and inner["parent"] == canonical_path(str(folder))
+        # 파일 하나만 색인
+        path = next(file["path"] for file in found["files"] if file["name"] == "규정.md")
+        assert (await web.index(path))["report"]["added"] == 1 and list(await web.documents()) == ["규정"]
+        assert (await web.client.get("/api/index/folders", params={"path": path})).status_code == 400
+
+
+async def test_pick_folder_then_index(make_web, media_config, tmp_path, monkeypatch):
+    media_config["web"]["search"]["folder_picker"] = True
+    other = tmp_path / "다른 곳"
+    other.mkdir()
+    (other / "지침.md").write_text("# 재택근무\n\n한 주에 이틀까지 한다.\n", encoding="utf-8")
+    async with make_web() as web:
+        assert (await web.post("/api/index/start", path=str(other), confirmed=True)).status_code == 403        # 고르기 전
+        fake_pick(monkeypatch, "")
+        assert (await web.post("/api/index/pick")).json() == {"path": ""}
+        fake_pick(monkeypatch, other)
+        path = (await web.post("/api/index/pick", path="/etc")).json()["path"]                                 # 화면이 보낸 경로는 쓰지 않음
+        assert path == canonical_path(str(other))
+        roots = (await web.client.get("/api/search/status")).json()["roots"]
+        assert [(root["path"], root["picked"]) for root in roots] == [(canonical_path(str(tmp_path / "자료")), False), (path, True)]
+        await web.index(path)
+        assert "지침" in await web.documents()
+        assert (await web.client.get("/api/index/folders", params={"path": str(tmp_path)})).status_code == 403   # 그 위는 그대로 막힘
+    async with make_web() as web:                                                                              # 다시 켜도 남음
+        assert web.desk.index_roots()[-1] == path
+        assert (await web.post("/api/index/unpick", path=str(tmp_path / "자료"))).status_code == 404            # 설정에 적은 것은 못 뺌
+        assert (await web.post("/api/index/unpick", path=path)).status_code == 200
+        assert (await web.post("/api/index/start", path=path, confirmed=True)).status_code == 403
+        assert "지침" in await web.documents()                                                                 # 색인한 것은 그대로
+
+
+async def test_pick_refuses(make_web, media_config, tmp_path, monkeypatch):
+    async with make_web() as web:                                                                              # 기본은 꺼짐
+        fake_pick(monkeypatch, tmp_path)
+        assert (await web.post("/api/index/pick")).status_code == 403
+        assert (await web.client.get("/api/search/status")).json()["can_pick"] is False
+    media_config["web"]["search"]["folder_picker"] = True
+    async with make_web() as web:
+        for wide in ["/", os.path.expanduser("~"), os.path.dirname(os.path.expanduser("~"))]:
+            fake_pick(monkeypatch, wide)
+            assert (await web.post("/api/index/pick")).status_code == 400, wide
+        with monkeypatch.context() as patch:                                                                   # 네트워크 주소 (판정은 윈도우에서만 참이라 흉내)
+            patch.setattr("da_app.web.desk.is_network_path", lambda path: True)
+            fake_pick(monkeypatch, tmp_path / "자료")
+            assert "네트워크" in (await web.post("/api/index/pick")).json()["error"]
+        fake_pick(monkeypatch, tmp_path / "없음")
+        assert (await web.post("/api/index/pick")).status_code == 404
+        fake_pick(monkeypatch, PickError("창을 띄우지 못함"))
+        assert (await web.post("/api/index/pick")).json() == {"error": "창을 띄우지 못함"}
+        assert web.desk.picked.folders == []
+        async with web.desk._pick_lock:                                                                        # 창은 한 번에 하나
+            assert (await web.post("/api/index/pick")).status_code == 409
+
+
+async def test_policy_locks_picked_folders(make_web, media_config, tmp_path, monkeypatch):
+    other = tmp_path / "다른곳"
+    other.mkdir()
+    media_config["web"]["search"]["folder_picker"] = True
+    fake_pick(monkeypatch, other)
+    async with make_web() as web:
+        assert (await web.post("/api/index/pick")).status_code == 200
+        monkeypatch.setattr("da_app.web.desk.locked_mark", lambda config, key: " (관리자가 고정)" if key == "web.search.index_roots" else "")
+        assert (await web.post("/api/index/pick")).status_code == 403
+        assert (await web.post("/api/index/start", path=str(other), confirmed=True)).status_code == 403          # 전에 고른 것도 못 씀
+
+
+def test_picked_file(tmp_path):
+    good = tmp_path / "좋은곳"
+    good.mkdir()
+    (tmp_path / "링크").symlink_to(good)
+    book_path = tmp_path / "기록" / "picked.json"
+    book = PickedFolders(path=str(book_path))
+    book.add(canonical_path(str(good)))
+    book.add(canonical_path(str(good)))
+    assert book.folders == [canonical_path(str(good))]
+    if os.name != "nt":
+        assert book_path.stat().st_mode & 0o777 == 0o600
+    book_path.write_text(json.dumps([canonical_path(str(good)), "/", "자료", 3, canonical_path(str(tmp_path)) + "/링크"]), encoding="utf-8")
+    assert PickedFolders(path=str(book_path)).folders == [canonical_path(str(good))]                          # 넓은 곳 · 바로가기 · 모양이 틀린 줄은 뺌
+    for broken in ["{", "3", '{"a": 1}']:
+        book_path.write_text(broken, encoding="utf-8")
+        assert PickedFolders(path=str(book_path)).folders == []
+
+
+async def test_pick_folder_command(monkeypatch, tmp_path):
+    if os.name == "nt":
+        pytest.skip("맥 · 리눅스의 셸로 흉내")
+    for script, answer in [("printf '/자료/한글 폴더/\\n'", "/자료/한글 폴더/"), ("true", "")]:
+        monkeypatch.setattr(folder_picker, "_command", lambda script=script: ["/bin/sh", "-c", script])
+        assert await folder_picker.pick_folder() == answer
+    for command in [["/bin/sh", "-c", "exit 3"], ["/없는/명령"], []]:
+        monkeypatch.setattr(folder_picker, "_command", lambda command=command: command)
+        with pytest.raises(PickError):
+            await folder_picker.pick_folder()
+    monkeypatch.setattr(folder_picker, "PICK_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(folder_picker, "_command", lambda: ["/bin/sh", "-c", f'echo $$ > "{tmp_path}/pid"; exec sleep 20'])
+    started = time.monotonic()
+    assert await folder_picker.pick_folder() == "" and time.monotonic() - started < 5
+    with pytest.raises(ProcessLookupError):                                                                    # 창 프로그램이 남지 않음
+        os.kill(int((tmp_path / "pid").read_text()), 0)
 
 
 async def test_many_files_ask_first_and_stop_then_continue(make_web, media_config, tmp_path):
@@ -771,3 +899,75 @@ async def test_parse_view_refuses(make_web, media_config, tmp_path):
     media_config["web"]["search"]["index_roots"] = [str(tmp_path / "다른곳")]
     async with make_web() as web:
         assert (await parse_of(web, documents["규정"])).status_code == 403
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 채팅에서 도면 · 사진 미리보기 (FR-025)
+#----------------------------------------------------------------------
+async def test_chat_pictures(make_web, media_config, tmp_path):
+    async def ask(web, *doc_ids):
+        return (await web.client.get("/api/search/pictures", params={"doc_id": list(doc_ids)})).json()["documents"]
+
+    for number in range(3):
+        (tmp_path / "자료" / f'도면{number}.dxf').write_text(f'ok 도면 {number} 번', encoding="utf-8")
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        documents = await web.documents()
+        pump, bolt, rule, talk = [documents[name]["doc_id"] for name in ["펌프", "부품", "규정", "회의"]]
+        found = await ask(web, rule, bolt, pump, pump, talk, "d_0000000000000000")
+        assert [(row["title"], row["kind"]) for row in found] == [("부품", "cad3d"), ("펌프", "cad")]            # 답에 적힌 차례, 글 · 녹음 · 없는 문서는 빠짐
+        assert len(found[0]["pictures"]) >= 1 and found[0]["pictures"] == sorted(found[0]["pictures"])
+        preview = await web.client.get(f'/api/search/preview/{found[1]["pictures"][0]}')
+        assert "원심펌프" in preview.content.decode("utf-8")                                                  # 바로 그 문서의 그림
+        many = await ask(web, *[row["doc_id"] for row in documents.values()])
+        assert len(many) == 3                                                                                  # 문서는 3개까지
+        assert await ask(web) == []
+    async with make_web(groups=["영업"]) as web:                                                               # 볼 수 없는 문서
+        assert await ask(web, pump) == []
+    media_config["store"]["uni"]["media"]["enabled"] = False
+    async with make_web() as web:
+        assert web.desk.can_show_pictures() is False and await ask(web, pump) == []
+    media_config["web"]["search"]["enabled"] = False
+    async with make_web() as web:
+        assert web.desk.can_show_pictures() is False
+        assert (await web.client.get("/api/search/pictures", params={"doc_id": pump})).status_code == 409
+
+
+def test_picture_docs():
+    from da_app.web.session import WebTab, picture_docs
+    from da_core import AgentResult, ToolCallRecord
+    tab = WebTab.__new__(WebTab)
+    tab.last_docs = []
+    first, second = "d_" + "1" * 16, "d_" + "2" * 16
+    result = AgentResult(answer=f'나 [{second}] 가 [{first}]', evidence=[Evidence(doc_id=first), Evidence(doc_id=second), Evidence(doc_id="f_123456")])
+    assert picture_docs(tab, "캐드 있어?", result) == [second, first]                                          # 답에 적힌 차례
+    plain = AgentResult(answer="네, 아래에 있습니다.")
+    assert picture_docs(tab, "화면 보여줘", plain) == [second, first]                                          # 번호 없이 답해도 앞의 것
+    assert picture_docs(tab, "고마워", plain) == []
+    searched = AgentResult(answer="없습니다.", tool_calls=[ToolCallRecord(name="find_media", agent="main", args={}, ok=True)])
+    assert picture_docs(tab, "헬리콥터 도면 보여줘", searched) == []                                           # 새로 찾아 없었으면 앞의 것을 내놓지 않음
+    assert picture_docs(tab, "화면 보여줘", AgentResult(answer=f'[{first}]', evidence=[Evidence(doc_id=first)], status="error")) == []
+
+
+# [bong][2026-12-29] 찾기 탭 오른쪽 칸의 동영상 장면 (FR-026)
+async def test_video_scene_at_time(make_web, media_config, tmp_path):
+    (tmp_path / "자료" / "공장.mp4").write_text("컨베이어 점검을 시작합니다---ok 노란 크레인---ok 빨간 소화기", encoding="utf-8")
+    (tmp_path / "자료" / "창고.mp4").write_text("재고를 확인합니다---ok 파란 상자", encoding="utf-8")
+    async with make_web() as web:
+        await web.index(tmp_path / "자료")
+        documents = await web.documents()
+
+        async def scene(title, at_ms):
+            return await web.client.get("/api/search/scene", params={"doc_id": documents[title]["doc_id"], "at_ms": at_ms})
+        for at_ms, words in [(0, "크레인"), (19999, "크레인"), (20000, "소화기")]:
+            found = (await scene("공장", at_ms)).json()
+            assert found["start_ms"] <= at_ms < found["end_ms"]
+            preview = await web.client.get(f'/api/search/preview/{found["media_id"]}')
+            assert words in preview.content.decode("utf-8")
+        assert (await scene("공장", 40000)).json()["media_id"] is None                      # 맞는 장면이 없으면 다른 그림을 내지 않음
+        assert (await scene("회의", 0)).json()["media_id"] is None                          # 녹음
+        for bad in ["-1", "가", "", "1.5", "9" * 11]:
+            assert (await scene("공장", bad)).status_code == 400
+        video_id = documents["공장"]["doc_id"]
+    async with make_web(groups=["영업"]) as web:                                            # 볼 수 없는 동영상
+        assert (await web.client.get("/api/search/scene", params={"doc_id": video_id, "at_ms": 0})).status_code == 404

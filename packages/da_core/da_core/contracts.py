@@ -328,7 +328,7 @@ class ToolCallRecord(BaseModel):
     grade_confidence:float = 0.0
     grade_checked_chars:int = 0
     grade_keywords:list[str] = []               # [trace].save_text = true 일 때만 기록
-    reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음)
+    reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음), 'repeated' = 되풀이한 bash (DA-002 FR-019)
                                                 # [bong][2026-12-29] 'policy_constraint' = 관리자 정책의 인자 제약을 어겨 실행하지 않음 (DA-034)
     volume:dict = {}                            # [bong][2026-12-29] 열람 확인 {'reason': 'daily', 'count': 51, 'limit': 50, 'at': …, 'decision': 'approved'} (DA-036, 묻지 않았으면 기록에 칸 없음)
     violations:list[str] = []                   # [bong][2026-12-29] 어긴 제약 이름 ['extensions'] (DA-034, 없으면 기록에 칸 없음)
@@ -445,6 +445,7 @@ class DocExtraction(BaseModel):
     # [bong][2026-12-29] 색인에 저장할 때 씀 (DA-035). 색인의 글과 뽑은 글이 같을 때만 doc_id 가 있음
     doc_id:str = ""
     content_hash:str = ""
+    is_won:bool = False                         # [bong][2026-12-29] True 면 '원' 없는 숫자를 원으로 읽음 (문서에 천원 단위 · 외화 표시가 없음)
 
 
 # 한 번 뽑은 결과 전체 (칸 이름은 pydantic 의 schema 와 겹치지 않게 field_schema)

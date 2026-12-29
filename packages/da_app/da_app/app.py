@@ -296,7 +296,7 @@ class App:
     #           => 기본은 끔 : 평가 스크립트가 이 함수를 부르므로, 재는 사람의 지침이 점수에 섞이지 않게. 사람이 쓰는 명령만 켬
     # [bong][2026-12-23] -option : recipe = Recipe (DA-013) => 그 레시피에 적힌 도구만 가진 에이전트
     def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None, checkpointer=None,
-                   use_memory:bool=False, recipe=None, model_slots=None):
+                   use_memory:bool=False, recipe=None, model_slots=None, shows_pictures:bool=False):
         from da_agent import DocAgent, make_chat_model      # 불러오는 데 시간이 걸려 질문할 때만 import
         from da_agent.rag_answer import RAG_TOOLS
 
@@ -305,6 +305,7 @@ class App:
         settings["arg_constraints"] = arg_constraints(self.config)     # [bong][2026-12-29] 정책의 저장 인자 제약 (DA-034, 정책이 없으면 {})
         if read_only:
             settings["read_only"] = True                        # [bong][2026-12-21] DA-011
+        settings["shows_pictures"] = shows_pictures             # [bong][2026-12-29] 답 아래에 미리보기 그림을 붙이는 화면인지 (DA-024 FR-025)
         if recipe is not None:
             settings["recipe"] = {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools}
             # 답 전용 단계는 검색 도구만 쓰는 레시피에만 (저장 · 다른 도구를 쓰는 레시피는 에이전트가 끝까지 함)

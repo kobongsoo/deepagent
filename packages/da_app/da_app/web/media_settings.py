@@ -20,7 +20,7 @@ __all__ = ["search_settings"]
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 SECTION = "web.search"
-DEFAULTS = {"enabled": False, "index_roots": [], "upload_dir": "", "upload_max_mb": 2048, "upload_total_mb": 20480,
+DEFAULTS = {"enabled": False, "index_roots": [], "folder_picker": False, "upload_dir": "", "upload_max_mb": 2048, "upload_total_mb": 20480,
             "url_hosts": [], "url_private_nets": [], "url_max_mb": 2048, "url_timeout_sec": 1800}
 MB = 1024 * 1024
 HOST_PATTERN = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?")      # 이름 또는 '이름:포트' (포트를 안 적으면 80 · 443 만)
@@ -40,6 +40,8 @@ def search_settings(config:dict)->dict:
     # 1) 값의 종류
     if not isinstance(settings["enabled"], bool):
         raise ConfigError(f'[{SECTION}].enabled 는 true · false 여야 합니다 (지금 값: {settings["enabled"]})')
+    if not isinstance(settings["folder_picker"], bool):         # [bong][2026-12-29] FR-023
+        raise ConfigError(f'[{SECTION}].folder_picker 는 true · false 여야 합니다 (지금 값: {settings["folder_picker"]})')
     for key in ["index_roots", "url_hosts", "url_private_nets"]:
         value = settings[key]
         if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() != "" for item in value):

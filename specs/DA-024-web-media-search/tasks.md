@@ -40,3 +40,11 @@
 
 ## 덧붙임 (2026-12-27)
 - [x] T024 결과 카드에 관련도 · 유사도 % (FR-022) — web/desk.py · web/static/find.js · app.css · tests/test_web_media.py
+
+## 덧붙임 (2026-12-29)
+- [x] T025 폴더 고르기 (FR-023) — web/folder_picker.py · web/desk.py · web/media_routes.py · web/static/find.js · tests/test_web_media.py
+- [x] T026 [열기]에 파일 보이기 · 파일 하나만 색인 (FR-024) — 같은 파일들
+- [ ] T027 윈도우에서 폴더 선택 창 확인 (사람이 창에서 고르기)
+- [x] T028 채팅의 도면 · 사진 미리보기 (FR-025) — web/desk.py · media_routes.py · session.py · static/{app,find}.js · da_agent/{agent,guard}.py · tests/test_web_media.py · test_agent.py. 실제 모델로 그림 요청 7번 모두 맞는 파일. 지시문에만 적었을 때는 그림이 붙는데도 "띄워 드릴 수는 없습니다" 라고 답해, 질문 바로 뒤에 안내를 붙임
+- [x] T029 찾기 탭 근거 칸의 미리보기 · 동영상 장면 (FR-026) — web/desk.py · static/find.js
+- [ ] T030 (하지 않음, 필요하면) 큰 그림 저장 · 문서 번호로 그림 목록 받기 — UNI-INDEX 를 고치고 다시 색인해야 함

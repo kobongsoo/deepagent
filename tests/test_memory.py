@@ -299,7 +299,7 @@ def test_ask_turns_memory_on(monkeypatch, options, expected):
 def test_schedule_and_web_turn_memory_on():
     text = open(cli.__file__, encoding="utf-8").read()
     assert "functools.partial(self.app.make_agent, use_memory=True)" in text
-    assert "make_agent(approver=hub.approve, use_memory=not self.args.no_memory)" in text
+    assert "hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory," in text      # [bong][2026-12-29] 뒤에 인자가 더 있음 (DA-024 FR-025)
 
 
 def test_record_has_only_size_and_hash(tmp_path):
