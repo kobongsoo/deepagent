@@ -7,6 +7,7 @@
 #     chunks    : 청크 글 + 벡터
 #     texts     : 문서 전체 Markdown (원문 열기용)
 #     locks     : 색인이 동시에 돌지 않게 하는 잠금
+#     fields    : 서식 문서에서 뽑아 저장한 값 (DA-035, 처음 저장할 때 생김)
 # - 검색 인덱스 : chunks_vec (벡터) · chunks_text (한국어 전문)
 #----------------------------------------------------------------------
 import asyncio
@@ -18,7 +19,7 @@ from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.operations import SearchIndexModel
 
-from da_core import PortError, SearchHit
+from da_core import FieldRecord, PortError, SearchHit
 
 __all__ = ["MongoDocStore", "is_local_mongo", "opens_without_login"]
 
@@ -240,6 +241,7 @@ class MongoDocStore:
         try:
             await self.db["chunks"].delete_many({"doc_id": doc_id})
             await self.db["texts"].delete_one({"_id": doc_id})
+            await self.db["fields"].delete_many({"doc_id": doc_id})     # [bong][2026-12-29] 저장한 추출 값도 함께 (DA-035 FR-014)
             await self.db["documents"].delete_one({"_id": doc_id})
         except PyMongoError as e:
             raise _mongo_error(e) from e
@@ -289,12 +291,17 @@ class MongoDocStore:
     # 벡터 검색 (뜻이 비슷한 청크)
     # -in : vector = 질의 벡터, allowed = ['all'], limit = 30
     #------------------------------------------------------------------
-    async def vector_search(self, vector:list[float], allowed:list[str], limit:int, excluded:list[str]=())->list[SearchHit]:
+    async def vector_search(self, vector:list[float], allowed:list[str], limit:int, excluded:list[str]=(),
+                            included:list[str] | None=None)->list[SearchHit]:
+        if included is not None and len(included) == 0:     # [bong][2026-12-29] 조건에 맞는 문서가 없음 (DA-035)
+            return []
         if len(allowed) == 0:           # [bong][2026-12-19] 볼 수 있는 것이 없음 => 빈 목록으로 거르면 MongoDB 가 오류를 냄
             return []
         condition:dict = {self.allow_field: {"$in": allowed}}
         if len(excluded) > 0:           # [bong][2026-12-19] 뺄 문서 (DA-006 FR-008)
             condition = {"$and": [condition, {"doc_id": {"$nin": list(excluded)}}]}
+        if included is not None:        # [bong][2026-12-29] 이 문서들 안에서만 (DA-035)
+            condition = {"$and": [condition, {"doc_id": {"$in": list(included)}}]}
         stage = {"$vectorSearch": {"index": VECTOR_INDEX, "path": "embedding", "queryVector": vector,
                                    "numCandidates": max(self.num_candidates, limit), "limit": limit,
                                    "filter": condition}}
@@ -303,7 +310,10 @@ class MongoDocStore:
     #------------------------------------------------------------------
     # 전문 검색 (같은 낱말이 있는 청크, 한국어 형태소)
     #------------------------------------------------------------------
-    async def text_search(self, query:str, allowed:list[str], limit:int, excluded:list[str]=())->list[SearchHit]:
+    async def text_search(self, query:str, allowed:list[str], limit:int, excluded:list[str]=(),
+                            included:list[str] | None=None)->list[SearchHit]:
+        if included is not None and len(included) == 0:     # [bong][2026-12-29] 조건에 맞는 문서가 없음 (DA-035)
+            return []
         if len(allowed) == 0:           # [bong][2026-12-19] 볼 수 있는 것이 없음 => 빈 목록으로 거르면 MongoDB 가 오류를 냄
             return []
         stage = {"$search": {"index": TEXT_INDEX, "compound": {
@@ -311,6 +321,8 @@ class MongoDocStore:
             "filter": [{"in": {"path": self.allow_field, "value": allowed}}]}}}
         if len(excluded) > 0:
             stage["$search"]["compound"]["mustNot"] = [{"in": {"path": "doc_id", "value": list(excluded)}}]
+        if included is not None:        # [bong][2026-12-29] DA-035
+            stage["$search"]["compound"]["filter"].append({"in": {"path": "doc_id", "value": list(included)}})
         return await self._search(stage=stage, limit=limit, score_name="searchScore")
 
     async def _search(self, stage:dict, limit:int, score_name:str)->list[SearchHit]:
@@ -365,6 +377,75 @@ class MongoDocStore:
         except PyMongoError as e:
             raise _mongo_error(e) from e
         return hits
+
+
+    #==================================================================
+    # [bong][2026-12-29] 5부. 서식 문서에서 뽑아 저장한 값 (FieldIndex 포트, DA-035)
+    # => documents 행에 넣지 않음 : 다시 색인하면 그 행을 통째로 바꿔 값이 사라짐
+    #==================================================================
+
+    #------------------------------------------------------------------
+    # 값 저장 => 같은 문서 · 같은 칸의 앞 값은 지우고 새로 넣음. 한 묶음이라 중간에 실패하면 앞 값이 그대로 남음
+    #------------------------------------------------------------------
+    async def save_fields(self, records:list[FieldRecord])->None:
+        rows:list = []
+        pairs:dict = {}                         # (문서, 칸) → 넣은 값 수
+        for record in records:
+            number = pairs.get((record.doc_id, record.field), 0)
+            pairs[(record.doc_id, record.field)] = number + 1
+            row = record.model_dump()
+            row["schema"] = row.pop("schema_name")
+            rows.append({"_id": f'{record.doc_id}:{record.schema_name}:{record.field}:{number}', **row})
+        if len(rows) == 0:
+            return
+
+        async def write_all(session):
+            for doc_id, field in pairs:
+                await self.db["fields"].delete_many({"doc_id": doc_id, "field": field}, session=session)
+            await self.db["fields"].insert_many(rows, session=session)
+
+        try:
+            await self.db["fields"].create_index([("doc_id", 1), ("field", 1)])       # 있으면 그대로. 컬렉션도 이때 생김
+            await self.db["fields"].create_index([("field", 1)])
+            async with self.client.start_session() as session:
+                await session.with_transaction(write_all)
+        except PyMongoError as e:
+            raise _mongo_error(e) from e
+
+    #------------------------------------------------------------------
+    # 저장한 값 읽기 => 조건 견주기는 FieldFinder 가 함 (모르는 값 · 낡은 값도 세어 알려야 해서 DB 에서 미리 거르지 않음)
+    # -option : fields = 이 칸들만, doc_ids = 이 문서들만 (default=None → 모두)
+    #------------------------------------------------------------------
+    async def find_fields(self, fields:list[str] | None=None, doc_ids:list[str] | None=None)->list[FieldRecord]:
+        condition:dict = {}
+        if fields is not None:
+            condition["field"] = {"$in": list(fields)}
+        if doc_ids is not None:
+            condition["doc_id"] = {"$in": list(doc_ids)}
+        records:list = []
+        try:
+            async for row in self.db["fields"].find(condition):
+                row.pop("_id")
+                records.append(FieldRecord(schema_name=row.pop("schema", ""), **row))
+        except PyMongoError as e:
+            raise _mongo_error(e) from e
+        return records
+
+    # 문서 행에서 권한 · 지문 · 제목만 (없는 문서는 빠짐)
+    async def field_documents(self, doc_ids:list[str])->dict[str, dict]:
+        rows:dict = {}
+        try:
+            async for row in self.db["documents"].find({"_id": {"$in": list(doc_ids)}}, {"title": 1, "content_hash": 1, "acl_groups": 1}):
+                rows[row["_id"]] = row
+        except PyMongoError as e:
+            raise _mongo_error(e) from e
+        return rows
+
+    async def remove_fields(self, doc_id:str)->None:
+        try:
+            await self.db["fields"].delete_many({"doc_id": doc_id})
+        except PyMongoError as e:
+            raise _mongo_error(e) from e
 
 
 #----------------------------------------------------------------------

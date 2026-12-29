@@ -9,6 +9,7 @@
 #          .venv/bin/deepagent ask --connect "내 문서함에 뭐 있어?"   (문서중앙화에 연결해 묻기)
 #          .venv/bin/deepagent status | tools | doctor
 #          .venv/bin/deepagent parse 규정집.hwp [--issue 3 --kind table_broken] | parse --issues   (파서가 읽고 자른 결과 보기, DA-032)
+#          .venv/bin/deepagent acl check d_70f5… F2026…   (이 문서가 왜 보이나 · 안 보이나, DA-033)
 #          .venv/bin/deepagent mcp serve                  (다른 AI 클라이언트에 검색 도구 내주기, DA-017)
 #          .venv/bin/deepagent recipe run 규정근거확인 "건강지원"   (적힌 도구 · 단계로만, DA-013)
 #          .venv/bin/deepagent memory [show | edit | rm | path]   (질문마다 읽을 내 지침, DA-016)
@@ -32,7 +33,7 @@ import sys
 from datetime import datetime, timezone
 
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
-from da_core import AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_provenance_line, provenance_lines, remove_hidden_characters
+from da_core import VOLUME_LINE_START, AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_policy_line, is_provenance_line, provenance_lines, remove_hidden_characters
 
 from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection, stream_enabled
 from .config import check_db_name, find_old_settings, load_config
@@ -40,7 +41,7 @@ from .doctor import TRACING_VARIABLES, run_doctor
 from .history import (MIN_RUN_PREFIX, STATUS_VALUES, as_json_lines, filter_runs, find_run, format_candidates, format_list,
                       format_run)
 from .output import prepare_output, run_with_log
-from .policy import STANDARD_BLOCKS, check_output_dir, is_tool_blocked, policy_notices, policy_report, refuse_locked_argument
+from .policy import STANDARD_BLOCKS, check_output_dir, constraint_lines, is_tool_blocked, locked_mark, policy_notices, policy_report, refuse_locked_argument
 from .recipe_cli import EXIT_RECIPE, format_recipes, recipe_line, run_recipe_files, save_last_as_recipe      # [bong][2026-12-23] DA-013
 from .recipes import RecipeError, check_tools, find_recipe, open_read_only_recipe, recipe_question
 
@@ -117,6 +118,13 @@ def _make_parser()->argparse.ArgumentParser:
     parse_parser.add_argument("--note", default="", help="메모 (기본은 글자 수만 남김 — [parse_issues].save_text)")
     parse_parser.add_argument("--issues", action="store_true", help="적어 둔 문제 모아 보기")
 
+    # [bong][2026-12-29] 권한 진단 (DA-033) => 문서 DB 와 커넥터만 봄 (모델 서버가 꺼져 있어도 됨)
+    acl_parser = commands.add_parser("acl", help="문서가 왜 보이나 · 안 보이나 진단")
+    acl_commands = acl_parser.add_subparsers(dest="acl_command", required=True)
+    acl_check_parser = acl_commands.add_parser("check", parents=[common], help="문서 번호의 색인 여부 · 그룹 · 관리서버 판정 보기")
+    acl_check_parser.add_argument("ids", nargs="+", metavar="ID", help="d_… (로컬 색인) · m_… (문서중앙화 색인) · 문서중앙화 파일 ID")
+    acl_check_parser.add_argument("--connect", action="store_true", help="문서중앙화에 연결한 뒤 확인 (브라우저에서 로그인 · 색인 허용)")
+
     # [bong][2026-12-25] DA-025 : 고른 창을 보고 누를 곳을 표시 (직접 누르지 않음)
     guide_parser = commands.add_parser("guide", parents=[common], help="프로그램 창을 보고 누를 곳을 표시 (윈도우, 직접 누르지 않음)")
     guide_parser.add_argument("question", help='하고 싶은 일 (예: "연차 신청은 어떻게 올려?")')
@@ -134,9 +142,10 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--tool", default="", help="이 도구를 부른 실행만 (예: create_document)")
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
+    history_parser.add_argument("--volume", action="store_true", help="대량 열람 · 근무 시간 밖 열람을 확인한 실행만")      # [bong][2026-12-29] DA-036
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
-    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse"],
-                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029), parse 면 파싱 보기만 (DA-032)")
+    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse", "acl_check"],
+                                help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029), parse 면 파싱 보기만 (DA-032), acl_check 면 권한 진단만 (DA-033)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
     # [bong][2026-12-21] 예약 · 반복 질의 (DA-011) => 실행은 읽기 도구만, 결과는 md 파일
@@ -241,7 +250,10 @@ def _approval_lines(args:dict)->list[str]:
 # [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote, 검사하지 않았으면 None, DA-015)
 # [bong][2026-12-25] -option : provenance = 저장할 이름의 출처 (ProvenanceNote, 검사하지 않았으면 None, DA-023)
 def _ask_approval(tool_name:str, args:dict, reason:str, note=None, provenance=None)->bool:
-    print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
+    if reason.startswith(VOLUME_LINE_START):            # [bong][2026-12-29] 문서를 많이 열 때 (DA-036) => 저장 승인과 헷갈리지 않게 첫 줄이 다름
+        print(f'\n{reason}\n  도구: {tool_name}', file=sys.stderr)
+    else:
+        print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
     for line in _approval_lines(args):
         print(line, file=sys.stderr)
     if note is not None:                                # 긴 글 뒤, 묻는 줄 바로 위 => 지나치지 않게
@@ -900,6 +912,52 @@ class Commands:
                 print(f'      이유: {row["error"]}')
         return EXIT_OK
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] acl check (DA-033) — 문서마다 왜 보이나 · 안 보이나
+    # - 에이전트 · 모델은 만들지 않음. 허용 화면은 --connect 를 붙였을 때만 엶
+    # -out: 종료 코드 0 = 모두 확인됨 · 1 = 번호 모양 · 설정 오류 · 2 = 하나라도 확인 못 함
+    #------------------------------------------------------------------
+    def acl(self)->int:
+        import uuid
+
+        from .acl_check import AclIdError, acl_check_settings, check_ids, clean_ids, format_row, rows_as_json
+        from .app import view_groups
+
+        # 1) 설정 · 번호 검사
+        try:
+            settings = acl_check_settings(self.config)
+            if not settings["enabled"]:
+                raise ConfigError("권한 진단이 꺼져 있습니다 ([acl_check].enabled = false)" + locked_mark(config=self.config, full_key="acl_check.enabled"))
+            ids = clean_ids(self.args.ids, max_ids=settings["max_ids"])
+        except (AclIdError, ConfigError) as e:
+            print(f'[error]{e}', file=sys.stderr)
+            return EXIT_ERROR
+
+        # 2) 연결 (시켰을 때만) => 실패해도 진단은 계속함 ('확인 못 함' 으로 나옴)
+        started = datetime.now().astimezone()
+        is_blocked = is_tool_blocked(config=self.config, name="mpower")
+        if self.args.connect and not is_blocked:
+            try:
+                self._run(self.app.mpower.connect_for_index())
+            except MpowerError as e:
+                print(f'[주의] 문서중앙화에 연결하지 못했습니다: {e.message}', file=sys.stderr)
+
+        # 3) 판정 · 출력
+        groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
+        rows = self._run(check_ids(app=self.app, ids=ids, view_groups=groups, is_mpower_blocked=is_blocked))
+        result = rows_as_json(rows)
+        if self.args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            for row in rows:
+                print(format_row(row=row, slow_sec=settings["slow_sec"]))
+
+        # 4) 기록
+        if not self._make_recorder().write_acl_check(run_id=uuid.uuid4().hex[:12], ids=ids, rows=result["rows"], started=started):
+            print("[주의] 실행 기록을 남기지 못했습니다", file=sys.stderr)
+        has_unknown = any(row.verdict == "unknown" for row in rows)
+        return EXIT_CONNECTION if has_unknown else EXIT_OK
+
     def tools(self)->int:
         rows:list = []
         for loaded in self.app.load_blocks():
@@ -912,6 +970,11 @@ class Commands:
             details = loaded.block.detail_lines() + [f'주의: {problem}' for problem in loaded.block.problems()]
             if len(details) > 0:
                 rows[-1]["details"] = details
+        # [bong][2026-12-29] 도구마다의 인자 제약 (DA-034 FR-009) => 정책이 없으면 줄이 늘지 않음
+        constraints = constraint_lines(self.config)
+        for row in rows:
+            if row["tool"] in constraints:
+                row["details"] = [constraints[row["tool"]]] + row.get("details", [])
         # [bong][2026-12-23] 관리자 정책이 막은 블록 (DA-014 FR-012) => 정책이 없으면 줄이 늘지 않음
         report = policy_report(self.config)
         if report is not None:
@@ -1087,7 +1150,7 @@ def run_history(config:dict, args)->int:
     #==============================================================
     # 3-2) 목록 (새것부터)
     #==============================================================
-    picked = filter_runs(rows=rows, since=args.since, tool=args.tool, status=args.status, rejected=args.rejected,
+    picked = filter_runs(rows=rows, since=args.since, tool=args.tool, status=args.status, rejected=args.rejected, volume=args.volume,
                          limit=args.limit, schedule=args.schedule, source=args.source)
     if args.json:
         if len(picked) > 0:
@@ -1155,7 +1218,8 @@ def _main(args)->int:
 
     def notify(text:str):
         # [bong][2026-12-23] 저장할 글의 등급은 --quiet 여도 보임 (DA-015). [bong][2026-12-25] 이름 · 폴더의 출처 경고도 (DA-023)
-        if not args.quiet or is_grade_line(text) or is_provenance_line(text):
+        # [bong][2026-12-29] 정책으로 거부된 저장도 (DA-034)
+        if not args.quiet or is_grade_line(text) or is_provenance_line(text) or is_policy_line(text):
             print(text, file=sys.stderr, flush=True)
 
     # [bong][2026-12-21] 웹 화면은 진행 알림을 질문한 탭으로 보냄 (탭 밖의 알림만 터미널로, DA-010)

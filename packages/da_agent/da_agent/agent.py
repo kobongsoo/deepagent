@@ -16,6 +16,7 @@
 import asyncio
 import inspect                                          # [bong][2026-12-21] 비동기 승인 (DA-010)
 import json
+import re
 import time
 import uuid
 from typing import Callable
@@ -30,18 +31,19 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from openai import APIConnectionError      # langchain-openai 가 함께 설치함 (시간 초과 오류도 이것의 하위 종류)
 
-from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
+from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
 from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
 from .citation import check_citation_content, check_citations
-from .guard import SUBAGENT_TOOL, RunGuard, review_grade
+from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
 from .memory_prompt import is_memory_guide
 from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, is_rag_only, needs_search,
                          previous_question, write_rag_answer)
 from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
+from .volume import VOLUME_REFUSED_TEXT, volume_question                  # [bong][2026-12-29] 대량 열람 확인 (DA-036)
 from .revise import NOT_FOUND_WORDS, collect_evidence_text, revise_answer, should_revise
 
 __all__ = ["DocAgent", "make_chat_model"]
@@ -118,6 +120,29 @@ def _message_text(message)->str:
     return "".join(parts)
 
 
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 프로그램이 붙일 표를 모델이 답에 옮겨 적었으면 지우기 (DA-035)
+# => 같은 대화의 앞 답에 표가 있으면, 다시 쓰지 말라고 해도 모양을 따라 적는 일이 있어 같은 표가 두 번 보임
+# -in : answer = 모델의 답, tables = 답 아래에 붙일 표 글들
+# -out: 표를 뺀 답. 머리줄이 같은 표는 통째로 지움 => 옮겨 적다 바뀐 값이 남지 않게
+#----------------------------------------------------------------------
+def drop_copied_tables(answer:str, tables:list[str])->str:
+    table_lines = {line.strip() for table in tables for line in table.split("\n") if line.strip() != ""}
+    kept:list = []
+    is_in_table = False                                     # 표 안의 줄인지
+    is_copy = False                                         # 지금 줄이 옮겨 적은 것인지
+    for line in answer.split("\n"):
+        text = line.strip()
+        is_row = text.startswith("|")
+        if not (is_row and is_in_table):                    # 표는 첫 줄(머리줄)로만 정함 => '| --- |' 줄은 어느 표나 같음
+            is_copy = text in table_lines
+        is_in_table = is_row
+        if not is_copy:
+            kept.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
 #######################################################################################################
 # 에이전트
 #######################################################################################################
@@ -139,10 +164,11 @@ class DocAgent:
     # -option : model_slots = [bong][2026-12-24] 다른 에이전트와 함께 쓸 동시 호출 자리 (default=None → 새로). 웹의 레시피가 상한을 넘지 않게 (DA-013)
     # -option : check_provenance = [bong][2026-12-25] True 면 저장할 이름 · 폴더가 문서 글에서 온 말인지 봄 (DA-023, default=False)
     #           => approver 가 provenance 를 받으면 ProvenanceNote 를 더해 부름
+    # -option : volume = [bong][2026-12-29] VolumeGuard 면 하루 열람 수 · 근무 시간을 보고 넘으면 물음 (DA-036, default=None → 보지 않음)
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
                  approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None,
-                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None, check_provenance:bool=False):
+                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None, check_provenance:bool=False, volume=None):
         assert model is not None, f'model is empty'
         self.model_url = str(getattr(model, "openai_api_base", ""))      # 오류 안내에 보일 서버 주소
         self.settings = settings
@@ -153,6 +179,8 @@ class DocAgent:
         self.shown_notices:list = []                    # 이미 알린 지침 알림 => 같은 알림을 질문마다 되풀이하지 않음
         self.approver_takes_note = approver is not None and "note" in inspect.signature(approver).parameters
         self.check_provenance = check_provenance
+        self.volume = volume
+        self.read_blocks:dict[str, object] = {}         # [bong][2026-12-29] 열람을 세는 도구 이름 → 블록 (DA-036)
         self.approver_takes_provenance = approver is not None and "provenance" in inspect.signature(approver).parameters
         self.provenance_by_action:dict[str, object] = {}        # 도구 이름 + 인자 → 출처 (승인을 물을 때 꺼냄)
         self.approval_by_call:dict[str, str] = {}       # 도구 호출 id → 승인이 필요한 이유 ('' 이면 바로 실행)
@@ -200,6 +228,13 @@ class DocAgent:
                 if spec.side_effect != "read":
                     interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"],
                                                "when": self._make_approval_check(loaded.block)}
+                #==============================================================
+                # [bong][2026-12-29] 문서를 여는 도구 (DA-036) => 평소에는 묻지 않고, 문턱을 넘은 호출만 같은 승인 길로 (예약 실행도)
+                # => 하위 에이전트에도 같은 interrupt_on 이 이어짐
+                #==============================================================
+                elif self.volume is not None and spec.name in self.volume.count_tools:
+                    self.read_blocks[spec.name] = loaded.block
+                    interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"], "when": self._needs_volume_check}
             has_no_tool = allowed is not None and len(tools) == used_count      # 쓸 도구가 없는 블록의 규칙은 넣지 않음
             if loaded.block.prompt_rules() and not has_no_tool:
                 rules.append(loaded.block.prompt_rules())
@@ -224,6 +259,7 @@ class DocAgent:
                              cut_draft=cut_draft, grade_checker=self.grade_checker, allowed=allowed,
                              recipe_name=recipe["name"] if recipe is not None else "",
                              settings=self.settings, check_provenance=self.check_provenance,      # [bong][2026-12-25] DA-023
+                             volume=self.volume, read_blocks=self.read_blocks,                    # [bong][2026-12-29] DA-036
                              recipe_steps=recipe["steps"] if recipe is not None else "")
             summarizer = SummarizationMiddleware(
                 model=model, backend=backend,
@@ -258,6 +294,12 @@ class DocAgent:
         def needs_approval(request)->bool:
             tool_call = request.tool_call
             call_id = tool_call["id"]
+            #==============================================================
+            # [bong][2026-12-29] 관리자 정책의 인자 제약 (DA-034) => 어긴 호출은 승인을 묻지 않고 넘겨, 도구가 돌기 직전에 guard 가 거부
+            #==============================================================
+            constraint = self.settings.get("arg_constraints", {}).get(tool_call["name"])
+            if not check_constraint(constraint=constraint, args=tool_call.get("args") or {}).is_allowed:
+                return False
             if call_id not in self.approval_by_call:
                 user_texts:list = []
                 for message in request.state["messages"]:
@@ -281,6 +323,52 @@ class DocAgent:
                         specs=self.specs, memory_text=current_scope().memory_text, extra_user_text=recipe["steps"] if recipe is not None else "")
             return self.approval_by_call[call_id] != ""
         return needs_approval
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 문서를 여는 호출을 물어야 하는지 (deepagents interrupt_on 의 when, DA-036)
+    # => 멈췄다 이어 돌 때 다시 불리므로 호출마다 한 번만 판정하고 기억함
+    #------------------------------------------------------------------
+    def _needs_volume_check(self, request)->bool:
+        tool_call = request.tool_call
+        scope = current_scope()
+        if tool_call["id"] not in scope.volume_checked:
+            args = tool_call.get("args") or {}
+            key = read_key(block=self.read_blocks[tool_call["name"]], name=tool_call["name"], args=args)
+            note = self.volume.check(key=key, scope=scope, is_scheduled=bool(self.settings.get("read_only", False)))
+            if note is not None:
+                scope.volume_notes[_action_key(tool_call["name"], args)] = note
+            state = "decided" if scope.volume_decision != "" else "pass"
+            scope.volume_checked[tool_call["id"]] = state if note is None else "ask"
+        return scope.volume_checked[tool_call["id"]] == "ask"
+
+    #------------------------------------------------------------------
+    # 열람 확인 묻기 → 결정 (질문 하나에 한 번. 두 번째부터는 앞 결정을 그대로 따름)
+    # -in : note = VolumeGuard.check 가 준 판정
+    #------------------------------------------------------------------
+    async def _decide_volume(self, name:str, args:dict, note:dict, scope:RunScope)->dict:
+        # 1) 처음이면 묻고 결정을 남김
+        if scope.volume_decision == "":
+            if self.approver is None:
+                note["decision"] = "rejected_no_approver"
+            else:
+                titles = [known.title for known in scope.evidence + scope.hits if known.doc_id != "" and known.doc_id in str(args)]
+                decision = self.approver(name, args, volume_question(note=note, title=titles[0] if len(titles) > 0 else ""))
+                if inspect.isawaitable(decision):
+                    decision = await decision
+                note["decision"] = "approved" if decision is True else "rejected_user"
+            scope.volume_decision = "approved" if note["decision"] == "approved" else "rejected"
+            if scope.volume_decision == "approved":
+                scope.note_approved(name=name, args=args)       # 판정은 도구가 돌 때 guard 가 volume_notes 에서 꺼내 적음
+                return {"type": "approve"}
+            scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval=note["decision"], volume=note))
+            return {"type": "reject", "message": VOLUME_REFUSED_TEXT}
+
+        # 2) 이미 정했으면 다시 묻지 않음
+        scope.volume_notes.pop(_action_key(name, args), None)
+        if scope.volume_decision == "approved":
+            return {"type": "approve"}
+        scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, reason="volume_rejected"))
+        return {"type": "reject", "message": VOLUME_REFUSED_TEXT}
 
     #------------------------------------------------------------------
     # 질문 하나 처리
@@ -360,7 +448,9 @@ class DocAgent:
         if len(scope.answer_tables) == 0 or result.status == "error":
             return
         draft_answer = result.draft_answer                  # 초안 칸은 답 고쳐 쓰기의 것이라 그대로 둠
-        answer = "\n\n".join([result.answer] + list(scope.answer_tables.values()))
+        tables = list(scope.answer_tables.values())
+        own_text = drop_copied_tables(answer=result.answer, tables=tables)
+        answer = "\n\n".join([own_text] + tables if own_text != "" else tables)
         if state is None:                                   # 시간 상한 => 끝난 답이 대화 기록에 없음
             result.answer = answer
             return
@@ -421,10 +511,14 @@ class DocAgent:
                 return state
 
             # 승인 묻기 (묻는 동안은 시간 상한에 넣지 않음)
-            decisions:list = []
-            for action in interrupts[0].value["action_requests"]:
-                decisions.append(await self._decide(action=action, scope=scope))
-            graph_input = Command(resume={"decisions": decisions})
+            # [bong][2026-12-29] 하위 에이전트 여럿이 함께 멈추면 멈춤이 여럿 => 멈춤 번호마다 답을 돌려줌 (DA-036)
+            answers:dict = {}
+            for one_interrupt in interrupts:
+                decisions:list = []
+                for action in one_interrupt.value["action_requests"]:
+                    decisions.append(await self._decide(action=action, scope=scope))
+                answers[one_interrupt.id] = {"decisions": decisions}
+            graph_input = Command(resume=answers)
 
     #------------------------------------------------------------------
     # 승인 묻기 → 결정
@@ -436,6 +530,9 @@ class DocAgent:
     async def _decide(self, action:dict, scope:RunScope)->dict:
         name = action["name"]
         args = action.get("args") or {}
+        volume_note = scope.volume_notes.get(_action_key(name, args))        # [bong][2026-12-29] DA-036
+        if volume_note is not None and name in self.read_blocks:
+            return await self._decide_volume(name=name, args=args, note=volume_note, scope=scope)
         if self.approver is None:
             scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval="rejected_no_approver"))
             return {"type": "reject", "message": "사용자 승인을 받을 수 없는 실행이라 하지 않았습니다. 다시 시도하지 마세요."}

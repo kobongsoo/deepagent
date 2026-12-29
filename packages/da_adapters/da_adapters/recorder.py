@@ -152,8 +152,28 @@ class JsonlRecorder:
             row["app_recipe"]["values"] = values
         self._append(row=row, now=now)
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 권한 진단 하나 적기 (DA-033 FR-008)
+    # => 문서 이름 · 폴더는 save_text 여도 받지 않음. 번호 · 판정 · 걸린 시간만
+    # -in : rows = [{'id', 'kind', 'verdict', 'error_code', 'checked_at', 'latency_sec'}], started = 시작 시각
+    # -out: is_written:bool
+    #------------------------------------------------------------------
+    def write_acl_check(self, run_id:str, ids:list[str], rows:list[dict], started:datetime)->bool:
+        now = datetime.now().astimezone()
+        kept_rows:list = []
+        for checked in rows:
+            kept_rows.append({name: checked[name] for name in ["id", "kind", "verdict", "error_code", "checked_at", "latency_sec"]})
+        has_unknown = any(checked["verdict"] == "unknown" for checked in rows)
+        row = {"schema": RUN_SCHEMA_VERSION, "run_id": run_id, "source": "acl_check", "kind": "acl_check", "status": "error" if has_unknown else "ok",
+               "time": now.isoformat(timespec="seconds"), "elapsed_sec": round((now - started).total_seconds(), 1), "question_chars": 0,
+               "tool_calls": [], "ids": ids, "rows": kept_rows}
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
+        return self._append(row=row, now=now)
+
     # [bong][2026-12-25] 한 줄 붙이기 (write 에서 떼어 냄)
-    def _append(self, row:dict, now:datetime):
+    # [bong][2026-12-29] -out: is_written:bool (DA-033)
+    def _append(self, row:dict, now:datetime)->bool:
         try:
             os.makedirs(self.folder, exist_ok=True)
             file_path = os.path.join(self.folder, f'runs-{now:%Y%m%d}.jsonl')
@@ -161,8 +181,10 @@ class JsonlRecorder:
             descriptor = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(descriptor, "a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return True
         except OSError as e:
             print(f'[error]JsonlRecorder.write=>{e}', file=sys.stderr)
+            return False
 
 
 #######################################################################################################

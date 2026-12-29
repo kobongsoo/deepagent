@@ -5,3 +5,4 @@ from .agent import *
 from .citation import *
 from .guard import *
 from .answer_stream import *
+from .volume import *               # [bong][2026-12-29] 대량 열람 확인 (DA-036)

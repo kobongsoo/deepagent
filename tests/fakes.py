@@ -79,6 +79,8 @@ class FakeStore:
         self.folders:dict = {}              # [bong][2026-12-19] 색인하겠다고 고른 폴더 (문서중앙화)
         self.lock_owner:str = ""
         self.is_down = False
+        self.fields:list = []               # [bong][2026-12-29] 저장한 추출 값 (DA-035)
+        self.included_seen:list = []        # 검색을 좁힌 문서들
 
     async def ensure_schema(self, dim):
         if self.is_down:
@@ -108,6 +110,27 @@ class FakeStore:
     async def remove_document(self, doc_id):
         for table in [self.documents, self.chunks, self.texts]:
             table.pop(doc_id, None)
+        await self.remove_fields(doc_id)
+
+    #==============================================================
+    # [bong][2026-12-29] FieldIndex 포트 (DA-035)
+    #==============================================================
+    async def save_fields(self, records):
+        if self.is_down:
+            raise PortError("mongo", "꺼짐")
+        pairs = {(record.doc_id, record.field) for record in records}
+        self.fields = [old for old in self.fields if (old.doc_id, old.field) not in pairs] + list(records)
+
+    async def find_fields(self, fields=None, doc_ids=None):
+        if self.is_down:
+            raise PortError("mongo", "꺼짐")
+        return [row for row in self.fields if (fields is None or row.field in fields) and (doc_ids is None or row.doc_id in doc_ids)]
+
+    async def field_documents(self, doc_ids):
+        return {doc_id: self.documents[doc_id] for doc_id in doc_ids if doc_id in self.documents}
+
+    async def remove_fields(self, doc_id):
+        self.fields = [row for row in self.fields if row.doc_id != doc_id]
 
     async def wait_searchable(self, **kwargs):
         return True
@@ -128,16 +151,19 @@ class FakeStore:
                                           folder_key=row.get("folder_key", ""), file_id=row.get("file_id", "")))
         return hits
 
-    async def vector_search(self, vector, allowed, limit, excluded=()):
-        return [hit for hit in self._hits(allowed) if hit.doc_id not in excluded][:limit]
+    # [bong][2026-12-29] included = 이 문서들 안에서만 (DA-035)
+    async def vector_search(self, vector, allowed, limit, excluded=(), included=None):
+        self.included_seen.append(included)
+        return [hit for hit in self._hits(allowed) if hit.doc_id not in excluded and (included is None or hit.doc_id in included)][:limit]
 
     async def allowed_values(self):
         if self.is_down:
             raise PortError("mongo", "꺼짐")
         return sorted(set(row[self.allow_field] for rows in self.chunks.values() for row in rows))
 
-    async def text_search(self, query, allowed, limit, excluded=()):
-        return [hit for hit in self._hits(allowed) if hit.doc_id not in excluded and any(word in hit.text for word in query.split())][:limit]
+    async def text_search(self, query, allowed, limit, excluded=(), included=None):
+        self.included_seen.append(included)
+        return [hit for hit in self._hits(allowed) if (included is None or hit.doc_id in included) and hit.doc_id not in excluded and any(word in hit.text for word in query.split())][:limit]
 
     async def get_document(self, doc_id):
         return self.documents.get(doc_id)

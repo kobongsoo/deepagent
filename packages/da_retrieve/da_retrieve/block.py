@@ -14,9 +14,18 @@ import time
 
 from da_core import DocumentText, FileIndexState, PortError, SearchHit, SearchResult, make_doc_id
 
-__all__ = ["Retriever", "fuse_by_rank", "drop_same_body"]
+__all__ = ["Retriever", "fuse_by_rank", "drop_same_body", "can_view"]
 
 NEIGHBOR_WINDOW = 2         # [bong][2026-12-22] 절이 없는 문서(평문)는 앞뒤 이만큼의 조각까지만 넓힘 (DA-001 T020d)
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 문서를 찾고 열 수 있는지 (DA-033) => 문서 그룹과 보기 범위가 하나라도 겹쳐야 함
+# => 그룹이 빈 문서는 아무에게도 안 보임 (검색의 그룹 거르기와 같은 결과). check_file 은 그런 문서를 막지 않음 (파일을 바로 읽는 길)
+# -in : acl_groups = ['인사'] | None, groups = ['all']
+#----------------------------------------------------------------------
+def can_view(acl_groups:list[str] | None, groups:list[str])->bool:
+    return len(set(acl_groups or []) & set(groups)) > 0
 
 
 #----------------------------------------------------------------------
@@ -142,7 +151,8 @@ class Retriever:
     # -in : query = '숙박비 한도', top_k = 5, groups = ['all']
     # -out: SearchResult (status = ok | degraded | empty_index | error)
     #------------------------------------------------------------------
-    async def search(self, query:str, top_k:int, groups:list[str])->SearchResult:
+    # [bong][2026-12-29] -option : included = 이 문서들 안에서만 찾음 (default=None → 모두, [] 이면 결과 없음. DA-035)
+    async def search(self, query:str, top_k:int, groups:list[str], included:list[str] | None=None)->SearchResult:
         assert query, f'query is empty'
         degraded:list = []
         timings:dict = {}
@@ -154,7 +164,7 @@ class Retriever:
 
             # 2) 벡터 검색 + 전문 검색
             start_time = time.perf_counter()
-            fused = await self.hybrid_search(query=query, allowed=groups, degraded=degraded)
+            fused = await self.hybrid_search(query=query, allowed=groups, degraded=degraded, included=included)
             timings["search"] = round((time.perf_counter() - start_time) * 1000, 1)
         except PortError as e:
             return SearchResult(status="error", error=str(e), degraded=degraded)
@@ -165,6 +175,8 @@ class Retriever:
         timings["rerank"] = round((time.perf_counter() - start_time) * 1000, 1)
 
         # 4) 같은 본문 하나만 → 앞 top_k 건
+        if included is not None:                # [bong][2026-12-29] 계약서끼리 똑같은 조항이 많음 => 다른 문서의 것은 함께 둠 (DA-035)
+            ranked = [hit.model_copy(update={"body_hash": f'{hit.doc_id}:{hit.body_hash or hit.chunk_id}'}) for hit in ranked]
         hits = drop_same_body(ranked)[:top_k]
         status = "ok"
         if len(degraded) > 0:
@@ -172,17 +184,19 @@ class Retriever:
         return SearchResult(status=status, degraded=degraded, hits=hits, timings_ms=timings)
 
     # [bong][2026-12-19] 문서중앙화 검색(mpower_search.py)도 함께 씀. excluded = 뺄 문서 id
-    async def hybrid_search(self, query:str, allowed:list[str], degraded:list, excluded:list[str]=())->list[SearchHit]:
+    async def hybrid_search(self, query:str, allowed:list[str], degraded:list, excluded:list[str]=(),
+                            included:list[str] | None=None)->list[SearchHit]:
+        narrow = {} if included is None else {"included": included}         # [bong][2026-12-29] 조건이 없으면 지금까지와 똑같이 부름 (DA-035)
         try:
             vectors = await self.embedder.embed([query])
         except PortError:
             degraded.append("embed")            # 임베딩이 안 되면 전문 검색만
-            text_hits = await self.store.text_search(query=query, allowed=allowed, limit=self.branch_limit, excluded=excluded)
+            text_hits = await self.store.text_search(query=query, allowed=allowed, limit=self.branch_limit, excluded=excluded, **narrow)
             return fuse_by_rank([text_hits], rrf_k=self.rrf_k)
 
         vector_hits, text_hits = await asyncio.gather(
-            self.store.vector_search(vector=vectors[0], allowed=allowed, limit=self.branch_limit, excluded=excluded),
-            self.store.text_search(query=query, allowed=allowed, limit=self.branch_limit, excluded=excluded))
+            self.store.vector_search(vector=vectors[0], allowed=allowed, limit=self.branch_limit, excluded=excluded, **narrow),
+            self.store.text_search(query=query, allowed=allowed, limit=self.branch_limit, excluded=excluded, **narrow))
         return fuse_by_rank([vector_hits, text_hits], rrf_k=self.rrf_k)
 
     #------------------------------------------------------------------
@@ -285,7 +299,7 @@ class Retriever:
             document = await self.store.get_document(doc_id)
             if document is None or document.get("content_hash") is None:
                 return DocumentText(state="not_found", error="문서 없음", doc_id=doc_id)
-            has_permission = len(set(document.get("acl_groups") or []) & set(groups)) > 0
+            has_permission = can_view(acl_groups=document.get("acl_groups"), groups=groups)      # [bong][2026-12-29] 규칙을 함수로 뺌 (DA-033)
             if not has_permission:
                 return DocumentText(state="forbidden", error="권한 없음", doc_id=doc_id)
 

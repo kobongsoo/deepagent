@@ -20,6 +20,8 @@ from da_core import DocumentText, FileIndexState, IndexReport, MediaFile, MediaR
 
 __all__ = ["UniStore", "UniIndexer", "UniSearch"]
 
+MAX_SPLIT_DOCS = 30             # [bong][2026-12-29] 조건으로 좁힌 문서가 이보다 적으면 문서마다 따로 찾음 (DA-035)
+SPLIT_AT_ONCE = 6               # 그때 함께 보낼 수
 MEDIA_KINDS = ["cad", "cad3d", "image", "audio", "video"]        # [bong][2026-12-24] cad3d 더함. find_media 가 볼 종류 (문서는 search_docs 가 찾음)
 
 
@@ -41,6 +43,7 @@ class UniStore:
         self.lib_path = lib_path
         self.db_name = db_name
         self.options = {**options, "store": store}      # [bong][2026-12-24] db → store (UI-002)
+        self.fields = None                              # [bong][2026-12-29] 뽑아 저장한 값 (SqliteFieldStore, 없으면 None) => 문서를 지울 때 함께 지움 (DA-035)
         self._index = None
         self._open_lock = threading.Lock()                                  # 여러 스레드가 동시에 열지 않게
 
@@ -72,6 +75,8 @@ class UniStore:
 
     # 별도 스레드에서 부르기 => 다른 일이 멈추지 않게
     async def call(self, method:str, params:dict, on_progress=None)->dict:
+        if method == "remove_document" and self.fields is not None:         # [bong][2026-12-29] DA-035 FR-014. 값을 먼저 => 못 지우면 문서도 그대로 두고 알림
+            await self.fields.remove_fields(doc_id=params["doc_id"])
         return await asyncio.to_thread(self.call_sync, method, params, on_progress)
 
     async def ping(self):
@@ -122,14 +127,26 @@ class UniIndexer:
             return not is_cancelled.is_set()        # False 면 다음 파일 앞에서 멈춤
 
         params = {"path": path, "groups": list(groups), "force": force, "prune": prune, "timeout_sec": float(timeout_sec)}
+        # [bong][2026-12-29] 사라진 파일을 색인에서 지우면 그 문서의 저장 값도 지움 (DA-035 FR-014). 라이브러리는 무엇을 지웠는지 알려 주지 않아 앞뒤를 견줌
+        fields = self.store.fields
+        cleans_fields = prune and fields is not None and fields.has_file()
         try:
+            before = await self.store.list_documents() if cleans_fields else {}
             answer = await self.store.call("index", params, on_progress=report_progress)
         except asyncio.CancelledError:              # Ctrl+C => 스레드는 못 끊으므로 지금 문서까지만 하게 알림
             is_cancelled.set()
             raise
         except PortError as e:
             return IndexReport(path=path, stopped=f'색인을 멈춤 — {e}')
-        return IndexReport.model_validate(answer)
+        report = IndexReport.model_validate(answer)
+        if cleans_fields:
+            try:
+                after = await self.store.list_documents()
+                for doc_id in before.keys() - after.keys():
+                    await fields.remove_fields(doc_id=doc_id)
+            except PortError as e:                  # 색인은 끝났으므로 그 결과에 덧붙여 알림. 남은 값은 색인에 없는 문서라 찾기에 나오지 않음
+                report.stopped = report.stopped or f'색인은 끝났지만 지운 문서의 저장 값을 정리하지 못함 — {e}'
+        return report
 
 
 #######################################################################################################
@@ -147,13 +164,41 @@ class UniSearch:
         self.judge = judge
 
     # -out: SearchResult (status = ok | degraded | empty_index | error)
-    async def search(self, query:str, top_k:int, groups:list[str])->SearchResult:
+    async def search(self, query:str, top_k:int, groups:list[str], included:list[str] | None=None)->SearchResult:
         assert query, f'query is empty'
+        params = {"query": query, "top_k": top_k, "groups": list(groups)}
         try:
-            answer = await self.store.call("search", {"query": query, "top_k": top_k, "groups": list(groups)})
+            if included is not None:
+                return await self._search_in(params=params, doc_ids=list(included))
+            return SearchResult.model_validate(await self.store.call("search", params))
         except PortError as e:
             return SearchResult(status="error", error=str(e))
-        return SearchResult.model_validate(answer)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 정한 문서 안에서만 찾기 (DA-035)
+    # => 라이브러리는 글이 똑같은 조각을 하나만 남긴다. 계약서끼리는 같은 조항이 많아, 한 번에 찾으면 다른 문서의 조항이 없는 것처럼 보임
+    #    그래서 문서마다 따로 찾아 점수(리랭커가 같은 질문에 준 것)로 합침. 문서가 많으면 어차피 앞의 몇 건만 보이므로 한 번에 찾음
+    # -in : params = search 인자, doc_ids = 찾을 문서들
+    # -out: SearchResult (하나라도 실패하면 PortError => 빠진 문서를 모른 채 답하지 않게)
+    #------------------------------------------------------------------
+    async def _search_in(self, params:dict, doc_ids:list[str])->SearchResult:
+        if len(doc_ids) == 0 or len(doc_ids) > MAX_SPLIT_DOCS:
+            return SearchResult.model_validate(await self.store.call("search", {**params, "doc_ids": doc_ids}))
+        slots = asyncio.Semaphore(SPLIT_AT_ONCE)
+
+        async def search_one(doc_id:str)->SearchResult:
+            async with slots:
+                return SearchResult.model_validate(await self.store.call("search", {**params, "doc_ids": [doc_id]}))
+
+        results = await asyncio.gather(*[search_one(doc_id) for doc_id in doc_ids])
+        merged = results[0]
+        for result in results[1:]:
+            merged.hits += result.hits
+            merged.degraded += [name for name in result.degraded if name not in merged.degraded]
+            if result.status != "ok":
+                merged.status = result.status
+        merged.hits = sorted(merged.hits, key=lambda hit: hit.score, reverse=True)[:params["top_k"]]
+        return merged
 
     #------------------------------------------------------------------
     # 도면 · 사진 · 녹음 · 동영상을 말로 찾기 => 적힌 글자로 찾은 것(hits)과 생김새로 찾은 것(media_hits)을 따로

@@ -5,11 +5,11 @@
 #----------------------------------------------------------------------
 from typing import Callable, Protocol
 
-from .contracts import (DocumentText, FileIndexState, FileText, GradeNote, IndexReport, MediaFile, MediaResult, MpowerFolders, MpowerListing,
+from .contracts import (DocumentText, FieldRecord, FieldSearchResult, FileIndexState, FileText, GradeNote, IndexReport, MediaFile, MediaResult, MpowerFolders, MpowerListing,
                         MpowerSnapshot, ParsedDoc, SceneView, SearchHit, SearchResult, SimilarResult)
 
 __all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "SceneReader", "DocIndexer", "MpowerReader",
-           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker", "FieldReader", "ExtractDesk"]
+           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker", "FieldReader", "ExtractDesk", "FieldIndex", "FieldSearch"]
 
 
 # 문서 파서 — 파일 → Markdown + 청크
@@ -46,8 +46,8 @@ class DocStore(Protocol):
     async def release_lock(self, owner:str)->None: ...
     async def has_chunks(self)->bool: ...
     # excluded = 뺄 문서 id. allowed = 볼 수 있는 것들. 저장소를 만들 때 정한 칸(회사 문서는 acl_groups)이 이 안에 있는 청크만 준다
-    async def vector_search(self, vector:list[float], allowed:list[str], limit:int, excluded:list[str]=())->list[SearchHit]: ...
-    async def text_search(self, query:str, allowed:list[str], limit:int, excluded:list[str]=())->list[SearchHit]: ...
+    async def vector_search(self, vector:list[float], allowed:list[str], limit:int, excluded:list[str]=(), included:list[str] | None=None)->list[SearchHit]: ...
+    async def text_search(self, query:str, allowed:list[str], limit:int, excluded:list[str]=(), included:list[str] | None=None)->list[SearchHit]: ...
     async def allowed_values(self)->list[str]: ...                       # 저장된 청크의 거르는 칸에 있는 값들
     async def get_document(self, doc_id:str)->dict | None: ...
     async def get_markdown(self, doc_id:str)->str: ...
@@ -56,7 +56,7 @@ class DocStore(Protocol):
 
 # 문서 검색 (da_retrieve 가 구현)
 class DocSearch(Protocol):
-    async def search(self, query:str, top_k:int, groups:list[str])->SearchResult: ...
+    async def search(self, query:str, top_k:int, groups:list[str], included:list[str] | None=None)->SearchResult: ...      # included = 이 문서들 안에서만 (DA-035, UNI-INDEX 는 아직 못 함)
     async def get_document(self, doc_id:str, groups:list[str], section_id:int | None=None, page:int | None=None,
                            offset:int=0, max_chars:int=8000)->DocumentText: ...
     # 파일이 색인돼 있는지 · 권한이 있는지 (path = canonical_path 결과)
@@ -137,3 +137,16 @@ class ExtractDesk(Protocol):
     def value_facts(self, text:str)->list: ...                                  # 뽑은 값 속의 금액 · 날짜 · 퍼센트
     def source_facts(self, text:str)->list: ...                                 # 원문 속의 것 (넉넉히)
     def is_same_fact(self, a, b)->bool: ...
+
+
+# [bong][2026-12-29] 추출 값 저장소 (DA-035) => 권한 · 낡음은 FieldFinder 가 문서 행으로 판정
+class FieldIndex(Protocol):
+    async def save_fields(self, records:list[FieldRecord])->None: ...                   # 같은 문서 · 같은 칸의 앞 값은 바꿈
+    async def find_fields(self, fields:list[str] | None=None, doc_ids:list[str] | None=None)->list[FieldRecord]: ...
+    async def field_documents(self, doc_ids:list[str])->dict[str, dict]: ...            # {doc_id: title · content_hash · acl_groups}
+    async def remove_fields(self, doc_id:str)->None: ...
+
+
+# 조건으로 문서 찾기 (추출 블록이 만들고 검색 블록도 함께 씀)
+class FieldSearch(Protocol):
+    async def find(self, filters:str, groups:list[str])->FieldSearchResult: ...

@@ -72,6 +72,12 @@ class ReadToolBlock(ToolBlock):
         return BlockInfo(name="read", description="문서 파일 바로 읽기", ports=["doc_parser", "doc_search"],
                          tools=[ToolSpec(name="read_document", for_subagents=False)])
 
+    # [bong][2026-12-29] 여는 문서를 가리키는 글 (DA-036)
+    def document_key(self, tool_name:str, args:dict)->str:
+        located = self._locate(str(args.get("path") or ""))
+        is_opened = located.error == "" and len(located.candidates) == 0       # 못 찾았거나 후보가 여럿이면 열지 않음
+        return located.canonical if is_opened else ""
+
     def prompt_rules(self)->str:
         # 비워 둠 => 한 줄만 넣어도 '주차 요금은 30분에 얼마야?' 에 도구 없이 지어내는 일이 생겼다 (DA-004 측정)
         # 언제 쓰는지는 아래 도구 설명에만 적는다

@@ -15,13 +15,13 @@ import os
 import stat
 import sys
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
-from da_core import ConfigError, canonical_path, is_same_or_under
+from da_core import CONSTRAINED_TOOLS, ConfigError, canonical_path, constraint_text, is_same_or_under, parse_constraints
 
 __all__ = ["POLICY_KEY", "STANDARD_BLOCKS", "PolicyReport", "PolicyFile", "default_policy_path", "read_policy", "known_values",
            "apply_policy", "policy_report", "locked_mark", "check_output_dir", "is_tool_blocked", "refuse_locked_argument",
-           "policy_notices"]
+           "policy_notices", "arg_constraints", "constraint_lines"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -37,7 +37,7 @@ LOCKED_TEXT = "(관리자 정책으로 잠김)"
 # 절마다 쓸 수 있는 키 ([fixed] 는 키가 자유라 따로 검사)
 SECTION_KEYS = {"tools": ["allow", "deny"], "read_roots": ["within"], "output": ["within"],
                 "agent": ["max_model_calls", "max_tool_calls", "time_budget_sec"], "eval": ["allow_external"]}
-TOP_KEYS = ["version", "name", "fixed"] + list(SECTION_KEYS)
+TOP_KEYS = ["version", "name", "fixed", "approval"] + list(SECTION_KEYS)       # [bong][2026-12-29] approval = 도구마다의 인자 제약 (DA-034)
 
 # 기본 블록 이름 → 클래스 이름 => 금지한 블록을 다른 이름으로 등록해 켜는 일을 막는 데 씀 (config.toml 과 같은지 시험이 확인)
 STANDARD_BLOCKS = {"rag": "RagToolBlock", "index": "IndexToolBlock", "shell": "ShellToolBlock", "read": "ReadToolBlock",
@@ -73,6 +73,7 @@ class PolicyReport:
     tools_deny: list = field(default_factory=list)
     output_within: list | None = None                   # 저장 폴더 상한 (실제 경로). None 이면 제한 없음
     eval_allow_external: bool | None = None
+    arg_constraints: dict = field(default_factory=dict)     # [bong][2026-12-29] {'create_document': ArgConstraint} (DA-034)
     warnings: list = field(default_factory=list)
 
     def short_sha(self)->str:
@@ -163,6 +164,8 @@ def _check_shape(path:str, data:dict):
         raise _refuse(path, "name 은 글이어야 함")
     if not isinstance(data.get("fixed", {}), dict):
         raise _refuse(path, "[fixed] 는 절이어야 함")
+    if not isinstance(data.get("approval", {}), dict):
+        raise _refuse(path, "[approval] 은 절이어야 함")
 
     for section_name, allowed_keys in SECTION_KEYS.items():
         section = data.get(section_name, {})
@@ -303,6 +306,8 @@ def apply_policy(config:dict, policy:PolicyFile, known:dict)->PolicyReport:
     if "allow_external" in data.get("eval", {}):
         report.eval_allow_external = data["eval"]["allow_external"]
         report.locked.append("eval.allow_external")
+
+    _apply_approval(config=config, policy=policy, report=report)       # [bong][2026-12-29] DA-034
 
     # 4) 잠근 것처럼 보이지만 돌아갈 길이 남은 정책은 알림
     is_sending_locked = _get_value(config, "mpower.allow_external_llm") is False and "mpower.allow_external_llm" in report.fixed_keys
@@ -457,6 +462,35 @@ def _apply_agent(config:dict, policy:PolicyFile, report:PolicyReport):
         _set_value(config=config, full_key=full_key, value=limit)
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 저장 도구의 인자 제약 (DA-034) => 판정은 에이전트가 함. 여기서는 읽어 보고에 담기만
+#----------------------------------------------------------------------
+def _apply_approval(config:dict, policy:PolicyFile, report:PolicyReport):
+    section = policy.data.get("approval", {})
+    for tool in section:
+        if _is_read_tool(config=config, tool=tool):
+            raise _refuse(policy.path, f'[approval.{tool}] — 읽기 도구에는 제약을 둘 수 없음')
+    try:
+        report.arg_constraints = parse_constraints(section)
+    except ValueError as e:
+        raise _refuse(policy.path, str(e)) from None
+    for tool in report.arg_constraints:
+        report.locked.append(f'approval.{tool}')
+
+
+# 알려진 읽기 도구인지 => 제약을 걸 수 있는 도구가 아닐 때만 블록을 불러와 봄 (맞는 정책이면 시간이 들지 않음)
+def _is_read_tool(config:dict, tool:str)->bool:
+    from .registry import block_infos
+
+    if tool in CONSTRAINED_TOOLS:
+        return False
+    try:
+        infos = block_infos(config.get("tools", {}))
+    except Exception:                                       # 블록을 불러오지 못하면 '모르는 이름' 으로 거부됨
+        return False
+    return any(spec.name == tool and spec.side_effect == "read" for info in infos.values() for spec in info.tools)
+
+
 #######################################################################################################
 # 다른 곳에서 물어보는 것
 #######################################################################################################
@@ -479,6 +513,35 @@ def is_tool_blocked(config:dict, name:str)->bool:
     if report is None:
         return False
     return _is_blocked(names=[name], allow=report.tools_allow, deny=report.tools_deny)
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 에이전트에 넘길 인자 제약 (DA-034) => 도구가 붙이는 기본 확장자를 채움
+# -out: {'create_document': ArgConstraint} (정책이 없으면 {})
+#----------------------------------------------------------------------
+def arg_constraints(config:dict)->dict:
+    report = policy_report(config)
+    if report is None:
+        return {}
+    default_extensions = {"mpower_save": ".docx", "save_extracted": ".xlsx", "create_document": ".md"}
+    enabled = config.get("tools", {}).get("enabled", [])
+    for name, tool_config in _tool_sections(config):        # create_document 는 설정의 첫 형식 (다른 이름으로 등록한 블록도)
+        extensions = tool_config.get("extensions")
+        is_create = name in enabled and "create" in _effective_names(name=name, tool_config=tool_config)
+        if is_create and _is_text_list(extensions) and len(extensions) > 0:
+            default_extensions["create_document"] = extensions[0].lower()
+    result:dict = {}
+    for tool, constraint in report.arg_constraints.items():
+        result[tool] = replace(constraint, default_extension=default_extensions[tool])
+    return result
+
+
+# 도구의 제약 한 줄 -out: '제약: 확장자 .hwpx, 20,000자까지 (관리자 정책으로 잠김)' ({} 면 빈 dict)
+def constraint_lines(config:dict)->dict[str, str]:
+    report = policy_report(config)
+    if report is None:
+        return {}
+    return {tool: f'제약: {constraint_text(constraint)} {LOCKED_TEXT}' for tool, constraint in report.arg_constraints.items()}
 
 
 #----------------------------------------------------------------------

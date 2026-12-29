@@ -12,7 +12,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
-from da_core import GradeNote, RunScope, ToolCallRecord, ToolSpec, current_scope, degraded_line, grade_lines, provenance_lines
+from da_core import POLICY_LINE_START, VOLUME_LINE_START, GradeNote, RunScope, ToolCallRecord, ToolSpec, approval_key, check_constraint, current_scope, degraded_line, grade_lines, provenance_lines
 
 # [bong][2026-12-22] 버려질 첫 답 끊기 (DA-001 T020j)
 from .answer_stream import AgentText, pick_mode      # [bong][2026-12-23] 답변 스트리밍 (DA-019)
@@ -20,6 +20,7 @@ from .chat_model import is_draft_cut
 from .memory_prompt import memory_section
 from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
 from .rag_answer import is_rag_only, needs_search
+from .volume import VOLUME_REFUSED_TEXT      # [bong][2026-12-29] 대량 열람 확인 (DA-036)
 
 __all__ = ["RunGuard", "review_grade"]
 
@@ -230,6 +231,16 @@ def _short_args(args:dict)->str:
     return ", ".join(parts)
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 이 호출이 여는 문서를 가리키는 글 (DA-036) => 블록이 알려 주지 못하면 인자를 그대로 씀 (세지 않고 지나가는 일이 없게)
+#----------------------------------------------------------------------
+def read_key(block, name:str, args:dict)->str:
+    try:
+        return block.document_key(tool_name=name, args=args)
+    except Exception:
+        return approval_key(name=name, args=args)
+
+
 class RunGuard(AgentMiddleware):
 
     #------------------------------------------------------------------
@@ -247,7 +258,8 @@ class RunGuard(AgentMiddleware):
     def __init__(self, agent_name:str, max_model_calls:int, max_tool_calls:int, specs:dict[str, ToolSpec],
                  notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
                  cut_draft:bool=False, grade_checker=None, allowed:set[str] | None=None, recipe_name:str="",
-                 settings:dict | None=None, check_provenance:bool=False, recipe_steps:str=""):
+                 settings:dict | None=None, check_provenance:bool=False, recipe_steps:str="",
+                 volume=None, read_blocks:dict | None=None):
         super().__init__()
         self.agent_name = agent_name
         self.max_model_calls = max_model_calls - reserve
@@ -262,6 +274,8 @@ class RunGuard(AgentMiddleware):
         self.grade_checker = grade_checker              # [bong][2026-12-23] 저장 전 등급 검사기 (없으면 None, DA-015)
         self.check_provenance = check_provenance
         self.recipe_steps = recipe_steps
+        self.volume = volume                            # [bong][2026-12-29] VolumeGuard (없으면 None, DA-036)
+        self.read_blocks = read_blocks if read_blocks is not None else {}
 
     #------------------------------------------------------------------
     # 모델 호출마다 => 마지막 한 번은 도구를 빼고 불러, 빈손으로 끝나지 않고 답하게 한다
@@ -442,6 +456,39 @@ class RunGuard(AgentMiddleware):
             scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="not_in_recipe"))
             return ToolMessage(content=refused_text, name=name, tool_call_id=tool_call["id"], status="error")
 
+        #==============================================================
+        # [bong][2026-12-29] 관리자 정책의 인자 제약을 어긴 저장은 실행하지 않음 (DA-034 FR-003 ~ 005)
+        # => 등급 검사 · 문서중앙화 확인 화면보다 앞. 터미널 · 웹의 승인 카드는 agent.py 가 이미 건너뜀
+        #==============================================================
+        verdict = check_constraint(constraint=self.settings.get("arg_constraints", {}).get(name), args=args)
+        if not verdict.is_allowed:
+            self.notify(f'{POLICY_LINE_START}{name} 거부 — {verdict.message} (관리자 정책)')
+            scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="policy_constraint",
+                                                   violations=verdict.violations))
+            refused_text = (f'오류: 관리자 정책으로 거부되어 저장하지 않았습니다. {verdict.message}. '
+                            '같은 값으로 다시 시도하지 말고, 저장했다고 말하지 말고, 이 까닭을 사용자에게 알리세요.')
+            return ToolMessage(content=refused_text, name=name, tool_call_id=tool_call["id"], status="error")
+
+        #==============================================================
+        # [bong][2026-12-29] 열람 확인을 받지 못했으면 이 질문의 남은 열람은 실행하지 않음 (DA-036 FR-004)
+        # => 승인을 묻는 길(agent.py)을 지나지 않고 온 호출도 여기서 한 번 더 봄. 물을 수 없으므로 거절
+        #==============================================================
+        read_doc = ""
+        if self.volume is not None and name in self.read_blocks:
+            read_doc = read_key(block=self.read_blocks[name], name=name, args=args)
+            volume_note = None
+            if tool_call["id"] not in scope.volume_checked:
+                volume_note = self.volume.check(key=read_doc, scope=scope, is_scheduled=bool(self.settings.get("read_only", False)))
+                if volume_note is not None:
+                    volume_note["decision"] = "rejected_no_approver"
+                    scope.volume_decision = "rejected"
+            is_passed = scope.volume_checked.get(tool_call["id"]) == "pass"      # 거절하기 전에 문턱 안이라고 본 호출
+            if scope.volume_decision == "rejected" and not is_passed:
+                self.notify(f'{VOLUME_LINE_START}확인을 받지 못해 {name} 을(를) 실행하지 않음')
+                scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="volume_rejected",
+                                                       volume=volume_note if volume_note is not None else {}))
+                return ToolMessage(content=VOLUME_REFUSED_TEXT, name=name, tool_call_id=tool_call["id"], status="error")
+
         # 2) 실행
         self.notify(f'[도구] {name}({_short_args(args)})')
         spec = self.specs.get(name)
@@ -501,6 +548,10 @@ class RunGuard(AgentMiddleware):
         record.set_grade(grade)                                     # [bong][2026-12-23] DA-015
         if provenance is not None:                                  # [bong][2026-12-25] DA-023
             record.provenance = dict(provenance.origins)
+        if self.volume is not None and name in self.read_blocks:    # [bong][2026-12-29] 연 문서 세기 (DA-036)
+            if not self.volume.finish(key=read_doc, scope=scope, is_ok=is_ok):
+                self.notify(f'{VOLUME_LINE_START}오늘 연 문서 수를 적지 못했습니다')
+            record.volume = scope.volume_notes.pop(approval_key(name=name, args=args), {})      # 물어서 허락받은 호출이면 그 판정
         record.extraction = scope.take_extraction()                 # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 개수 (DA-031)
         scope.tool_calls.append(record)
         for degraded_name in scope.take_new_degraded():      # [bong][2026-12-25] 검색 서버가 안 되면 답이 다 되기 전에 바로 알림

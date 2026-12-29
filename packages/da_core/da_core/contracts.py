@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field, model_serializer      # pip install pydan
 __all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "MediaFile", "SceneView", "DocumentText", "Evidence",
            "IndexFailure", "IndexReport", "MpowerState", "time_range", "clock_text",
            "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult",
-           "FieldDef", "FieldSchema", "FieldValue", "DocExtraction", "ExtractionTable"]       # [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
+           "FieldDef", "FieldSchema", "FieldValue", "DocExtraction", "ExtractionTable",       # [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
+           "FieldRecord", "FieldFilter", "FieldMatch", "FieldSearchResult"]       # [bong][2026-12-29] 색인에 저장한 추출 값 (DA-035)
 
 
 #######################################################################################################
@@ -328,6 +329,9 @@ class ToolCallRecord(BaseModel):
     grade_checked_chars:int = 0
     grade_keywords:list[str] = []               # [trace].save_text = true 일 때만 기록
     reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음)
+                                                # [bong][2026-12-29] 'policy_constraint' = 관리자 정책의 인자 제약을 어겨 실행하지 않음 (DA-034)
+    volume:dict = {}                            # [bong][2026-12-29] 열람 확인 {'reason': 'daily', 'count': 51, 'limit': 50, 'at': …, 'decision': 'approved'} (DA-036, 묻지 않았으면 기록에 칸 없음)
+    violations:list[str] = []                   # [bong][2026-12-29] 어긴 제약 이름 ['extensions'] (DA-034, 없으면 기록에 칸 없음)
     extraction:dict = {}                        # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 문서 수 · 결과 개수만 (DA-031, 다른 도구면 기록에 칸 없음. 뽑은 값은 여기에 넣지 않음)
     provenance:dict[str, str] = {}              # [bong][2026-12-25] 칸 이름 → 출처 {'file_name': 'document'} (DA-023, 검사하지 않았으면 기록에 칸 없음. 값은 남기지 않음)
 
@@ -348,6 +352,10 @@ class ToolCallRecord(BaseModel):
                 row.pop(name, None)
         if self.reason == "":
             row.pop("reason", None)
+        if len(self.volume) == 0:               # [bong][2026-12-29] DA-036
+            row.pop("volume", None)
+        if len(self.violations) == 0:           # [bong][2026-12-29] DA-034
+            row.pop("violations", None)
         if len(self.provenance) == 0:           # [bong][2026-12-25] DA-023
             row.pop("provenance", None)
         if self.result_count == 0:              # [bong][2026-12-28] DA-032
@@ -424,6 +432,7 @@ class FieldValue(BaseModel):
     path:list[str] = []                         # 절 경로 ['제2장 대금', '제3조 (계약금액)']
     chunk_no:int | None = None                  # 근거 조각 번호
     note:str = ""                               # '원문에서 찾지 못함' · '값이 2개'
+    parts:list[str] = []                        # [bong][2026-12-29] 값 여러 개를 모두 적는 칸(multiple)의 값 하나하나 (DA-035)
 
 
 # 문서 하나의 결과
@@ -433,6 +442,9 @@ class DocExtraction(BaseModel):
     values:list[FieldValue] = []
     warnings:list[str] = []                     # 'OCR 부분 10/37쪽 (상한)' · 읽기 실패 까닭
     failed:bool = False                         # True 면 이 문서는 읽지 못함
+    # [bong][2026-12-29] 색인에 저장할 때 씀 (DA-035). 색인의 글과 뽑은 글이 같을 때만 doc_id 가 있음
+    doc_id:str = ""
+    content_hash:str = ""
 
 
 # 한 번 뽑은 결과 전체 (칸 이름은 pydantic 의 schema 와 겹치지 않게 field_schema)
@@ -450,3 +462,49 @@ class ExtractionTable(BaseModel):
             for value in doc.values:
                 result[value.status] += 1
         return result
+
+
+#######################################################################################################
+# [bong][2026-12-29] 색인에 저장한 추출 값 · 조건으로 찾기 (DA-035)
+#######################################################################################################
+# 저장한 값 하나
+class FieldRecord(BaseModel):
+    doc_id:str                                  # 'd_3fa…'
+    content_hash:str                            # 저장할 때의 문서 지문 => 지금 문서와 다르면 낡은 값
+    schema_name:str = ""                        # 칸 목록 이름 ('' 이면 말로 준 칸)
+    field:str                                   # '계약금액'
+    kind:str                                    # money · date · period · person · text
+    value:str                                   # 문서에 적힌 글 '1억 2천만원'
+    norm_num:int | None = None                  # 금액 (원)
+    norm_from:str | None = None                 # 날짜 · 기간의 시작 '2026-01-01'
+    norm_to:str | None = None
+    chunk_no:int | None = None                  # 근거 자리
+    page_from:int | None = None
+    page_to:int | None = None
+    path:list[str] = []
+    acl_groups:list[str] = []                   # 저장할 때의 보기 그룹 (기록용. 찾을 때는 지금 문서 행의 것을 봄)
+    saved_at:str = ""
+
+
+# 조건 하나 => 조건 글을 읽은 결과
+class FieldFilter(BaseModel):
+    field:str
+    kind:Literal["money", "date", "period"]
+    side:Literal["", "from", "to"] = ""         # 기간의 어느 쪽
+    op:Literal["eq", "gte", "lte", "between"]
+    values:list[int | str]                      # 금액(원) 또는 '2027-01-01'. between 이면 둘
+
+
+# 조건에 맞는 문서 하나
+class FieldMatch(BaseModel):
+    doc_id:str
+    title:str
+    values:list[FieldRecord] = []               # 조건에 쓰인 칸의 값
+
+
+class FieldSearchResult(BaseModel):
+    error:str = ""                              # 조건이 틀린 까닭 ('' 이면 찾음)
+    filters:list[FieldFilter] = []
+    matches:list[FieldMatch] = []
+    stale_titles:list[str] = []                 # 저장한 뒤 문서가 바뀌어 뺀 것
+    unknown_titles:list[str] = []               # 값이 없거나 정규화하지 못해 모르는 것

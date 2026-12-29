@@ -9,13 +9,17 @@ import os
 import re
 import time
 from collections import OrderedDict
+from dataclasses import dataclass, field as dataclass_field
+from datetime import datetime
 
 from langchain_core.tools import tool      # pip install langchain-core
 
-from da_core import (BlockContext, BlockInfo, DocExtraction, Evidence, ExtractionTable, FieldSchema, FieldValue, ParsedChunk, PortError,
+from da_core import (BlockContext, BlockInfo, DocExtraction, Evidence, ExtractionTable, FieldRecord, FieldSchema, FieldValue, ParsedChunk, PortError,
                      ToolBlock, ToolSpec, canonical_path, current_scope, make_file_id, nfc)
 
+from .filters import left_out_notes, match_table
 from .narrow import pick_chunks, split_markdown
+from .normalize import normalize
 from .prompt import answer_schema, make_rules, number_chunks, read_answer
 from .schema import load_schemas, spoken_schema
 from .table import count_line, field_names, screen_table, sheet_markdown
@@ -32,6 +36,11 @@ MAX_DOCUMENT_CHARS = 400000                         # 색인 문서에서 가져
 MAX_KEPT_TABLES = 20                                # 메모리에 둘 대화별 마지막 표 수
 
 PROMPT_RULES = """- 폴더나 파일에서 항목의 값(금액 · 기간 · 담당자 · 문서번호 등)을 뽑으라고 하면 첫 도구로 extract_fields 를 부른다. "○○ 폴더" 처럼 이름만 말해도 target 에 그 이름을 그대로 넣는다. bash 로 폴더를 먼저 찾지 않는다. 찾지 못했다고 하면 경로를 묻는다."""
+
+# [bong][2026-12-29] 색인에 저장 · 조건으로 찾기가 켜졌을 때만 (DA-035)
+INDEX_RULES = """
+- 금액 · 날짜 · 기간 조건으로 문서 목록을 찾으라고 하면(예: 계약금액 1억 이상, 2027년에 끝나는 계약) 먼저 find_by_fields 를 부른다. 저장된 칸 이름을 몰라도 사용자가 말한 이름으로 부르면 저장된 칸을 알려 준다.
+- 뽑은 값을 색인에 저장하라고 할 때만 save_fields_to_index 를 부른다."""
 
 SEE_LIST = "\n        쓸 수 있는 칸 목록:\n"
 
@@ -67,6 +76,37 @@ def split_sections(chunks:list[ParsedChunk], title:str)->list[ParsedChunk]:
     return pieces
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 색인에 저장할 것 (DA-035) => 뽑은 직후에 만들어 둠. 승인 카드는 이것을 세어 보이고, 저장 도구는 이것만 저장함
+#----------------------------------------------------------------------
+@dataclass
+class SavePlan:
+    records:list[FieldRecord] = dataclass_field(default_factory=list)
+    replaced:int = 0                            # 앞서 저장한 값을 바꾸는 칸
+    check:int = 0                               # 저장하지 않음 : 확인 필요
+    missing:int = 0                             # 저장하지 않음 : 찾지 못함 · 읽기 실패
+    not_indexed:int = 0                         # 저장하지 않음 : 색인에 없거나 색인한 뒤 바뀐 문서 수
+    several:int = 0                             # 값이 여럿이라 첫 값만 저장하는 칸
+    plain:int = 0                               # 숫자 · 날짜로 바꾸지 못해 조건으로 찾을 수 없는 금액 · 날짜 · 기간 값
+
+    # 저장할 (문서, 칸) 짝
+    def cells(self)->set:
+        return {(record.doc_id, record.field) for record in self.records}
+
+    def doc_count(self)->int:
+        return len({record.doc_id for record in self.records})
+
+    # '문서 5건 · 9칸 (바꿈 2칸) · 저장 안 함: 확인 필요 1 · 찾지 못함 0 · 색인 안 됨 문서 0건'
+    def summary(self)->str:
+        text = (f'문서 {self.doc_count()}건 · {len(self.cells())}칸 (바꿈 {self.replaced}칸) · 저장 안 함: 확인 필요 {self.check}칸 · '
+                f'찾지 못함 {self.missing}칸 · 색인 안 됨(색인한 뒤 바뀐 것 포함) 문서 {self.not_indexed}건')
+        if self.several > 0:
+            text += f' · 값이 여럿이라 첫 값만 {self.several}칸'
+        if self.plain > 0:
+            text += f' · 숫자 · 날짜로 바꾸지 못해 조건으로 못 찾는 값 {self.plain}개'
+        return text
+
+
 class ExtractToolBlock(ToolBlock):
 
     def __init__(self):
@@ -74,24 +114,37 @@ class ExtractToolBlock(ToolBlock):
         self.schemas:dict[str, FieldSchema] = {}
         self.schema_problems:list[str] = []
         self.last_tables:OrderedDict = OrderedDict()        # 대화 번호 → 마지막 ExtractionTable
+        # [bong][2026-12-29] DA-035
+        self.uses_index = False                     # 조건으로 찾기 도구를 만들지
+        self.can_save_fields = False                # 색인에 저장하는 도구를 만들지
+        self.save_plans:dict[str, SavePlan] = {}    # 대화 번호 → 마지막 표에서 저장할 것
+        self.asked_plans:dict[str, SavePlan] = {}   # 대화 번호 → 승인 카드에 보인 것 => 이것과 다르면 저장하지 않음
 
     # 저장 폴더가 없거나([tools.create] 꺼짐) 읽기만 하는 실행이면 저장 도구를 만들지 않음 (FR-012)
     def configure(self, settings:dict):
         self.can_save = settings.get("can_save", False) is True
+        index = settings.get("index", {})
+        self.uses_index = index.get("enabled", False) is True            # [bong][2026-12-29] DA-035
+        self.can_save_fields = self.uses_index and settings.get("can_save_fields", True) is True
 
     def info(self)->BlockInfo:
         tools = [ToolSpec(name="extract_fields", outside_time_budget=True, for_subagents=False)]      # 시간은 max_total_sec 이 따로 잼
         if self.can_save:
             tools.append(ToolSpec(name="save_extracted", side_effect="write", for_subagents=False, guarded_args=["file_name"]))
-        return BlockInfo(name="extract", description="서식 문서에서 정한 칸 뽑기", ports=["doc_parser", "doc_search", "field_reader", "extract_desk"],
-                         tools=tools)
+        ports = ["doc_parser", "doc_search", "field_reader", "extract_desk"]
+        if self.can_save_fields:                        # [bong][2026-12-29] DA-035
+            tools.append(ToolSpec(name="save_fields_to_index", side_effect="write", for_subagents=False))
+        if self.uses_index:
+            tools.append(ToolSpec(name="find_by_fields", for_subagents=False))
+            ports += ["field_index", "field_finder"]
+        return BlockInfo(name="extract", description="서식 문서에서 정한 칸 뽑기", ports=ports, tools=tools)
 
     #------------------------------------------------------------------
     # 지시문에 붙일 규칙 => 이 블록이 켜졌을 때만 들어감
     # => 도구 설명만으로는 모자랐음 : bash 도 켜 두면 모델이 폴더부터 뒤지다가 호출 상한에 걸림 (2026-12-28 확인)
     #------------------------------------------------------------------
     def prompt_rules(self)->str:
-        return PROMPT_RULES
+        return PROMPT_RULES + (INDEX_RULES if self.uses_index else "")
 
     # deepagent tools 에 보일 칸 목록
     def detail_lines(self)->list[str]:
@@ -121,6 +174,9 @@ class ExtractToolBlock(ToolBlock):
         self.desk = context.ports["extract_desk"]
         self.groups = list(context.groups)
         self.notify = context.notify
+        self.field_index = context.ports.get("field_index")         # [bong][2026-12-29] DA-035
+        self.field_finder = context.ports.get("field_finder")
+        self.max_matches = int(settings.get("index", {}).get("max_matches", 200))
         self.schemas, self.schema_problems = load_schemas(folder=str(settings.get("schema_dir", "")), max_fields=self.max_fields)
 
         # 2) 도구 — docstring 은 모델이 읽는 설명
@@ -149,6 +205,26 @@ class ExtractToolBlock(ToolBlock):
                 """
                 return await self._save(file_name=file_name)
             tools.append(save_extracted)
+        #==============================================================
+        # [bong][2026-12-29] 뽑은 값을 색인에 저장 · 조건으로 찾기 (DA-035)
+        #==============================================================
+        if self.can_save_fields:
+            @tool
+            async def save_fields_to_index()->str:
+                """extract_fields 로 뽑은 마지막 표의 값을 색인에 저장해, 나중에 조건으로 문서를 찾을 수 있게 한다. 사용자가 색인에 저장하라고 할 때만 쓴다. 넣을 값은 없고 마지막 표가 그대로 저장된다."""
+                return await self._save_fields()
+            tools.append(save_fields_to_index)
+        if self.uses_index:
+            @tool
+            async def find_by_fields(filters:str, limit:int=50)->str:
+                """색인에 저장된 금액 · 날짜 · 기간으로 조건에 맞는 문서를 빠짐없이 찾아 표로 만든다. "계약금액 1억 이상이고 2027년에 끝나는 계약서" 처럼 조건만으로 문서 목록을 찾을 때 쓴다. 조건에 맞는 문서 안에서 내용을 찾으려면 search_docs 의 filters 를 쓴다.
+
+                Args:
+                    filters: 조건들을 ; 로 잇는다(모두 맞아야 함). 금액은 원 단위 숫자, 날짜는 2027-01-01, 기간 칸은 .시작 · .끝 을 붙인다. 사용자가 말한 쪽만 쓴다: "6월 말까지" 는 <= 하나, "2027년에" 는 between. "미만" 은 1원 · 하루 작은 값으로 <= 을 쓴다. 예: 계약금액 >= 100000000; 계약기간.끝 between 2027-01-01 2027-12-31
+                    limit: 표에 보일 문서 수
+                """
+                return await self._find_by_fields(filters=filters, limit=limit)
+            tools.append(find_by_fields)
         return tools
 
     #==============================================================
@@ -187,6 +263,7 @@ class ExtractToolBlock(ToolBlock):
             notices.append(f'지금 보기 범위로 볼 수 없는 문서 {hidden_count}건은 뺐습니다')
         if len(table.docs) == 0:
             return "오류: 뽑은 문서가 없습니다. " + " / ".join(notices)
+        await self._plan_save(table)                    # [bong][2026-12-29] DA-035
         return self._finish(table=table, target=target, notices=notices)
 
     # 칸 목록 이름이나 말로 준 칸 → 칸 목록
@@ -249,7 +326,7 @@ class ExtractToolBlock(ToolBlock):
                 loaded = await self._load_file(source)
             if loaded is None:
                 return None
-            chunks, warnings, doc.title = loaded
+            chunks, warnings, doc.title, doc.doc_id, doc.content_hash = loaded          # [bong][2026-12-29] 색인 번호 · 지문 (DA-035)
             doc.warnings = warnings
             doc_id = source if is_index_document else make_file_id(canonical_path(source))
             current_scope().add_evidence(Evidence(doc_id=doc_id, title=doc.title, section_path="칸 뽑기"))
@@ -273,7 +350,7 @@ class ExtractToolBlock(ToolBlock):
 
     #------------------------------------------------------------------
     # 파일 → 조각. 색인된 파일이면 색인할 때의 권한을 확인 (읽기 도구와 같음)
-    # -out: (chunks, warnings, title) | None (볼 권한이 없음)
+    # -out: (chunks, warnings, title, doc_id, content_hash) | None (볼 권한이 없음). 색인의 글과 같은 파일일 때만 doc_id 가 있음
     #------------------------------------------------------------------
     async def _load_file(self, path:str)->tuple | None:
         content_hash = await asyncio.to_thread(self.desk.content_hash, path)
@@ -289,10 +366,15 @@ class ExtractToolBlock(ToolBlock):
         if len(parsed.chunks) == 0:
             raise PortError("extract", "문서에서 글을 찾지 못함")
         warnings = [warning for warning in parsed.warnings if "OCR" in warning]        # 스캔 쪽을 다 읽지 못한 경우
-        return parsed.chunks, warnings, nfc(os.path.splitext(os.path.basename(path))[0])
+        doc_id = state.doc_id if state.state == "same" else ""
+        return parsed.chunks, warnings, nfc(os.path.splitext(os.path.basename(path))[0]), doc_id, content_hash
 
     # 색인 문서 → 조각 (글만 오므로 제목으로 나눔, 쪽 번호 없음)
     async def _load_indexed(self, doc_id:str)->tuple | None:
+        content_hash = ""
+        if self.uses_index:                                     # [bong][2026-12-29] 글을 읽기 전의 지문 => 그 사이 다시 색인되면 낡은 값으로 봄 (DA-035)
+            row = (await self.field_index.field_documents(doc_ids=[doc_id])).get(doc_id, {})
+            content_hash = row.get("content_hash") or ""
         document = await self.doc_search.get_document(doc_id=doc_id, groups=self.groups, max_chars=MAX_DOCUMENT_CHARS)
         if document.state in ["forbidden", "not_found"]:       # 있는지 없는지도 가려 말하지 않음
             return None
@@ -301,7 +383,7 @@ class ExtractToolBlock(ToolBlock):
         chunks = split_markdown(document.text)
         if len(chunks) == 0:
             raise PortError("extract", "문서에서 글을 찾지 못함")
-        return chunks, [], document.title
+        return chunks, [], document.title, doc_id if content_hash != "" else "", content_hash
 
     #------------------------------------------------------------------
     # 칸 하나의 값 정하기
@@ -325,8 +407,10 @@ class ExtractToolBlock(ToolBlock):
         # 3) 쓸 값 고르기
         value, index, is_ok = distinct[0]
         notes:list = []
+        parts:list = []                             # [bong][2026-12-29] DA-035
         if field.multiple:
-            value = " / ".join(item[0] for item in distinct)
+            parts = [item[0] for item in distinct]
+            value = " / ".join(parts)
             is_ok = all(item[2] for item in distinct)
         if not is_ok:
             notes.append("원문에서 찾지 못함")
@@ -335,7 +419,7 @@ class ExtractToolBlock(ToolBlock):
             notes.append(f'값이 {len(distinct)}개 (다른 값: {others})')
         piece = pieces[index]
         return FieldValue(field=field.name, value=value, status="ok" if is_ok else "check", doc_title=title, page_from=piece.page_from,
-                          page_to=piece.page_to, path=piece.path, chunk_no=piece.no, note=" · ".join(notes))
+                          page_to=piece.page_to, path=piece.path, chunk_no=piece.no, note=" · ".join(notes), parts=parts)
 
     #------------------------------------------------------------------
     # 결과를 장부에 두고, 모델이 읽을 글로
@@ -346,7 +430,9 @@ class ExtractToolBlock(ToolBlock):
         self.last_tables[scope.session_id] = table
         self.last_tables.move_to_end(scope.session_id)
         while len(self.last_tables) > MAX_KEPT_TABLES:
-            self.last_tables.popitem(last=False)
+            old_session_id, _ = self.last_tables.popitem(last=False)
+            self.asked_plans.pop(old_session_id, None)
+            self.save_plans.pop(old_session_id, None)               # [bong][2026-12-29] DA-035
         # 2) 기록에는 칸 이름 · 개수만 (FR-011)
         names = [field.name for field in table.field_schema.fields]
         scope.extraction_note = {"fields": names, "docs": len(table.docs), **table.counts()}
@@ -371,6 +457,13 @@ class ExtractToolBlock(ToolBlock):
     # 승인받을 이유 => 저장할 수 없는 호출이면 묻지 않음 (도구가 오류로 알리고 끝남)
     def approval_reason(self, tool_name:str, args:dict, user_texts:list[str])->str:
         table = self._last_table()
+        if tool_name == "save_fields_to_index":                     # [bong][2026-12-29] DA-035
+            session_id = current_scope().session_id
+            plan = self.save_plans.get(session_id)
+            if plan is None or len(plan.records) == 0:
+                return ""
+            self.asked_plans[session_id] = plan
+            return f'색인에 저장: {plan.summary()} · 칸: {field_names(table.field_schema)}'
         if tool_name != "save_extracted" or table is None:
             return ""
         _, path, error = self.desk.check_name(str(args.get("file_name") or ""))
@@ -395,3 +488,121 @@ class ExtractToolBlock(ToolBlock):
             return f'오류: 저장하지 못했습니다. {e} — 저장했다고 말하지 마세요.'
         self.notify(f'[저장] {path}')
         return f'저장했습니다: {path} — {count_line(table)}. 사용자에게 저장한 경로를 알려 주세요.'
+
+    #==============================================================
+    # [bong][2026-12-29] 색인에 저장 · 조건으로 찾기 (DA-035)
+    #==============================================================
+    #------------------------------------------------------------------
+    # 마지막 표에서 저장할 것을 미리 정함 => 승인 카드에 개수를 보이려고 (승인을 묻는 곳에서는 저장소를 볼 수 없음)
+    #------------------------------------------------------------------
+    async def _plan_save(self, table:ExtractionTable):
+        if not self.can_save_fields:
+            return
+        # 1) 원문과 맞은 값만. 금액 · 날짜 · 기간은 견줄 수 있는 값도 함께
+        plan = SavePlan()
+        kinds = {field.name: field.kind for field in table.field_schema.fields}
+        saved_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        for doc in table.docs:
+            if doc.doc_id == "" and not doc.failed:
+                plan.not_indexed += 1
+                continue
+            if doc.failed:
+                plan.missing += len(kinds)
+            for value in doc.values:
+                if value.status != "ok":
+                    plan.check += value.status == "check"
+                    plan.missing += value.status == "missing"
+                    continue
+                plan.several += "값이 " in value.note
+                for text in value.parts or [value.value]:
+                    kind = kinds[value.field]
+                    norm = normalize(value=text, kind=kind, facts=self.desk)
+                    is_plain = norm.number is None and norm.date_from is None and norm.date_to is None
+                    plan.plain += is_plain and kind in ["money", "date", "period"]
+                    plan.records.append(FieldRecord(doc_id=doc.doc_id, content_hash=doc.content_hash, schema_name=table.field_schema.name, field=value.field,
+                                                    kind=kind, value=text, norm_num=norm.number, norm_from=norm.date_from, norm_to=norm.date_to,
+                                                    chunk_no=value.chunk_no, page_from=value.page_from, page_to=value.page_to, path=value.path, saved_at=saved_at))
+        # 2) 앞서 저장한 값을 바꾸는 칸 수
+        try:
+            await self._count_replaced(plan)
+        except PortError as e:                          # 저장소가 안 되면 뽑기는 그대로 끝내고, 저장만 막음
+            self.save_plans.pop(current_scope().session_id, None)
+            self.notify(f'[주의] 색인에 저장할 준비를 하지 못했습니다: {e.message}')
+            return
+        self.save_plans[current_scope().session_id] = plan
+
+    async def _count_replaced(self, plan:SavePlan):
+        doc_ids = sorted({record.doc_id for record in plan.records})
+        old_records = await self.field_index.find_fields(doc_ids=doc_ids) if len(doc_ids) > 0 else []
+        plan.replaced = len(plan.cells() & {(record.doc_id, record.field) for record in old_records})
+
+    #------------------------------------------------------------------
+    # 색인에 저장 (승인한 뒤에만 불림) => 승인 카드에 센 것 가운데 지금도 볼 수 있고 바뀌지 않은 문서만
+    #------------------------------------------------------------------
+    async def _save_fields(self)->str:
+        session_id = current_scope().session_id
+        plan = self.save_plans.get(session_id)
+        asked_plan = self.asked_plans.pop(session_id, None)         # 승인 한 번에 저장 한 번
+        if plan is None:
+            return "오류: 저장할 표가 없습니다. extract_fields 로 먼저 뽑으세요."
+        if len(plan.records) == 0:
+            hint = " 색인되지 않은 문서는 먼저 색인하세요." if plan.not_indexed > 0 else ""
+            return f'오류: 색인에 저장할 값이 없습니다 — {plan.summary()}.{hint}'
+        if plan is not asked_plan:                      # 뽑기와 저장을 한꺼번에 부름 => 사용자가 보지 못한 표를 저장하지 않게
+            return "오류: 승인받은 표가 아니라서 저장하지 않았습니다. 뽑기가 끝난 뒤 save_fields_to_index 를 다시 부르세요."
+        try:
+            # 1) 뽑은 뒤 지워졌거나 바뀐 문서 · 볼 수 없게 된 문서는 뺌
+            documents = await self.field_index.field_documents(doc_ids=sorted({record.doc_id for record in plan.records}))
+            records:list = []
+            changed_ids:set = set()
+            for record in plan.records:
+                document = documents.get(record.doc_id, {})
+                acl_groups = list(document.get("acl_groups") or [])
+                if document.get("content_hash") != record.content_hash or len(set(acl_groups) & set(self.groups)) == 0:
+                    changed_ids.add(record.doc_id)
+                    continue
+                records.append(record.model_copy(update={"acl_groups": acl_groups}))
+            # 2) 저장
+            saving = SavePlan(records=records)
+            await self._count_replaced(saving)
+            await self.field_index.save_fields(records)
+            await self._count_replaced(plan)                        # 또 저장하라고 하면 카드에 '바꿈' 으로 보이게
+        except PortError as e:
+            return f'오류: 색인에 저장하지 못했습니다 ({e.message}) — 저장했다고 말하지 마세요.'
+        # 3) 기록에는 칸 이름 · 개수만 (FR-013)
+        names = sorted({record.field for record in records})
+        current_scope().extraction_note = {"index": "save", "fields": names, "docs": saving.doc_count(), "saved": len(saving.cells()),
+                                           "replaced": saving.replaced, "skipped": plan.check + plan.missing}
+        text = f'저장했습니다: 문서 {saving.doc_count()}건 · {len(saving.cells())}칸 (바꿈 {saving.replaced}칸).'
+        if plan.check > 0:
+            text += f' 확인 필요 {plan.check}칸은 저장하지 않았습니다.'
+        if plan.missing > 0:
+            text += f' 찾지 못한 {plan.missing}칸은 저장할 값이 없습니다.'
+        if plan.not_indexed > 0:
+            text += f' 색인되지 않은(또는 색인한 뒤 바뀐) 문서 {plan.not_indexed}건은 저장할 수 없습니다. 먼저 색인하세요.'
+        if len(changed_ids) > 0:
+            text += f' 뽑은 뒤 바뀌었거나 볼 수 없게 된 문서 {len(changed_ids)}건은 저장하지 않았습니다.'
+        return text + " 사용자에게 이 개수를 그대로 알려 주세요."
+
+    #------------------------------------------------------------------
+    # 조건으로 찾기 → 표 (값은 저장된 글 그대로 프로그램이 붙임)
+    #------------------------------------------------------------------
+    async def _find_by_fields(self, filters:str, limit:int)->str:
+        try:
+            result = await self.field_finder.find(filters=filters, groups=self.groups)
+        except PortError as e:
+            return f'오류: 저장된 값을 찾을 수 없습니다 ({e.message}). 추측해서 답하지 말고 찾을 수 없다고 알리세요.'
+        if result.error != "":
+            return f'오류: {result.error}'
+        scope = current_scope()
+        names = sorted({one.field for one in result.filters})
+        scope.extraction_note = {"index": "find", "fields": names, "docs": len(result.matches), "stale": len(result.stale_titles), "unknown": len(result.unknown_titles)}
+        for match in result.matches:
+            scope.add_evidence(Evidence(doc_id=match.doc_id, title=match.title, section_path="저장된 값"))
+        text = match_table(result=result, limit=min(max(limit, 1), self.max_matches))
+        if not scope.shows_tables:
+            return text
+        scope.answer_tables[f'조건|{filters}'] = text
+        what = "몇 건인지와 뺀 문서가 있다는 것만" if len(left_out_notes(result)) > 0 else "몇 건인지만(뺀 문서 없음)"
+        guide = f'이 표는 프로그램이 답 바로 아래에 그대로 붙여 보여 줍니다. 답에 표나 값을 다시 쓰지 말고, {what} 한두 문장으로 쓰세요. 이 문서들 안의 내용까지 물었으면 search_docs 를 같은 filters 로 부르세요.'
+        return f'{text}\n\n({guide})'

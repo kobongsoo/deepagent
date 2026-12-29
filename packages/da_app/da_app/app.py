@@ -12,18 +12,19 @@ import os
 from typing import Callable
 
 from da_adapters import (JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
-                         UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker,
+                         SqliteFieldStore, UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker, VolumeStore,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
-from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, media_settings, store_backend, uni_store_settings
+from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, media_settings, store_backend, uni_store_settings, volume_settings
 from .grade_setup import make_grade_checker
 from .memory_file import load_memory, memory_settings, read_memory_file
 from .mpower_answer import IndexedReader
 from .mpower_reader import ConnectorReader
 from .mpower_setup import check_index_addresses, check_index_ready, check_text_stays_inside, index_mongo_uri
+from .policy import arg_constraints
 from .registry import block_infos, load_blocks
 
 __all__ = ["App", "PUBLIC_GROUP", "view_groups", "mpower_connection_key", "is_mpower_connection_changed", "next_read_connection", "stream_enabled"]
@@ -129,6 +130,9 @@ class App:
         self.is_uni = store_backend(config) == "uni"
         if self.is_uni:
             self.store = self._make_uni_store()
+            place = uni_store_settings(config)
+            if place["type"] == "sqlite":                   # [bong][2026-12-29] 뽑아 저장한 값은 색인 파일 옆에. 기능을 꺼도 문서를 지우면 값도 지워지게 늘 이어 둠 (DA-035)
+                self.store.fields = SqliteFieldStore(path=place["path"].removesuffix(".db") + ".fields.sqlite", documents=self.store)
         else:
             self.store = MongoDocStore(uri=config["mongo"]["uri"], db=config["mongo"]["db"],
                                        num_candidates=retrieve.get("num_candidates", 300))
@@ -152,6 +156,7 @@ class App:
         self.mpower_reader = IndexedReader(reader=self.mpower, open_retriever=self.open_mpower_retriever, use_log=use_log,
                                            settings=config["tools"].get("mpower", {}))
 
+        self.volume_settings = volume_settings(config)                 # [bong][2026-12-29] 대량 열람 확인 (DA-036)
         self.check_provenance = check_provenance_settings(config)      # [bong][2026-12-25] 저장할 이름 · 폴더의 출처를 볼지 (DA-023)
         self.grade_checker = make_grade_checker(config)     # [bong][2026-12-23] 저장 전 등급 검사 (꺼져 있으면 None, DA-015)
         # [bong][2026-12-23] 이미 있는 문서의 등급 확인 도구가 쓸 검사기 => 주소 · 키는 같고 더 길게 봄 (DA-018)
@@ -238,12 +243,18 @@ class App:
     def make_extract_ports(self)->dict:
         if "extract" not in self.config["tools"]["enabled"]:
             return {}
+        from da_tool_extract.filters import FieldFinder         # [bong][2026-12-29] DA-035
         from .extract_desk import AppExtractDesk
         settings = self.config["tools"]["extract"]
         llm = self.config["llm"]
         reader = LlmFieldReader(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""),
                                 json_mode=settings.get("json_mode", "auto"))
-        return {"field_reader": reader, "extract_desk": AppExtractDesk(settings=settings, notify=self.notify)}
+        ports = {"field_reader": reader, "extract_desk": AppExtractDesk(settings=settings, notify=self.notify)}
+        # [bong][2026-12-29] 뽑은 값을 색인에 저장 · 조건으로 찾기 (DA-035)
+        if settings["index"]["enabled"]:
+            ports["field_index"] = self.store.fields if self.is_uni else self.store
+            ports["field_finder"] = FieldFinder(store=ports["field_index"], facts=ports["extract_desk"])
+        return ports
 
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
@@ -260,14 +271,14 @@ class App:
             tools_config = {**tools_config, "media": {**tools_config["media"], "look": {"enabled": False}}}
         # [bong][2026-12-28] 표 저장 도구도 주지 않음 (DA-031 FR-012)
         if read_only and "extract" in tools_config:
-            tools_config = {**tools_config, "extract": {**tools_config["extract"], "can_save": False}}
+            tools_config = {**tools_config, "extract": {**tools_config["extract"], "can_save": False, "can_save_fields": False}}      # [bong][2026-12-29] 색인에 저장도 (DA-035)
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
                  "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
                  "grade_checker": self.document_grade_checker}
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
             ports["media_search"] = self.retriever
             ports["scene_reader"] = self.make_scene_reader()        # [bong][2026-12-27] DA-030
-        if "extract" in tools_config["enabled"]:            # [bong][2026-12-28] DA-031
+        if "extract" in self.config["tools"]["enabled"]:    # [bong][2026-12-28] DA-031. [bong][2026-12-29] 추출 블록을 빼고 불러도 검색 도구의 조건 인자가 씀 (DA-035)
             ports.update(self.make_extract_ports())
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
         index_groups = self.config["index"].get("groups", [PUBLIC_GROUP])
@@ -291,6 +302,7 @@ class App:
 
         llm = self.config["llm"]
         settings = dict(self.config.get("agent", {}))
+        settings["arg_constraints"] = arg_constraints(self.config)     # [bong][2026-12-29] 정책의 저장 인자 제약 (DA-034, 정책이 없으면 {})
         if read_only:
             settings["read_only"] = True                        # [bong][2026-12-21] DA-011
         if recipe is not None:
@@ -311,7 +323,21 @@ class App:
                         checkpointer=checkpointer, grade_checker=self.grade_checker,
                         read_memory=self._memory_reader(use_memory=use_memory),
                         check_provenance=self.check_provenance,          # [bong][2026-12-25] DA-023
+                        volume=self._make_volume_guard(),                # [bong][2026-12-29] DA-036
                         model_slots=model_slots)                # [bong][2026-12-24] 함께 쓸 동시 호출 자리 (DA-013 2단계)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 대량 열람 확인 만들기 (DA-036) => 꺼져 있으면 None (집계 파일도 생기지 않음)
+    #------------------------------------------------------------------
+    def _make_volume_guard(self):
+        from da_agent import VolumeGuard
+
+        settings = self.volume_settings
+        if not settings["enabled"]:
+            return None
+        store = VolumeStore(folder=self.config.get("trace", {}).get("dir", "logs"))
+        return VolumeGuard(store=store, daily_reads=settings["daily_reads"], count_tools=settings["count_tools"], work_hours=settings["hours"],
+                           allow_scheduled_off_hours=settings["allow_scheduled_off_hours"])
 
     # 지침을 읽는 함수 고르기 (읽지 않을 때는 None)
     def _memory_reader(self, use_memory:bool):
@@ -368,6 +394,11 @@ class App:
     async def _open_my_index(self):
         visible = await self.mpower.index_folders()
         await self._open_mpower_store(scope=visible.scope)
+
+    # [bong][2026-12-29] 지금 로그인한 사람의 색인 문서들 (DA-033) => 색인을 허락한 연결에서만. 허용 화면을 열지 않음
+    async def my_mpower_documents(self)->dict[str, dict]:
+        await self._open_my_index()
+        return await self.mpower_store.list_documents()
 
     #------------------------------------------------------------------
     # 색인 현황 (US5)

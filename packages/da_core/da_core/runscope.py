@@ -12,7 +12,9 @@ from typing import Callable
 
 from .contracts import Evidence, GradeNote, ProvenanceNote, SearchHit, ToolCallRecord
 
-__all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key"]
+__all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key", "VOLUME_LINE_START"]
+
+VOLUME_LINE_START = "[열람 확인] "              # [bong][2026-12-29] 문서를 많이 열 때 묻는 카드 · 알림의 머리말 (DA-036)
 
 
 @dataclass
@@ -67,6 +69,23 @@ class RunScope:
     shows_tables:bool = False                                       # True = 답 아래에 표를 그대로 붙여 주는 실행 (에이전트). MCP 는 False
     answer_tables:dict[str, str] = field(default_factory=dict)      # 답 아래에 그대로 붙일 표 {무엇을 뽑았는지: 표 글} => 모델이 값을 다시 쓰지 않게
     extraction_note:dict = field(default_factory=dict)              # 방금 끝난 추출의 칸 이름 · 개수 => 가드가 꺼내 기록
+
+    #==============================================================
+    # [bong][2026-12-29] 대량 열람 확인 (DA-036)
+    #==============================================================
+    volume_decision:str = ""                                        # '' | 'approved' | 'rejected' => 질문 하나에 한 번만 물음
+    volume_pending:set[str] = field(default_factory=set)            # 열기로 했지만 아직 집계에 적지 않은 문서의 지문
+    # 도구 호출 번호 → 'ask'(물어야 함) | 'pass'(문턱 안이라 묻지 않음) | 'decided'(이미 물은 뒤의 호출) => 멈췄다 이어 돌 때 같은 답이 나오게
+    # => 한 번에 부른 다섯 문서 중 뒤의 둘을 거절해도, 문턱 안의 앞 셋('pass')은 열림
+    volume_checked:dict[str, str] = field(default_factory=dict)
+    volume_notes:dict[str, dict] = field(default_factory=dict)      # 도구 이름 + 인자 → 열람 확인 판정
+
+    #==============================================================
+    # [bong][2026-12-29] 조건을 붙인 검색 (DA-035)
+    #==============================================================
+    filtered_doc_ids:list[str] | None = None                        # 조건에 맞아 검색한 문서들 (None = 조건을 붙인 검색이 없었음, [] = 맞는 문서가 없었음)
+    has_open_search:bool = False                                    # 조건 없는 검색도 했는지 => 했으면 답 전용 단계를 좁히지 않음
+    filter_values:dict[str, str] = field(default_factory=dict)      # 문서 → '계약기간: 2026. 1. 1. ~ 2027. 6. 30.' => 근거 글에 붙여 답이 조건을 알게
 
     # 추출 도구가 남긴 개수 (없으면 {}, 한 번 꺼내면 지움)
     def take_extraction(self)->dict:

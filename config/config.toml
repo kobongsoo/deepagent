@@ -155,6 +155,11 @@ recipe_rag_answer = false  # [bong][2026-12-23] 검색 도구만 쓰는 레시�
 [acl]
 groups = ["all"]           # 질문할 때의 보기 범위 (--groups 로 바꿈)
 
+[acl_check]                # [bong][2026-12-29] deepagent acl check — 문서 하나가 왜 보이나 · 안 보이나 (DA-033)
+enabled = true             # false 면 명령을 거부 (관리자 정책 [fixed] 로 잠글 수 있음)
+max_ids = 50               # 한 번에 받을 문서 번호 수 (관리서버에는 한 번에 물음)
+slow_sec = 2.0             # 관리서버가 이보다 늦게 답하면 '[느림]' 표시
+
 [tools]
 enabled = ["rag", "index", "shell", "read", "create", "grade", "media"]   # 켤 블록 이름 ("grade" 는 [guard.classify].enabled 가 true 일 때만 켜짐 [bong][2026-12-23] DA-018,
                            #  "media" 는 [store.uni.media].enabled 가 true 일 때만 켜짐 [bong][2026-12-24] UI-001)
@@ -246,6 +251,10 @@ json_mode = "auto"         # "schema" = 서버에 JSON 모양을 강제, "prompt
 timeout_sec = 60           # 문서 하나의 시간 상한
 max_total_sec = 300        # 한 번에 쓸 시간 상한 (넘으면 끝난 문서까지만 표로). [agent].time_budget_sec 에는 넣지 않음
 
+[tools.extract.index]      # [bong][2026-12-29] 뽑은 값을 색인에 저장 · 조건으로 문서 찾기 (DA-035). extract 가 켜져 있을 때만
+enabled = false            # 실제 회사 서식으로 뽑기 정확도를 확인한 뒤 켤 것 (틀린 값이 저장되면 조건 찾기도 틀림). UNI-INDEX 색인을 서버에 둔 때([store.uni].type)는 안 됨
+max_matches = 200          # 한 번에 보일 문서 수 상한
+
 [tools.mpower]             # mpower_list · mpower_search · mpower_read — 문서중앙화 둘러보기 · 찾기 · 읽기
 block = "da_tool_mpower.block:MpowerToolBlock"
 index_top_k = 5            # 색인한 문서의 본문에서 찾을 때 모델에 줄 부분의 수 (DA-006)
@@ -328,6 +337,18 @@ max_chars = 2000              # 이보다 길면 앞부분만
 [guard.provenance]
 enabled = true
 on_tainted = "warn"           # 지금은 warn(경고)만 됨. 다른 값이면 시작하지 않음
+
+# [bong][2026-12-29] 대량 열람 · 근무 시간 밖 확인 (DA-036) — 문서 전체를 여는 도구 앞에서 오늘 연 문서 수와 시각을 보고, 넘으면 질문마다 한 번 물음
+# - 기본 꺼짐. 문턱과 근무 시간은 회사가 정해 관리자 정책 [fixed] 로 잠근다. 50 은 예시일 뿐 근거 있는 값이 아님
+# - 검색(search_docs · mpower_search)이 보여 준 조각은 세지 않음. 예약처럼 물을 사람이 없으면 거절
+[guard.volume]
+enabled = false
+daily_reads = 50              # 하루에 묻지 않고 열 수 있는 서로 다른 문서 수 (0 = 수는 보지 않음)
+count_tools = ["get_document", "read_document", "mpower_read"]
+work_hours = ""               # 예: "08:00-20:00". 비면 근무 시간을 보지 않음
+work_days = "월-금"           # work_hours 가 있을 때만. "월,수,금" 도 됨
+holidays_dir = "config/holidays"      # 쉬는 날 표 (DA-026 과 같은 것)
+allow_scheduled_off_hours = false     # true 면 예약 실행은 근무 시간 밖이어도 묻지 않음 (하루 수는 그대로 셈)
 
 # [bong][2026-12-23] 저장 전 등급 검사 (DA-015) — 새 문서를 저장하기 직전에 글을 사내 moai_decide 서버로 보내 예상 등급(C · S · O)을 보임
 # - 보여 주고 경고만 한다. 막지 않으며, 서버가 꺼져 있어도 저장은 평소처럼 된다

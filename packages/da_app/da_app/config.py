@@ -6,8 +6,9 @@
 #----------------------------------------------------------------------
 import os
 import tomllib
+from datetime import date
 
-from da_core import ConfigError
+from da_core import ConfigError, WorkHours
 
 from .policy import POLICY_KEY, apply_policy, default_policy_path, known_values, policy_report, read_policy
 
@@ -34,9 +35,12 @@ PATH_KEYS = [(["parser"], "lib_path"), (["parser", "chunk"], "tokenizer"),
              (["trace"], "dir"), (["store", "uni"], "lib_path"), (["store", "uni"], "dir"),     # [bong][2026-12-24] UNI-INDEX (UI-001)
              (["store", "uni", "media"], "worker_python"), (["store", "uni", "media"], "worker"), (["store", "uni", "media"], "dwg2dxf"),
              (["store", "uni", "media", "av"], "worker"), (["store", "uni", "media", "av"], "ffmpeg"),        # [bong][2026-12-24] 3단계
+             (["guard", "volume"], "holidays_dir"),                                              # [bong][2026-12-29] DA-036
              (["web_form"], "holidays_dir"),                                                     # [bong][2026-12-25] DA-026
              (["tools", "extract"], "schema_dir"),                                               # [bong][2026-12-28] DA-031
              (["web", "search"], "upload_dir")]                                                  # [bong][2026-12-24] DA-024
+
+VOLUME_TOOLS = ["get_document", "read_document", "mpower_read"]      # [bong][2026-12-29] 문서 전체를 여는 도구 (DA-036)
 
 # 꼭 있어야 하는 값 (절, 키)
 REQUIRED_KEYS = [("llm", "base_url"), ("llm", "model"), ("embed", "url"), ("embed", "model"), ("embed", "dim"),
@@ -215,6 +219,35 @@ def check_provenance_settings(config:dict)->bool:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-29] 대량 열람 · 근무 시간 밖 확인 (DA-036, [guard.volume])
+# => 켠 줄 알았는데 안 되는 일이 없게, 꺼져 있어도 값이 틀리면 시작하지 않음
+# -out: settings:dict (enabled · daily_reads · count_tools · hours:WorkHours | None · allow_scheduled_off_hours)
+#----------------------------------------------------------------------
+def volume_settings(config:dict)->dict:
+    section = {"enabled": False, "daily_reads": 50, "count_tools": list(VOLUME_TOOLS), "work_hours": "", "work_days": "월-금", "holidays_dir": "",
+               "allow_scheduled_off_hours": False, **config.get("guard", {}).get("volume", {})}
+    for key in ["enabled", "allow_scheduled_off_hours"]:
+        if not isinstance(section[key], bool):
+            raise ConfigError(f'[guard.volume].{key} 는 true · false 여야 함:{section[key]!r}')
+    if type(section["daily_reads"]) is not int or section["daily_reads"] < 0:
+        raise ConfigError(f'[guard.volume].daily_reads 는 0 이상의 정수여야 함:{section["daily_reads"]!r}')
+    count_tools = section["count_tools"]
+    if not isinstance(count_tools, list) or len(count_tools) == 0 or any(name not in VOLUME_TOOLS for name in count_tools):
+        raise ConfigError(f'[guard.volume].count_tools 에는 {" · ".join(VOLUME_TOOLS)} 만 적을 수 있음:{count_tools!r}')
+    for key in ["work_hours", "work_days", "holidays_dir"]:
+        if not isinstance(section[key], str):
+            raise ConfigError(f'[guard.volume].{key} 는 글이어야 함:{section[key]!r}')
+    section["hours"] = None
+    if section["work_hours"].strip() != "":
+        try:
+            section["hours"] = WorkHours(work_hours=section["work_hours"], work_days=section["work_days"], holidays_dir=section["holidays_dir"])
+            section["hours"].holidays_of(date.today().year)         # 올해 표가 깨졌으면 시작할 때 알림
+        except ValueError as e:
+            raise ConfigError(f'[guard.volume].{e}') from None
+    return section
+
+
+#----------------------------------------------------------------------
 # [bong][2026-12-24] 도면 · 사진을 색인하고 찾는지 (UI-001 2단계)
 # -out: media:dict = [store.uni.media] 절 (꺼져 있거나 저장 방식이 uni 가 아니면 None, 켰는데 값이 없으면 ConfigError)
 #----------------------------------------------------------------------
@@ -323,9 +356,12 @@ def _prepare_extract_tool(config:dict):
     # 1) 켰는지
     tools = config.get("tools", {})
     enabled = tools.get("enabled")
+    index = _extract_index_settings(config)             # [bong][2026-12-29] 꺼져 있어도 값이 틀렸으면 알림 (DA-035)
+    if isinstance(tools.get("rag"), dict):
+        tools["rag"].pop("field_filters", None)         # 검색 도구에 조건 인자를 줄지는 아래에서만 정함
     if not isinstance(enabled, list) or EXTRACT_TOOL not in enabled:
         return
-    settings = dict(tools.get(EXTRACT_TOOL, {}))
+    settings = {**tools.get(EXTRACT_TOOL, {}), "index": index}
 
     # 2) 값 검사
     for key, (low, high) in EXTRACT_RANGES.items():
@@ -356,6 +392,29 @@ def _prepare_extract_tool(config:dict):
     settings["output_dir"] = create.get("output_dir")
     settings["can_save"] = "create" in enabled and ".xlsx" in create.get("extensions", [".xlsx"])
     tools[EXTRACT_TOOL] = settings
+    if index["enabled"] and isinstance(tools.get("rag"), dict):
+        tools["rag"]["field_filters"] = True            # [bong][2026-12-29] DA-035
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 뽑은 값을 색인에 저장 · 조건으로 찾기의 설정 [tools.extract.index] (DA-035)
+# -out: {'enabled', 'max_matches', 'off_reason'} => 켰는데 쓸 수 없으면 enabled = False 이고 off_reason 에 까닭
+#----------------------------------------------------------------------
+def _extract_index_settings(config:dict)->dict:
+    section = config.get("tools", {}).get(EXTRACT_TOOL, {}).get("index", {})
+    if not isinstance(section, dict):
+        raise ConfigError("[tools.extract.index] 는 절이어야 함")
+    is_on = section.get("enabled", False)
+    if not isinstance(is_on, bool):
+        raise ConfigError(f'[tools.extract.index].enabled 는 true · false 여야 함:{is_on!r}')
+    max_matches = section.get("max_matches", 200)
+    if isinstance(max_matches, bool) or not isinstance(max_matches, int) or not 1 <= max_matches <= 1000:
+        raise ConfigError(f'[tools.extract.index].max_matches 는 1 ~ 1000 여야 함:{max_matches!r}')
+    off_reason = "" if is_on else "[tools.extract.index].enabled = false"
+    # 색인을 서버에 두면 여러 컴퓨터가 함께 쓰는데 저장한 값은 이 컴퓨터의 파일에 있어 서로 어긋남 => 켜지 않음
+    if is_on and store_backend(config) == "uni" and uni_store_settings(config)["type"] != "sqlite":
+        is_on, off_reason = False, "UNI-INDEX 색인을 서버에 둠 (이 컴퓨터의 파일에 두었을 때만 됨)"
+    return {"enabled": is_on, "max_matches": max_matches, "off_reason": off_reason}
 
 
 #----------------------------------------------------------------------

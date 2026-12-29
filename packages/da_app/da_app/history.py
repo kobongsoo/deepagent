@@ -13,7 +13,7 @@
 import json
 from datetime import datetime
 
-from da_core import ARG_NAMES                       # [bong][2026-12-25] 인자의 화면 이름 (DA-023)
+from da_core import ARG_NAMES, VIOLATION_NAMES                       # [bong][2026-12-25] 인자의 화면 이름 (DA-023)
 
 __all__ = ["run_schema", "call_approval", "find_run", "filter_runs", "format_run", "format_list", "format_candidates",
            "as_json_lines", "MIN_RUN_PREFIX", "STATUS_VALUES"]
@@ -27,6 +27,7 @@ STATUS_VALUES = ["ok", "degraded", "limit", "error"]
 APPROVAL_TEXTS = {"none": "", "approved": "승인(사용자)", "rejected_user": "거절(사용자)",
                   "rejected_no_approver": "거절(승인 불가 실행)", "unknown": "승인 기록 없음"}
 REJECTED_VALUES = ["rejected_user", "rejected_no_approver"]
+ACL_VERDICTS = {"allowed": "허용", "denied": "거부", "unknown": "확인 못 함", "not_indexed": "색인에 없음"}      # [bong][2026-12-29] DA-033
 
 
 #######################################################################################################
@@ -79,9 +80,43 @@ def _extraction_text(call:dict)->str:
     if not isinstance(note, dict) or len(note) == 0:
         return ""
     text = f' · 문서 {note.get("docs", 0)}건'
+    #==============================================================
+    # [bong][2026-12-29] 색인에 저장 · 조건으로 찾기 -out: ' · 문서 5건 · 9칸 저장 · 바꿈 2' | ' · 문서 7건 · 낡음 2 · 모름 1' (DA-035)
+    #==============================================================
+    if note.get("index") == "save":
+        text += f' · {note.get("saved", 0)}칸 저장'
+    for key, title in [("replaced", "바꿈"), ("skipped", "저장 안 함"), ("stale", "낡음"), ("unknown", "모름")]:
+        if note.get(key, 0) > 0:
+            text += f' · {title} {note[key]}'
     for key, title in [("ok", "맞음"), ("check", "확인 필요"), ("missing", "찾지 못함"), ("failed", "읽기 실패")]:
         if note.get(key, 0) > 0:
             text += f' · {title} {note[key]}'
+    return text
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] 열람 확인 판정 (DA-036) -out: ' · 열람 51/50 허락' | ' · 근무 시간 밖(02:14) 거절' (묻지 않았으면 '')
+#----------------------------------------------------------------------
+def _volume_text(call:dict)->str:
+    volume = call.get("volume")
+    if not isinstance(volume, dict) or len(volume) == 0:
+        return ""
+    decisions = {"approved": "허락", "rejected_user": "거절", "rejected_no_approver": "물을 수 없어 거절"}
+    decision = decisions.get(volume.get("decision"), "?")
+    if volume.get("reason") == "off_hours":
+        return f' · 근무 시간 밖({str(volume.get("at", ""))[11:16]}) 열람 {decision}'
+    if volume.get("reason") == "count_failed":
+        return f' · 열람 수 확인 못 함 {decision}'
+    return f' · 열람 {volume.get("count", "?")}/{volume.get("limit", "?")} {decision}'
+
+
+# [bong][2026-12-29] 권한 진단 한 줄 -out: '권한 진단 3건 · 허용 1 · 거부 1 · 색인에 없음 1' (DA-033)
+def _acl_check_text(row:dict)->str:
+    verdicts = [checked.get("verdict") for checked in row.get("rows") or []]
+    text = f'권한 진단 {len(verdicts)}건'
+    for verdict, title in ACL_VERDICTS.items():
+        if verdict in verdicts:
+            text += f' · {title} {verdicts.count(verdict)}'
     return text
 
 
@@ -146,8 +181,9 @@ def find_run(rows:list[dict], prefix:str)->tuple[dict | None, list[dict]]:
 # -option : rejected = True 이면 거절이 있는 실행만, limit = 몇 개까지 (0 이면 모두)
 #----------------------------------------------------------------------
 # [bong][2026-12-21] -option : schedule = 'sch_01' 이면 그 예약의 실행만 (DA-011)
+# [bong][2026-12-29] -option : volume = True 면 열람 확인이 있었던 실행만 (DA-036)
 def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejected:bool=False, limit:int=20,
-                schedule:str="", source:str="")->list[dict]:      # [bong][2026-12-23] source = 'mcp' 면 그 출처의 실행만 (DA-017)
+                schedule:str="", source:str="", volume:bool=False)->list[dict]:      # [bong][2026-12-23] source = 'mcp' 면 그 출처의 실행만 (DA-017)
     picked:list = []
     for row in rows:
         time_text = str(row.get("time", ""))
@@ -165,6 +201,8 @@ def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejec
         if schedule != "" and row.get("schedule_id") != schedule:
             continue
         if source != "" and row.get("source") != source:
+            continue
+        if volume and all(_volume_text(call) == "" for call in _tool_calls(row)):
             continue
         picked.append(row)
 
@@ -249,6 +287,16 @@ def format_run(row:dict, uses:list[dict])->str:
         lines.append(f'상품 비교 · 그림 {compare.get("images", "?")}장 · 상품 {compare.get("products", "?")}개 · 끝난 까닭 {compare.get("end", "?")}')
         return "\n".join(lines)
 
+    # [bong][2026-12-29] 권한 진단 (DA-033)
+    if row.get("kind") == "acl_check":
+        lines.append(_acl_check_text(row))
+        for checked in row.get("rows") or []:
+            latency = checked.get("latency_sec")
+            latency_text = f' · {latency:.2f}초' if isinstance(latency, (int, float)) else ""
+            code_text = f' ({checked["error_code"]})' if checked.get("error_code") else ""
+            lines.append(f'   {checked.get("id", "?")}  {ACL_VERDICTS.get(checked.get("verdict"), "?")}{code_text} · 확인 {str(checked.get("checked_at", ""))[11:19]}{latency_text}')
+        return "\n".join(lines)
+
     # 2) 도구 호출 차례 (하위 에이전트는 들여 씀)
     calls = _tool_calls(row)
     if len(calls) == 0:
@@ -261,6 +309,11 @@ def format_run(row:dict, uses:list[dict])->str:
             mark = f'✗ {APPROVAL_TEXTS[approval]}'
         elif call.get("reason") == "not_in_recipe":     # [bong][2026-12-23] 돌지 않은 호출 (DA-013)
             mark = "✗ 레시피에 없는 도구라 실행 안 함"
+        elif call.get("reason") == "policy_constraint":     # [bong][2026-12-29] 정책의 인자 제약을 어긴 호출 (DA-034)
+            violations = [VIOLATION_NAMES.get(violation, str(violation)) for violation in call.get("violations") or []]
+            mark = f'✗ 정책으로 거부({" · ".join(violations)})'
+        elif call.get("reason") == "volume_rejected":       # [bong][2026-12-29] 열람 확인을 거절한 뒤의 호출 (DA-036)
+            mark = "✗ 열람 확인을 받지 못해 실행 안 함"
         else:
             mark = "✓" if call.get("ok", True) else "✗ 실패"
             mark += f' {_seconds(call.get("elapsed_sec"))}'
@@ -268,6 +321,7 @@ def format_run(row:dict, uses:list[dict])->str:
                 mark += f' · {APPROVAL_TEXTS[approval]}'
         mark += _grade_text(call)                       # [bong][2026-12-23] DA-015
         mark += _provenance_text(call)                  # [bong][2026-12-25] DA-023
+        mark += _volume_text(call)                      # [bong][2026-12-29] DA-036
         mark += _extraction_text(call)                  # [bong][2026-12-28] DA-031
         args = call.get("args", [])
         arg_names = list(args) if isinstance(args, (list, dict)) else []       # 값은 save_text 일 때만 있음 => 이름만 보임
@@ -330,9 +384,13 @@ def format_list(rows:list[dict])->str:
                 name += "✗거절"
             elif call.get("reason") == "not_in_recipe":
                 name += "✗레시피밖"
+            elif call.get("reason") == "policy_constraint":
+                name += "✗정책"
+            elif call.get("reason") == "volume_rejected":
+                name += "✗열람확인"
             elif not call.get("ok", True):
                 name += "✗"
-            names.append(name)
+            names.append(name + _volume_text(call))
         tools_text = " · ".join(names) if len(names) > 0 else "-"
         if isinstance(row.get("guide"), dict):          # [bong][2026-12-25] DA-025
             tools_text = f'화면 안내 {row["guide"].get("app", "?")} {row["guide"].get("steps", "?")}단계 · {row["guide"].get("end", "?")}'
@@ -342,6 +400,8 @@ def format_list(rows:list[dict])->str:
             tools_text = f'화면 레시피 {row["web_form"].get("steps_done", "?")}/{row["web_form"].get("steps_total", "?")}단계 · {row["web_form"].get("end", "?")}'
         if isinstance(row.get("compare"), dict):        # [bong][2026-12-25] DA-027
             tools_text = f'상품 비교 그림 {row["compare"].get("images", "?")}장 상품 {row["compare"].get("products", "?")}개 · {row["compare"].get("end", "?")}'
+        if row.get("kind") == "acl_check":              # [bong][2026-12-29] DA-033
+            tools_text = _acl_check_text(row)
         count_text = f'{len(names)}도구'
         lines.append(f'{_short_time(row.get("time", ""))}  {str(row.get("status", "?")):<8} {count_text:<5} '
                      f'{str(row.get("run_id", "?"))[:12]}  {tools_text}')

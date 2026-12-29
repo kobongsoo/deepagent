@@ -17,6 +17,11 @@ class MpowerToolBlock(ToolBlock):
                                 ToolSpec(name="mpower_search", for_subagents=False),
                                 ToolSpec(name="mpower_read", for_subagents=False)])
 
+    # [bong][2026-12-29] 여는 문서를 가리키는 글 (DA-036)
+    def document_key(self, tool_name:str, args:dict)->str:
+        # 파일 번호는 커넥터가 (폴더, 파일) 로 만든 값이라 같은 파일이면 늘 같음
+        return str(args.get("file") or "").strip().strip("[]") if tool_name == "mpower_read" else ""
+
     def prompt_rules(self)->str:
         # 비워 둠 => 시스템 프롬프트에 한 줄만 더해도 다른 질문에서 도구를 덜 부르는 일이 있었다 (DA-004 측정)
         return ""

@@ -5,20 +5,22 @@ import asyncio
 import io
 import json
 import os
+import sqlite3
 import sys
 import wave
+from datetime import date
 
 import httpx
 
-from da_adapters import VllmEmbedder
+from da_adapters import VllmEmbedder, VolumeStore
 from da_core import PortError
 
 from .app import App
-from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, av_settings, media_settings, store_backend
+from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, av_settings, media_settings, store_backend, volume_settings
 from .grade_setup import check_grade_server
 from .memory_file import load_memory, memory_path, memory_settings
 from .mpower_setup import check_text_stays_inside
-from .policy import policy_report
+from .policy import constraint_lines, policy_report
 
 __all__ = ["run_doctor", "check_search_servers"]
 
@@ -126,7 +128,9 @@ async def _check_extract(app:App)->str:
         if loaded.info.name == "extract":
             names = " · ".join(loaded.block.schemas)
             saves = "엑셀 저장 됨" if loaded.block.can_save else "엑셀 저장 꺼짐 ([tools.create])"
-            return f'칸 목록 {len(loaded.block.schemas)}개{f" ({names})" if names else ""} · {saves}'
+            index = app.config["tools"]["extract"]["index"]         # [bong][2026-12-29] DA-035
+            index_text = "색인에 저장 · 조건으로 찾기 켜짐" if index["enabled"] else f'색인에 저장 꺼짐 ({index["off_reason"]})'
+            return f'칸 목록 {len(loaded.block.schemas)}개{f" ({names})" if names else ""} · {saves} · {index_text}'
     return "꺼짐"
 
 
@@ -187,6 +191,30 @@ async def check_search_servers(app:App)->list[dict]:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-29] 대량 열람 확인 한 줄 (DA-036 FR-011) => 문턱 · 근무 시간 · 오늘 수 · 세기 시작한 때 · 잠김
+#----------------------------------------------------------------------
+def _volume_row(app:App)->dict:
+    settings = volume_settings(app.config)
+    report = policy_report(app.config)
+    is_locked = report is not None and any(key.startswith("guard.volume.") for key in report.locked)
+    locked_text = " · 관리자 정책으로 잠김" if is_locked else ""
+    row:dict = {"name": "대량 열람 확인", "ok": True, "detail": f'꺼짐 ([guard.volume].enabled){locked_text}'}
+    if not settings["enabled"]:
+        return row
+    limit_text = f'하루 {settings["daily_reads"]}건' if settings["daily_reads"] > 0 else "하루 수는 보지 않음"
+    hours_text = f'근무 {settings["hours"].text}' if settings["hours"] is not None else "근무 시간은 보지 않음"
+    try:
+        store = VolumeStore(folder=app.config.get("trace", {}).get("dir", "logs"))
+        count, created_at = store.summary(day=date.today().isoformat())
+        count_text = f'오늘 {count}건' + (f' ({created_at[:16].replace("T", " ")} 부터 셈)' if created_at != "" else " (아직 센 적 없음)")
+    except (sqlite3.Error, OSError) as e:
+        row["ok"] = False
+        count_text = f'오늘 수를 읽지 못함 ({type(e).__name__}) — 문서를 열 때마다 확인을 물음'
+    row["detail"] = f'켜짐 · {limit_text} · {hours_text} · {count_text}{locked_text}'
+    return row
+
+
+#----------------------------------------------------------------------
 # [bong][2026-12-23] 관리자 정책 한 줄 (DA-014) => 무엇이 잠겼고 어떤 사용자 값이 무시됐는지
 # -out: {"name", "ok", "detail", "policy": 잠금 보고 | None}
 #----------------------------------------------------------------------
@@ -204,6 +232,8 @@ def _policy_row(config:dict)->dict:
         lines.append("빠진 도구: " + ", ".join(f'{item["name"]} ({item["reason"]})' for item in report.removed_tools))
     if len(report.removed_roots) > 0:
         lines.append("빠진 읽기 폴더: " + ", ".join(f'{item["path"]} ([{item["section"]}])' for item in report.removed_roots))
+    for tool, text in constraint_lines(config).items():        # [bong][2026-12-29] DA-034
+        lines.append(f'{tool} {text}')
     for warning in report.warnings:
         lines.append(f'주의: {warning}')
     return {"name": "관리자 정책", "ok": True, "detail": "\n      ".join(lines), "policy": report.as_dict()}
@@ -325,6 +355,7 @@ async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     if len(left_names) > 0:
         rows.append({"name": "평가용 환경변수", "ok": True, "detail": f'주의: 켜져 있음 — 설정의 모델 대신 이 값을 씁니다 ({", ".join(left_names)})'})
 
+    rows.append(_volume_row(app))                       # [bong][2026-12-29] DA-036
     rows.append(_policy_row(app.config))                # [bong][2026-12-23] DA-014 FR-011
 
     detail = "외부로 보내지 않음"
