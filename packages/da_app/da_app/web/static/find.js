@@ -295,8 +295,12 @@ async function loadPreview(frame, mediaId, title) {
 
 // [bong][2026-12-29] 채팅의 답 · 근거 칸에 도면 · 사진 미리보기 (FR-025)
 // -in : box = 그림을 넣을 칸, docIds = 문서 번호들, isAnswer = 답 아래면 true (제목이 보이고, 누르면 근거 칸이 열림)
-async function showPictures(box, docIds, isAnswer) {
-  const query = docIds.map(function (docId) { return "doc_id=" + encodeURIComponent(docId); }).join("&");
+// [bong][2026-12-29] -option : times = {문서 번호: 찾은 시간}, shown = 근거 칸의 글 · 본 시간 (동영상을 재생해도 남게) (FR-027)
+async function showPictures(box, docIds, isAnswer, times, shown) {
+  const query = docIds.map(function (docId) {
+    const at = times ? times[docId] : null;
+    return "doc_id=" + encodeURIComponent(docId) + "&at=" + (at === null || at === undefined ? "" : at);
+  }).join("&");
   const response = await api("GET", "/api/search/pictures?" + query).catch(function () { return { status: 0, data: {} }; });
   const documents = response.status === 200 ? response.data.documents : [];
   if (documents.length === 0) {                                                // 글 문서뿐이거나 찾기가 꺼짐
@@ -315,8 +319,16 @@ async function showPictures(box, docIds, isAnswer) {
       card.appendChild(caption);
     }
     box.appendChild(card);
+    // [bong][2026-12-29] 동영상 => 장면을 누르면 근거 칸에서 그 시간부터 재생
+    const isVideo = doc.kind === "video";
+    const hit = { doc_id: doc.doc_id, title: doc.title, kind: doc.kind, start_ms: doc.is_found ? doc.start_ms : null, end_ms: doc.is_found ? doc.end_ms : null,
+                  text: shown ? shown.text : "", looked_ms: shown ? shown.looked_ms : undefined };
+    if (isVideo) {
+      const label = (doc.is_found ? "찾은 장면 " : "첫 장면 ") + clock(doc.start_ms) + " ~ " + clock(doc.end_ms) + " — 누르면 여기부터 재생";
+      card.insertBefore(make("div", "ev-place", label), frames);
+    }
     for (const mediaId of doc.pictures) {
-      const frame = make("div", "picture-frame");
+      const frame = isVideo ? button("", "picture-frame", function () { playAt(hit, doc.start_ms); }) : make("div", "picture-frame");
       frames.appendChild(frame);
       await loadPreview(frame, mediaId, doc.title);
     }
@@ -462,7 +474,8 @@ async function showScene(hit, startMs) {
   const box = make("div", "ev-scene");
   evidenceBody.appendChild(box);
   let scene = { media_id: hit.media_id, start_ms: hit.start_ms, end_ms: hit.end_ms };
-  if (!hit.media_id) {
+  const isMine = hit.media_id && startMs >= hit.start_ms && startMs < hit.end_ms;      // 다른 시간을 누르면 그 시간의 장면으로
+  if (!isMine) {
     const path = "/api/search/scene?doc_id=" + encodeURIComponent(hit.doc_id) + "&at_ms=" + Math.max(Math.floor(startMs), 0);
     const response = await api("GET", path).catch(function () { return { status: 0, data: {} }; });
     scene = response.status === 200 ? response.data : {};
@@ -472,7 +485,7 @@ async function showScene(hit, startMs) {
     box.remove();
     return;
   }
-  box.appendChild(make("div", "ev-place", (hasTime(hit) ? "찾은 장면 " : "첫 장면 ") + clock(scene.start_ms) + " ~ " + clock(scene.end_ms) + " — 누르면 여기부터 재생"));
+  box.appendChild(make("div", "ev-place", (hasTime(hit) || startMs > 0 ? "찾은 장면 " : "첫 장면 ") + clock(scene.start_ms) + " ~ " + clock(scene.end_ms) + " — 누르면 여기부터 재생"));
   const frame = button("", "picture-frame", function () { playAt(hit, scene.start_ms); });
   box.appendChild(frame);
   await loadPreview(frame, scene.media_id, hit.title);

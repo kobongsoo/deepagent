@@ -174,12 +174,15 @@ class Evidence(BaseModel):
     section_path:str = ""
     page:int | None = None
     looked_ms:list[int] = []            # [bong][2026-12-27] 동영상에서 모델이 본 장면의 시간들 (DA-030, 없으면 기록 · JSON 에 칸 없음)
+    found_ms:int | None = None          # [bong][2026-12-29] 동영상 · 녹음에서 찾은 자리의 시간 (DA-024 FR-027, 없으면 칸 없음)
 
     @model_serializer(mode="wrap")
     def _hide_empty_looks(self, handler):
         row = handler(self)
         if len(self.looked_ms) == 0:
             row.pop("looked_ms", None)
+        if self.found_ms is None:
+            row.pop("found_ms", None)
         return row
 
 

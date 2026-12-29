@@ -1029,6 +1029,7 @@ class Commands:
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
             desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder, parser=self.app.parser)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
             hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, shows_pictures=desk.can_show_pictures())      # [bong][2026-12-29] FR-025
+            hub.find_named = desk.named_in              # [bong][2026-12-29] 답에 이름만 적힌 도면 · 동영상 (FR-027)
             # [bong][2026-12-24] 레시피 에이전트 => 대화 · 근거 · 모델 호출 자리를 보통 에이전트와 함께 씀 (DA-013 2단계)
             def make_recipe_agent(recipe):
                 agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, recipe=recipe,

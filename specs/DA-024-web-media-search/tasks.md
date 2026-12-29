@@ -48,3 +48,5 @@
 - [x] T028 채팅의 도면 · 사진 미리보기 (FR-025) — web/desk.py · media_routes.py · session.py · static/{app,find}.js · da_agent/{agent,guard}.py · tests/test_web_media.py · test_agent.py. 실제 모델로 그림 요청 7번 모두 맞는 파일. 지시문에만 적었을 때는 그림이 붙는데도 "띄워 드릴 수는 없습니다" 라고 답해, 질문 바로 뒤에 안내를 붙임
 - [x] T029 찾기 탭 근거 칸의 미리보기 · 동영상 장면 (FR-026) — web/desk.py · static/find.js
 - [ ] T030 (하지 않음, 필요하면) 큰 그림 저장 · 문서 번호로 그림 목록 받기 — UNI-INDEX 를 고치고 다시 색인해야 함
+- [x] T031 채팅의 동영상 장면 · 이름만 적힌 파일의 미리보기 (FR-027) — da_core/contracts.py(Evidence.found_ms) · da_tool_document/media_block.py · web/{desk,evidence,session,media_routes}.py · static/{app,find}.js · schedule/runner.py. 안전장치 9개를 하나씩 빼면 모두 시험이 잡음
+- [x] T032 [새 대화]를 누르자마자 보낸 질문이 사라지던 것 — static/app.js. 새 대화를 만드는 동안은 보내지 않고 적은 글은 그대로 둠

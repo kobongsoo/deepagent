@@ -494,7 +494,8 @@ async def test_picture_rule_only_on_web(setup):
 async def test_picture_notice(setup):
     from da_agent.guard import PICTURE_NOTICE
     for question, shows_pictures, has_notice in [("캐드화면을 보여줄수 있어?", True, True), ("캐드화면을 보여줄수 있어?", False, False),
-                                                 ("숙박비 규정 보여줘", True, False), ("도면 있어?", True, False)]:
+                                                 ("숙박비 규정 보여줘", True, False), ("도면 있어?", True, False),
+                                                 ("코끼리 영상 보여줘", True, True)]:
         agent = setup.agent(AIMessage(content="네"), shows_pictures=shows_pictures)
         await agent.ask(question)
         assert (PICTURE_NOTICE in str(setup.model.seen[0]["messages"][-1].content)) is has_notice, question

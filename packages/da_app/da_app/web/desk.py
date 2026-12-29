@@ -50,7 +50,8 @@ PARSE_TIMEOUT_SEC = 180                 # [bong][2026-12-28] 파싱 보기가 �
 MAX_PARSE_CHUNKS = 200                  # 파싱 보기가 한 번에 보낼 청크 수의 상한
 MAX_FILE_ROWS = 300                     # [bong][2026-12-29] 폴더를 열었을 때 보일 파일 수의 상한
 # [bong][2026-12-29] 채팅의 미리보기 그림 (FR-025)
-PICTURE_KINDS = ["cad", "cad3d", "image"]       # 미리보기가 있는 것 (동영상 장면은 본 시간 단추가 따로 있음, DA-030)
+PICTURE_KINDS = ["cad", "cad3d", "image", "video"]      # 미리보기가 있는 것 ([bong][2026-12-29] 동영상은 찾은 시간의 장면 하나, FR-027)
+MIN_NAME_CHARS = 4                              # 답에서 찾을 파일 이름의 길이 => '도면' 같은 보통 말과 헷갈리지 않게
 MAX_PICTURE_DOCS = 3                            # 답 하나에 그림을 붙일 문서 수
 MAX_SCENES = 1000                               # 동영상 하나에서 살펴볼 장면 수 (FR-026)
 MAX_PICTURES = 6                                # 문서 하나에서 보일 그림 수 (3D 는 3장, 여러 장짜리 그림도 있음)
@@ -361,7 +362,8 @@ class MediaDesk:
     def can_show_pictures(self)->bool:
         return self.off_reason == "" and self.media is not None
 
-    async def pictures(self, doc_ids:list[str])->list[dict]:
+    # [bong][2026-12-29] -option : times = 문서마다 보일 시간 [None, 16000] (동영상만 씀, 없으면 첫 장면)
+    async def pictures(self, doc_ids:list[str], times:list[int | None]=())->list[dict]:
         self.check_on()
         if not self.can_show_pictures():
             return []
@@ -374,6 +376,13 @@ class MediaDesk:
 
         async def find(doc_id:str)->dict:
             document = documents[doc_id]
+            if document["kind"] == "video":
+                position = doc_ids.index(doc_id)
+                at_ms = times[position] if position < len(times) else None
+                scene = await self.scene(doc_id=doc_id, at_ms=at_ms or 0)
+                pictures = [] if scene["media_id"] is None else [scene["media_id"]]
+                return {"doc_id": doc_id, "title": document["title"], "kind": "video", "pictures": pictures,
+                        "start_ms": scene["start_ms"], "end_ms": scene["end_ms"], "is_found": at_ms is not None}
             answer = await self.store.call("search", {"query": document["title"], "top_k": 1, "groups": self.groups, "kinds": [document["kind"]],
                                                       "doc_ids": [doc_id], "media_top_k": MAX_PICTURES, "media_per_doc": MAX_PICTURES})
             hits = [hit for hit in answer["media_hits"] + answer["model_hits"] if hit["doc_id"] == doc_id and hit["has_preview"]]
@@ -383,6 +392,24 @@ class MediaDesk:
         except PortError as e:
             raise DeskError(f'미리보기를 찾지 못했습니다: {e}', status=502) from e
         return [row for row in rows if len(row["pictures"]) > 0]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-29] 답에 이름이 적힌, 색인한 도면 · 사진 · 동영상 (FR-027) => 모델이 번호를 빼고 이름만 적어도 그림을 붙이려고
+    # -in : text = 답 글
+    # -out: [{'doc_id', 'title'}] (답에 적힌 차례, 볼 수 있는 문서만)
+    #------------------------------------------------------------------
+    async def named_in(self, text:str)->list[dict]:
+        if not self.can_show_pictures():
+            return []
+        found:list = []
+        for row in (await self._documents()).values():
+            if row["kind"] not in PICTURE_KINDS or len(row["title"]) < MIN_NAME_CHARS:
+                continue
+            # 다른 이름의 일부면 아님 ('도면_1' 이 '도면_10' 에 걸리지 않게). 뒤에 붙은 조사는 괜찮음
+            match = re.search(r"(?<!\w)" + re.escape(row["title"]) + r"(?![0-9A-Za-z_])", text)
+            if match is not None:
+                found.append((match.start(), row["doc_id"], row["title"]))
+        return [{"doc_id": doc_id, "title": title} for _, doc_id, title in sorted(found)]
 
     #------------------------------------------------------------------
     # [bong][2026-12-29] 동영상의 그 시간 장면 (FR-026) => 말로 찾은 결과에는 그림 번호가 없어, 그 동영상 안에서만 찾아 시간이 맞는 것을 고름

@@ -76,7 +76,12 @@ def media_routes(desk, read_json)->list[Route]:
 
     # [bong][2026-12-29] GET /api/search/pictures?doc_id=d_…&doc_id=d_… — 답의 근거 가운데 도면 · 사진의 그림 번호들 (FR-025)
     async def pictures(request:Request):
-        return JSONResponse({"documents": await desk.pictures(request.query_params.getlist("doc_id")[:50])})
+        # [bong][2026-12-29] at = 문서와 같은 차례의 시간. 비면 첫 장면 (FR-027)
+        times:list = []
+        for at_text in request.query_params.getlist("at")[:50]:
+            is_time = at_text.isascii() and at_text.isdigit() and len(at_text) <= 10
+            times.append(int(at_text) if is_time else None)
+        return JSONResponse({"documents": await desk.pictures(request.query_params.getlist("doc_id")[:50], times=times)})
 
     # [bong][2026-12-29] GET /api/search/scene?doc_id=d_…&at_ms=38000 — 동영상의 그 시간 장면 (FR-026)
     async def scene(request:Request):

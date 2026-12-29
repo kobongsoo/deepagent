@@ -110,7 +110,8 @@ def format_result_md(item:dict, result:AgentResult, started:datetime, recipe=Non
         line = f'- [{evidence.doc_id}] {evidence.title}'
         if place:
             line += f' > {place}'
-        lines.append(line)
+        if line not in lines:                           # [bong][2026-12-29] 같은 동영상을 두 시간에서 찾으면 근거가 둘 => 한 번만 적음
+            lines.append(line)
     return "\n".join(lines) + "\n"
 
 

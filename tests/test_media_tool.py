@@ -9,7 +9,7 @@ import pytest
 
 from da_app.app import App
 from da_app.config import av_settings, load_config, media_settings
-from da_core import BlockContext, ConfigError, FileIndexState, MediaHit, MediaResult, PortError, SearchHit, SimilarResult, canonical_path, time_range
+from da_core import RUN_SCOPE, BlockContext, ConfigError, Evidence, FileIndexState, MediaHit, MediaResult, PortError, RunScope, SearchHit, SimilarResult, canonical_path, time_range
 from da_tool_document import MediaToolBlock
 
 
@@ -84,6 +84,22 @@ def test_find_media_shows_time(tools, search):
     text = run(tools["find_media"], query="배관 누수")
     assert "[d_1] 회의 · 3분 20초 ~ 3분 50초" in text and "1시간 1분 40초 ~ 1시간 2분 0초" in text and "말하거나 적힌 글" in text
     assert "[d_2] 현장 (동영상 · mp4) 0분 5초 ~ 0분 9초 장면" in text
+
+
+# [bong][2026-12-29] 찾은 시간이 근거에 남음 => 채팅의 근거 칸이 그 장면을 보임 (DA-024 FR-027)
+async def test_found_time_is_kept(tools, search):
+    video = MediaHit(doc_id="d_2", title="현장", path="/문서/현장.mp4", kind="video", format="mp4", score=0.5, start_ms=5000, end_ms=9000)
+    search.media = MediaResult(hits=[SearchHit(chunk_id="d_2:0", doc_id="d_2", title="현장", text="이름"),
+                                     SearchHit(chunk_id="d_1:3", doc_id="d_1", title="회의", text="배관", start_ms=3000, end_ms=4000)],
+                               media_hits=[video, video.model_copy(update={"start_ms": 70000, "end_ms": 90000}), hit(3)])
+    scope = RunScope()
+    token = RUN_SCOPE.set(scope)
+    try:
+        await tools["find_media"].ainvoke({"query": "배관"})
+    finally:
+        RUN_SCOPE.reset(token)
+    assert {(row.doc_id, row.found_ms) for row in scope.evidence} == {("d_1", 3000), ("d_2", 5000), ("d_3", None)}     # 가장 앞의 것, 이름으로 찾은 줄에도
+    assert "found_ms" not in Evidence(doc_id="d_3").model_dump() and Evidence(doc_id="d_2", found_ms=0).model_dump()["found_ms"] == 0
 
 
 def test_time_range():

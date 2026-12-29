@@ -323,6 +323,14 @@ async def test_run_records_connection_error(runner_setup):
     assert s.recorder.rows[0][2] == "sch_01"
 
 
+# [bong][2026-12-29] 같은 동영상을 두 시간에서 찾아도 근거는 한 줄
+def test_format_result_md_same_evidence_once():
+    evidence = [Evidence(doc_id="d_1", title="동물원", found_ms=0), Evidence(doc_id="d_1", title="동물원", found_ms=9000), Evidence(doc_id="d_1", title="동물원", section_path="3절")]
+    text = format_result_md(item={"id": "sch_02", "question": "q", "every": "매일 09:00"}, result=AgentResult(answer="a", evidence=evidence),
+                            started=datetime(2026, 12, 21, 9, 0, tzinfo=KST))
+    assert text.count("- [d_1] 동물원") == 2 and "> 3절" in text
+
+
 def test_format_result_md_without_evidence():
     item = {"id": "sch_02", "question": "q", "every": "매일 09:00"}
     text = format_result_md(item=item, result=AgentResult(answer="a", citation_ok=False, bad_citations=["d_x"]),

@@ -209,6 +209,35 @@ async def test_looked_times_are_joined(setup):
     assert tab.evidence["d_0123456789abcdef"]["looked_ms"] == [1600, 4800, 9000]
 
 
+# [bong][2026-12-29] 찾은 시간과 이름만 적힌 파일이 답 아래 미리보기로 감 (DA-024 FR-027)
+class FoundAgent(DownAgent):
+    async def ask(self, question, session_id=""):
+        doc_id = "d_0123456789abcdef"
+        evidence = [Evidence(doc_id=doc_id, title="동물원", found_ms=16000), Evidence(doc_id=doc_id, title="동물원")]
+        return AgentResult(session_id="s1", run_id="x", answer=f'동물원 [{doc_id}] 과 현장배치도', evidence=evidence)
+
+
+async def test_found_time_and_named_files(setup):
+    async def named(text):
+        assert "현장배치도" in text
+        return [{"doc_id": "d_1111111111111111", "title": "현장배치도"}, {"doc_id": "d_0123456789abcdef", "title": "동물원"}]
+
+    async def broken(_text):
+        raise RuntimeError("색인 닫힘")
+    for find_named, expected in [(named, ["d_0123456789abcdef", "d_1111111111111111"]), (broken, ["d_0123456789abcdef"]), (None, ["d_0123456789abcdef"])]:
+        hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: "")
+        hub.agent = FoundAgent()
+        hub.find_named = find_named
+        tab = hub.new_tab()
+        hub.start_ask(tab=tab, question="영상 보여줘")
+        data = (await collect(tab, until="answer"))[-1]["data"]
+        assert data["picture_docs"] == expected
+        assert data["picture_times"] == {doc_id: 16000 if doc_id.startswith("d_0") else None for doc_id in expected}      # 시간 없는 근거가 뒤에 와도 남음
+        assert tab.evidence["d_0123456789abcdef"]["title"] == "동물원"
+        if find_named is named:
+            assert tab.evidence["d_1111111111111111"]["title"] == "현장배치도"                                          # 그림 아래 이름을 누르면 열림
+
+
 async def test_mpower_connection_change_starts_new_conversation(setup):
     hub = WebHub(approval_timeout_sec=30, recorder=setup.recorder, connection_of=lambda: setup.connection)
     hub.agent = DownAgent()
@@ -307,6 +336,10 @@ async def test_evidence_kinds(setup):
 
     shown = await read_evidence({"doc_id": "m_0123456789abcdef", "title": "기획안", "section_path": "내 문서함"})
     assert (shown["kind"], shown["text"]) == ("m", "") and "원문을 보여 주지 않습니다" in shown["note"]
+
+    # [bong][2026-12-29] 동영상에서 찾은 시간 · 없으면 모델이 본 첫 장면 (DA-024 FR-027)
+    for more, expected in [({"found_ms": 0}, 0), ({"found_ms": 5000, "looked_ms": [1600]}, 5000), ({"looked_ms": [1600, 4800]}, 1600), ({}, None)]:
+        assert (await read_evidence({"doc_id": doc_id, "title": "출장비", **more})).get("found_ms") == expected
 
     # 권한이 없는 문서 => 글 없음
     other_groups = make_evidence_reader(doc_search=setup.retriever, groups=["인사팀"])

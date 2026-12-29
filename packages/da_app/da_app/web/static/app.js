@@ -295,7 +295,7 @@ function showAnswer(data, isError) {
   if (data.picture_docs && data.picture_docs.length > 0) {
     const pictures = make("div", "answer-pictures");
     turn.body.appendChild(pictures);
-    showPictures(pictures, data.picture_docs, true);
+    showPictures(pictures, data.picture_docs, true, data.picture_times);
   }
 
   // 상태 · 걸린 시간
@@ -508,14 +508,14 @@ async function showEvidence(docId, button) {
   }
   if (place) evidenceBody.appendChild(make("div", "ev-place", place));
   if (shown.note) evidenceBody.appendChild(make("div", "ev-note", shown.note));
-  // [bong][2026-12-29] 도면 · 사진이면 글 위에 미리보기 (DA-024 FR-025)
-  if (shown.kind === "d" && !shown.note) {
+  // [bong][2026-12-29] 도면 · 사진 · 동영상이면 글 위에 미리보기 (DA-024 FR-025 · FR-027)
+  if (shown.kind === "d") {                            // 글을 못 열어도 그림은 보임 (볼 수 있는 문서인지는 서버가 다시 확인)
     const pictures = make("div", "ev-pictures");
     evidenceBody.appendChild(pictures);
-    showPictures(pictures, [shown.doc_id], false);
+    showPictures(pictures, [shown.doc_id], false, { [shown.doc_id]: shown.found_ms }, shown);
   }
   if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
-  if (shown.looked_ms) showLooked({ doc_id: shown.doc_id, title: shown.title, text: shown.text, looked_ms: shown.looked_ms });      // [bong][2026-12-27] DA-030
+  if (shown.looked_ms) showLooked({ kind: "video", doc_id: shown.doc_id, title: shown.title, text: shown.text, looked_ms: shown.looked_ms });      // [bong][2026-12-27] DA-030
 }
 
 function closeEvidence() {
@@ -663,7 +663,7 @@ recipeBox.addEventListener("change", function () {
 async function sendQuestion() {
   const question = questionBox.value.trim();
   const recipe = recipeBox.value;                      // [bong][2026-12-24] '' = 보통 질문 (DA-013)
-  if ((question === "" && recipe === "") || isBusy || sessionId === "") return;
+  if ((question === "" && recipe === "") || isBusy || isStartingChat || sessionId === "") return;
   const chosen = recipes.find(function (item) { return item.name === recipe; });
   if (chosen !== undefined && chosen.error !== "") {    // [bong][2026-12-27] 까닭은 목록 옆에 이미 보임. 적은 글은 지우지 않음
     showRecipeHint();
@@ -725,11 +725,15 @@ async function start() {
 //----------------------------------------------------------------------
 const welcomeBox = logBox.querySelector(".welcome");   // 첫 안내 => 새 대화에서 다시 보임
 
+let isStartingChat = false;                            // [bong][2026-12-29] 새 대화를 만드는 중 => 이때 보낸 질문은 곧 지울 옛 대화로 가서 사라졌음
+
 async function startNewChat() {
-  if (isBusy || sessionId === "") return;
+  if (isBusy || isStartingChat || sessionId === "") return;
   const oldSessionId = sessionId;
   newChatButton.disabled = true;
+  isStartingChat = true;
   await start();
+  isStartingChat = false;
   newChatButton.disabled = false;
   if (sessionId === oldSessionId) return;              // 만들지 못함 => 앞 대화를 그대로 둠 (이유는 위쪽에 보임)
   currentTurn = null;

@@ -65,6 +65,12 @@ def make_evidence_reader(doc_search, groups:list[str])->Callable[[dict], Awaitab
         if len(looked_ms) > 0:
             shown["looked_ms"] = looked_ms
             shown["section_path"] = ""                  # 같은 시간들이 단추로 보이므로 글로는 적지 않음
+        # [bong][2026-12-29] 동영상에서 찾은 시간 => 화면이 그 장면을 보임. 찾은 시간이 없으면 모델이 본 첫 장면 (DA-024 FR-027)
+        found_ms = evidence.get("found_ms")
+        if found_ms is None and len(looked_ms) > 0:
+            found_ms = looked_ms[0]
+        if found_ms is not None:
+            shown["found_ms"] = found_ms
         return shown
 
     return read_evidence

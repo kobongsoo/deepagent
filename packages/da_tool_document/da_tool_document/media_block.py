@@ -213,6 +213,12 @@ class MediaToolBlock(ReadToolBlock):
         if len(result.hits) == 0 and len(result.media_hits) == 0 and len(result.model_hits) == 0:
             return "색인한 도면 · 사진 · 녹음 · 동영상 가운데 찾은 것이 없습니다."
 
+        # [bong][2026-12-29] 파일마다 처음 찾은 자리의 시간 => 근거를 누르면 그 장면을 보임 (DA-024 FR-027)
+        found_times:dict = {}
+        for hit in result.hits + result.media_hits:
+            if hit.start_ms is not None:
+                found_times.setdefault(hit.doc_id, hit.start_ms)
+
         # 1) 글자로 찾은 것 (같은 파일은 한 번만. 녹음 · 동영상은 자리마다)
         lines:list = []
         shown_ids:set = set()
@@ -221,7 +227,7 @@ class MediaToolBlock(ReadToolBlock):
             if place == "" and hit.doc_id in shown_ids:
                 continue
             shown_ids.add(hit.doc_id)
-            self._note(doc_id=hit.doc_id, title=hit.title)
+            self._note(doc_id=hit.doc_id, title=hit.title, found_ms=found_times.get(hit.doc_id))
             head = f'[{hit.doc_id}] {hit.title}'
             label = "적힌 글"
             if place != "":
@@ -235,7 +241,7 @@ class MediaToolBlock(ReadToolBlock):
         if len(result.media_hits) > 0:
             lines.append("■ 생김새로 찾은 것 (질문과 가까운 순서일 뿐, 맞는 것이 없을 수도 있음)")
         for hit in result.media_hits:
-            self._note(doc_id=hit.doc_id, title=hit.title)
+            self._note(doc_id=hit.doc_id, title=hit.title, found_ms=found_times.get(hit.doc_id))
             lines.append(_format_media(hit))
         self._add_models(lines=lines, hits=result.model_hits)
         return "\n".join(lines)
@@ -289,14 +295,14 @@ class MediaToolBlock(ReadToolBlock):
         lines = [f'{nfc(path_text.strip())} 와 생김새가 비슷한 순서입니다. 비슷한 것이 없어도 가장 가까운 것이 나오므로, 같은 것이라고 단정하지 말고 '
                  f'사용자에게 직접 확인하라고 알리세요.']
         for hit in hits:
-            self._note(doc_id=hit.doc_id, title=hit.title)
+            self._note(doc_id=hit.doc_id, title=hit.title, found_ms=hit.start_ms)
             lines.append(_format_media(hit))
         self._add_models(lines=lines, hits=model_hits)
         return "\n".join(lines)
 
     # 인용 검사에 쓸 장부에 적기
-    def _note(self, doc_id:str, title:str):
-        current_scope().add_evidence(Evidence(doc_id=doc_id, title=title))
+    def _note(self, doc_id:str, title:str, found_ms:int | None=None):
+        current_scope().add_evidence(Evidence(doc_id=doc_id, title=title, found_ms=found_ms))
 
     #==================================================================
     # [bong][2026-12-27] 동영상 장면을 보고 답하기 (DA-030)

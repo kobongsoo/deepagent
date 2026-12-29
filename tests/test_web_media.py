@@ -969,5 +969,37 @@ async def test_video_scene_at_time(make_web, media_config, tmp_path):
         for bad in ["-1", "가", "", "1.5", "9" * 11]:
             assert (await scene("공장", bad)).status_code == 400
         video_id = documents["공장"]["doc_id"]
+
+        # [bong][2026-12-29] 채팅의 미리보기에도 그 시간 장면 (FR-027). 시간이 없거나 이상하면 첫 장면
+        async def picture(*at):
+            return (await web.client.get("/api/search/pictures", params={"doc_id": [documents["펌프"]["doc_id"], video_id], "at": list(at)})).json()["documents"]
+        for at, words, is_found in [(["", "20000"], "소화기", True), (["", "0"], "크레인", True), (["20000", ""], "크레인", False), ([], "크레인", False), (["", "가"], "크레인", False)]:
+            pump, video = await picture(*at)
+            assert (pump["kind"], video["kind"], video["is_found"], len(video["pictures"])) == ("cad", "video", is_found, 1)
+            preview = await web.client.get(f'/api/search/preview/{video["pictures"][0]}')
+            assert words in preview.content.decode("utf-8"), at
+        assert [row["kind"] for row in await picture("", "99000")] == ["cad"]               # 맞는 장면이 없으면 뺌
     async with make_web(groups=["영업"]) as web:                                            # 볼 수 없는 동영상
         assert (await web.client.get("/api/search/scene", params={"doc_id": video_id, "at_ms": 0})).status_code == 404
+
+
+# [bong][2026-12-29] 번호 없이 이름만 적은 답에서도 그림을 찾음 (FR-027)
+async def test_named_in(make_web, media_config, tmp_path):
+    folder = tmp_path / "자료"
+    (folder / "현장배치도.dxf").write_text("ok 현장", encoding="utf-8")
+    (folder / "현장배치도_1.dxf").write_text("ok 현장 하나", encoding="utf-8")
+    (folder / "현장배치도_10.dxf").write_text("ok 현장 열", encoding="utf-8")
+    (folder / "숙박비규정.md").write_text("# 숙박비\n\n하루 팔만원", encoding="utf-8")
+    async with make_web() as web:
+        await web.index(folder)
+
+        async def names(text):
+            return [row["title"] for row in await web.desk.named_in(text)]
+        assert await names("**현장배치도_10**과 현장배치도를 찾았습니다") == ["현장배치도_10", "현장배치도"]      # 답에 적힌 차례, _1 은 아님
+        assert await names("| 현장배치도_1.dxf | 도면 |") == ["현장배치도_1"]
+        assert await names("숙박비규정 과 펌프") == []                                                        # 글 문서 · 너무 짧은 이름
+    async with make_web(groups=["영업"]) as web:
+        assert await web.desk.named_in("현장배치도") == []
+    media_config["web"]["search"]["enabled"] = False
+    async with make_web() as web:
+        assert await web.desk.named_in("현장배치도") == []

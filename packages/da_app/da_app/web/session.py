@@ -89,11 +89,13 @@ def progress_kind(text:str)->str:
 SHOW_WORDS = ["보여", "화면", "미리보기", "그림", "이미지"]
 
 
-def picture_docs(tab, question:str, result:AgentResult)->list[str]:
+# [bong][2026-12-29] -option : named = 번호 없이 이름만 적힌 문서들 [{'doc_id', 'title'}] (FR-027) => 번호가 적힌 것 뒤에
+def picture_docs(tab, question:str, result:AgentResult, named:list[dict]=())->list[str]:
     if result.status == "error":
         return []
     doc_ids = [evidence.doc_id for evidence in result.evidence if evidence.doc_id.startswith("d_")]
     doc_ids.sort(key=lambda doc_id: result.answer.find(doc_id) if doc_id in result.answer else len(result.answer))
+    doc_ids = list(dict.fromkeys(doc_ids + [row["doc_id"] for row in named]))
     if len(doc_ids) > 0:
         tab.last_docs = doc_ids
         return doc_ids
@@ -195,6 +197,7 @@ class WebHub:
         self.connection_of = connection_of
         self.stream_answer = stream_answer
         self.agent = None                               # DocAgent — approver=self.approve 로 만든 뒤 넣는다
+        self.find_named = None                          # [bong][2026-12-29] 답 글 → 이름이 적힌 도면 · 동영상들 (MediaDesk.named_in, DA-024 FR-027). None 이면 안 찾음
         self.recipes = None                             # [bong][2026-12-24] WebRecipes — agent 를 만든 뒤 넣는다 (None 이면 레시피 없음, DA-013)
         self.tabs:dict[str, WebTab] = {}
         self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
@@ -295,7 +298,10 @@ class WebHub:
         # [bong][2026-12-27] 같은 동영상을 찾기도 하고 보기도 하므로, 이번 답의 근거에서 본 시간을 모두 모음 (DA-030)
         looked_by_doc:dict = {}
         for evidence in result.evidence:
+            before = tab.evidence.get(evidence.doc_id, {})
             tab.evidence[evidence.doc_id] = evidence.model_dump()
+            if evidence.found_ms is None and "found_ms" in before:         # [bong][2026-12-29] 시간 없는 근거가 뒤에 와도 찾은 시간은 남김 (FR-027)
+                tab.evidence[evidence.doc_id]["found_ms"] = before["found_ms"]
             looked_by_doc.setdefault(evidence.doc_id, set()).update(evidence.looked_ms)
         for doc_id, looked_ms in looked_by_doc.items():
             if len(looked_ms) > 0:
@@ -306,7 +312,17 @@ class WebHub:
             tab.push(kind="progress", data={"text": f'[주의] 실행 기록을 남기지 못했습니다: {e}'})
         data = answer_data(result)
         data["run"] = run_id
-        data["picture_docs"] = picture_docs(tab=tab, question=question, result=result)      # [bong][2026-12-29] DA-024 FR-025
+        # [bong][2026-12-29] 답 아래에 붙일 미리보기 (DA-024 FR-025 · FR-027)
+        named:list = []
+        if self.find_named is not None and result.status != "error":
+            try:
+                named = await self.find_named(result.answer)
+            except Exception as e:                      # 그림을 못 붙여도 답은 보여 줌
+                tab.push(kind="progress", data={"text": f'[주의] 미리보기를 찾지 못했습니다: {type(e).__name__}'})
+        for row in named:                               # 그림 아래의 이름을 누르면 근거 칸이 열리게
+            tab.evidence.setdefault(row["doc_id"], {"doc_id": row["doc_id"], "title": row["title"], "section_path": "", "page": None})
+        data["picture_docs"] = picture_docs(tab=tab, question=question, result=result, named=named)
+        data["picture_times"] = {doc_id: tab.evidence.get(doc_id, {}).get("found_ms") for doc_id in data["picture_docs"]}
         if result.status == "error":
             tab.push(kind="failed", data=data)          # 'error' 는 브라우저 EventSource 의 연결 오류 이름이라 피함
         else:
