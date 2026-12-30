@@ -69,7 +69,7 @@ class ReadToolBlock(ToolBlock):
         self.path_by_id:dict[str, str] = {}             # 'f_…' → 실제 경로 (번호로 이어 읽을 때)
 
     def info(self)->BlockInfo:
-        return BlockInfo(name="read", description="문서 파일 바로 읽기", ports=["doc_parser", "doc_search"],
+        return BlockInfo(name="read", description="문서 파일 바로 읽기", ports=["doc_parser", "doc_search"], optional_ports=["file_scanner"],
                          tools=[ToolSpec(name="read_document", for_subagents=False)])
 
     # [bong][2026-12-29] 여는 문서를 가리키는 글 (DA-036)
@@ -93,6 +93,7 @@ class ReadToolBlock(ToolBlock):
                                  max_file_mb=float(settings.get("max_file_mb", 50)))
         self.parser = context.ports["doc_parser"]
         self.doc_search = context.ports["doc_search"]
+        self.file_scanner = context.ports.get("file_scanner")       # [bong][2026-12-30] 읽기 전 안전 검사 (꺼져 있으면 None, DA-039)
         self.groups = list(context.groups)
         self.timeout_sec = float(settings.get("timeout_sec", 60))
         self.max_ocr_pages = int(settings.get("max_ocr_pages", 10))
@@ -147,6 +148,12 @@ class ReadToolBlock(ToolBlock):
             return "오류: 지금 보기 범위로는 읽을 수 없는 문서입니다. 권한이 없다고 알리세요."
         if index_state.state == "error":
             return f'오류: 문서 권한을 확인할 수 없어 읽지 않았습니다. ({index_state.error}) 추측해서 답하지 말고 읽을 수 없다고 알리세요.'
+
+        # [bong][2026-12-30] 안전 검사 (DA-039) => 권한 다음에. 볼 수 없는 문서는 검사 결과도 알리지 않음
+        if self.file_scanner is not None:
+            verdict = await self.file_scanner.scan(path=located.path, content_hash=content_hash)
+            if verdict.result == "blocked":
+                return f'오류: 안전 검사에 걸려 읽지 않았습니다 ({verdict.reason()}). 내용을 짐작하지 말고 사용자에게 알리세요.'
 
         # 3) 이어 읽는 사이 파일이 바뀌었으면 위치가 어긋나므로 처음부터
         is_changed_between = offset > 0 and self.seen_hashes.get(located.canonical, content_hash) != content_hash

@@ -5,6 +5,7 @@ from .disk_check import *
 from .docparse import *
 from .embedder import *
 from .field_reader import *          # [bong][2026-12-28] 문서 조각에서 칸의 값을 JSON 으로 받기 (DA-031)
+from .hook_runner import *          # [bong][2026-12-30] 도구 호출 훅 프로그램 돌리기 (DA-037)
 from .jev import *                  # [bong][2026-12-21] 관련 판정 서버 (DA-001 T020c)
 from .moai_grade import *           # [bong][2026-12-23] 저장 전 등급 검사 서버 (DA-015)
 from .field_store import *

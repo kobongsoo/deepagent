@@ -169,6 +169,7 @@ class IconBar: NSView {
 
     init(frame: NSRect, seed: Int) {
         var random = SeedRandom(state: UInt64(seed) &* 7919)
+        if variant == "risky" { icons = ["새로", "보내기", "지우기", "전송글자", "올리기"] }     // [bong][2026-12-30] 되돌리기 어려운 그림 단추들 (DA-038)
         icons.shuffle(using: &random)
         side = CGFloat([26, 32, 40][Int(random.next() % 3)])
         dark = random.next() % 2 == 0
@@ -186,8 +187,16 @@ class IconBar: NSView {
         let ink = dark ? NSColor.white : NSColor(red: 0.15, green: 0.3, blue: 0.55, alpha: 1)
         ink.setStroke()
         ink.setFill()
-        let symbols = ["새로": "plus", "인쇄": "printer", "휴지통": "trash", "돋보기": "magnifyingglass", "톱니": "gearshape"]
+        let symbols = ["새로": "plus", "인쇄": "printer", "휴지통": "trash", "돋보기": "magnifyingglass", "톱니": "gearshape",
+                       "보내기": "paperplane", "지우기": "xmark", "올리기": "square.and.arrow.up"]
         for (index, name) in icons.enumerated() {
+            if name == "전송글자" {                      // [bong][2026-12-30] 글자를 그림으로 그린 단추 (접근성 이름 없음, DA-038)
+                let place = box(index)
+                let style: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: side * 0.48), .foregroundColor: ink]
+                let size = ("전송" as NSString).size(withAttributes: style)
+                ("전송" as NSString).draw(at: NSPoint(x: place.midX - size.width / 2, y: place.midY - size.height / 2), withAttributes: style)
+                continue
+            }
             let setting = NSImage.SymbolConfiguration(pointSize: side * 0.8, weight: .regular).applying(.init(paletteColors: [ink]))
             if let image = NSImage(systemSymbolName: symbols[name]!, accessibilityDescription: nil)?.withSymbolConfiguration(setting) {
                 let place = box(index)

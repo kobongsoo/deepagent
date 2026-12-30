@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .contracts import Evidence, GradeNote, ProvenanceNote, SearchHit, ToolCallRecord
+from .hooks import HookResult
 
 __all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key", "VOLUME_LINE_START"]
 
@@ -86,6 +87,12 @@ class RunScope:
     filtered_doc_ids:list[str] | None = None                        # 조건에 맞아 검색한 문서들 (None = 조건을 붙인 검색이 없었음, [] = 맞는 문서가 없었음)
     has_open_search:bool = False                                    # 조건 없는 검색도 했는지 => 했으면 답 전용 단계를 좁히지 않음
     filter_values:dict[str, str] = field(default_factory=dict)      # 문서 → '계약기간: 2026. 1. 1. ~ 2027. 6. 30.' => 근거 글에 붙여 답이 조건을 알게
+
+    #==============================================================
+    # [bong][2026-12-30] 도구 호출 훅 (DA-037) => 판정은 호출마다 한 번만. 멈췄다 이어 돌 때 같은 답이 나오게
+    #==============================================================
+    hook_results:dict[str, HookResult] = field(default_factory=dict)        # 호출 번호 + 도구 이름 + 인자 → 판정
+    hook_asks:dict[str, HookResult] = field(default_factory=dict)           # 도구 이름 + 인자 → 물어보라고 한 판정 (승인을 물을 때 까닭을 꺼냄)
 
     # 추출 도구가 남긴 개수 (없으면 {}, 한 번 꺼내면 지움)
     def take_extraction(self)->dict:

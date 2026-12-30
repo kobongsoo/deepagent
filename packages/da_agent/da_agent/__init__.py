@@ -5,4 +5,5 @@ from .agent import *
 from .citation import *
 from .guard import *
 from .answer_stream import *
+from .hooks import *                # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .volume import *               # [bong][2026-12-29] 대량 열람 확인 (DA-036)

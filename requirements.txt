@@ -20,6 +20,7 @@ pyyaml==6.0.4            # [bong][2026-12-23] 레시피 머리말 (DA-013)
 pillow==13.0.0          # [bong][2026-12-25] 화면 안내의 그림 다루기 (DA-025, MIT-CMU)
 comtypes==1.5.0; sys_platform == "win32"      # [bong][2026-12-25] 화면 안내의 단추 이름 읽기 (DA-025, MIT)
 playwright==1.66.0      # [bong][2026-12-25] 화면 레시피의 브라우저 다루기 (DA-026, Apache-2.0). 브라우저는 내려받지 않고 설치된 Edge · 크롬을 씀
+olefile==0.47           # [bong][2026-12-30] 옛 Office 파일의 구조 보기 (DA-039, BSD-2)
 pytest==9.2.0
 pytest-asyncio==1.5.0
 
@@ -29,6 +30,7 @@ pytest-asyncio==1.5.0
 -e packages/da_core
 -e packages/da_adapters
 -e packages/da_index
+-e packages/da_scan
 -e packages/da_retrieve
 -e packages/da_tool_rag
 -e packages/da_tool_index

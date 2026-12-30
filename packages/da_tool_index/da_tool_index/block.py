@@ -34,6 +34,14 @@ def format_report(report:IndexReport)->str:
         lines.append(f'실패: {failure.path} — {failure.reason}')
     if len(report.failed) > MAX_FAILURES_SHOWN:
         lines.append(f'(실패 {len(report.failed) - MAX_FAILURES_SHOWN}건 더 있음)')
+    # [bong][2026-12-30] 안전 검사로 건너뛴 파일 (DA-039)
+    if len(report.blocked) > 0:
+        lines.append(f'안전 검사로 건너뜀 {len(report.blocked)}건')
+    for blocked in report.blocked[:MAX_FAILURES_SHOWN]:
+        lines.append(f'건너뜀: {blocked.path} — {blocked.reason}')
+    if len(report.blocked) > MAX_FAILURES_SHOWN:
+        lines.append(f'(건너뜀 {len(report.blocked) - MAX_FAILURES_SHOWN}건 더 있음)')
+    lines += report.notices
     if report.stopped:
         lines.append(f'끝까지 하지 못함: {report.stopped}')
     if not report.searchable:

@@ -12,7 +12,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from pydantic import ValidationError
 
-from da_core import RUN_SCOPE, AgentResult, PortError, RunScope, ToolCallRecord, remove_hidden_characters
+from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, PortError, RunScope, ToolCallRecord, remove_hidden_characters
 
 from .guard import CallLimiter
 
@@ -39,10 +39,12 @@ def _result(text:str, is_error:bool=False)->types.CallToolResult:
 #----------------------------------------------------------------------
 # 서버 만들기
 # -in : tools = 내보낼 LangChain 도구들, limiter = CallLimiter, recorder = JsonlRecorder, notify = stderr 알림
+# -option : hooks = [bong][2026-12-30] HookGate, specs = 도구 이름 → 규격 (DA-037). 에이전트를 지나지 않으므로 여기서도 훅을 돌림. 물어볼 사람이 없어 '물어봄' 도 거부
 # -out: server:Server
 #----------------------------------------------------------------------
-def build_mcp_server(tools:list, limiter:CallLimiter, recorder, notify:Callable[[str], None])->Server:
+def build_mcp_server(tools:list, limiter:CallLimiter, recorder, notify:Callable[[str], None], hooks=None, specs:dict | None=None)->Server:
     tool_by_name:dict = {tool.name: tool for tool in tools}
+    hook_rows:dict[str, list[dict]] = {}             # [bong][2026-12-30] 실행 번호 → 훅 판정 (기록하면서 지움, DA-037)
     listed:list = []
     for tool in tools:
         listed.append(types.Tool(name=tool.name, description=tool.description, input_schema=tool.tool_call_schema.model_json_schema(),
@@ -61,6 +63,13 @@ def build_mcp_server(tools:list, limiter:CallLimiter, recorder, notify:Callable[
         is_file_id = name == "get_document" and str(args.get("doc_id", "")).strip().strip("[]").startswith("f_")
         if is_file_id and "read_document" not in tool_by_name:
             return f'{ERROR_START} f_ 로 시작하는 번호는 이 서버에서 열 수 없습니다.', False
+        # [bong][2026-12-30] 도구 호출 훅 (DA-037)
+        if hooks is not None and hooks.is_for(name):
+            result = await hooks.decide(spec=specs[name], args=args, agent="mcp", scope=scope, provenance={}, read_only=True, recipe="")
+            hook_rows[scope.run_id] = result.rows()
+            if result.final != "allow":
+                notify(f'{HOOK_LINE_START}{name} 거부 — {result.text}')
+                return f'{ERROR_START} 관리자가 정한 검사가 거부해 실행하지 않았습니다. 까닭 — {result.text}', False
         try:
             text = str(await tool_by_name[name].ainvoke(args))
         except ValidationError as e:
@@ -95,7 +104,9 @@ def build_mcp_server(tools:list, limiter:CallLimiter, recorder, notify:Callable[
         finally:
             RUN_SCOPE.reset(token)
             elapsed_sec = round(time.monotonic() - start_time, 2)
-            record = ToolCallRecord(name=name, args=args, ok=is_ok, elapsed_sec=elapsed_sec, result_chars=len(text))
+            record = ToolCallRecord(name=name, args=args, ok=is_ok, elapsed_sec=elapsed_sec, result_chars=len(text), hooks=hook_rows.pop(scope.run_id, []))
+            if len(record.hooks) > 0 and any(row["decision"] != "allow" for row in record.hooks):
+                record.reason = "hook_denied"
             result = AgentResult(run_id=scope.run_id, status="ok" if is_ok else "error", evidence=scope.evidence, degraded=scope.degraded,
                                  tool_calls=[record], elapsed_sec=elapsed_sec)
             recorder.write(question="", result=result, source="mcp", client=_client_name(context))

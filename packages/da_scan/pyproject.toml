@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_scan — 색인 · 바로 읽기 전 파일 안전 검사 : 매크로 · 암호 걸린 파일 · 선택 백신(ClamAV) (DA-039)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_scan
+#----------------------------------------------------------------------
+[project]
+name = "da_scan"
+version = "0.1.0"
+description = "deepagent 파일 안전 검사 — 파싱하기 전에 이 컴퓨터 안에서만 검사"
+requires-python = ">=3.12"
+dependencies = ["da_core", "olefile"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_scan"]

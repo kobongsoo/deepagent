@@ -11,10 +11,10 @@ import time
 
 from PIL import ImageChops, ImageStat                   # pip install pillow
 
-from .blocked import is_blocked_name
 from .files import write_new_file
 from .finder import find_items, same_text
 from .recipe_file import put_values
+from .risk import RiskVerdict, combine, find_name_word        # [bong][2026-12-30] DA-038
 from .types import AppClosed, AppRecipe, AppRun, ScreenItem, StepStopped, Target
 
 __all__ = ["AppRecipeRunner"]
@@ -41,7 +41,8 @@ class AppRecipeRunner:
 
     # -in : screen = MacScreen (또는 같은 모양의 시험용), eyes = ModelEyes | None (캡처 단계가 없으면), confirm = 글 → 사람이 y 라고 했는지
     # [bong][2026-12-27] -option : check_stop = 멈춤을 눌렀으면 KeyboardInterrupt 를 내는 함수 (웹 화면의 [멈춤]. 터미널은 Ctrl+C 가 바로 냄)
-    def __init__(self, screen, eyes, notify, confirm, step_timeout_sec:float=15, check_stop=None):
+    # [bong][2026-12-30] -option : extra_words = 설정으로 더한 위험 낱말 (DA-038)
+    def __init__(self, screen, eyes, notify, confirm, step_timeout_sec:float=15, check_stop=None, extra_words:tuple=()):
         self.screen = screen
         self.eyes = eyes
         self.notify = notify
@@ -50,6 +51,9 @@ class AppRecipeRunner:
         self.check_stop = check_stop if check_stop is not None else _never_stop
         self.person_sec = 0.0                           # 사람의 답을 기다린 시간
         self.texts:dict = {}
+        self.extra_words = extra_words
+        self.risk_rows:list[dict] = []                  # 위험 판정들 => run.risk 와 같은 목록
+        self.number = 0                                 # 지금 하는 단계
 
     #------------------------------------------------------------------
     # 모든 단계 하기
@@ -64,11 +68,13 @@ class AppRecipeRunner:
         run.steps_total = len(work)
         run.approved = True
         self.texts = texts
+        self.risk_rows = run.risk
         started = time.monotonic()
         shown = ""
         try:
             is_open = False
             for number, step in enumerate(work, start=1):
+                self.number = number
                 shown = f'{number}단계 {step.shown()}'      # 멈춘 까닭은 기록에 남으므로 값(사람 이름)을 넣지 않음
                 self.notify(f'[{number}/{len(work)}] {self._put(step.shown())}')
                 self.check_stop()
@@ -204,12 +210,19 @@ class AppRecipeRunner:
             return
         self._wait_one(target)
 
+    # [bong][2026-12-30] 이름에 막을 낱말이 있으면 기록하고 멈춤 (DA-038) -in : what = '단추는' | '이름은'
+    def _stop_if_blocked(self, names:list[str], what:str):
+        word = find_name_word(names=names, extra_words=self.extra_words)
+        if word == "":
+            return
+        self.risk_rows.append({"step": self.number, "verdict": "risky", "by": ["rule"], "word": word})
+        raise StepStopped(f'보내기 · 저장 · 삭제 같은 {what} 누르지 않습니다 (규칙: {word})')
+
     # 이름으로 누르기 => 누르기 바로 앞에서 화면에 있는 이름을 다시 검사
     def _click(self, target:Target):
         item = self._wait_one(target)
         names = [self._put(target.text)] + (item.names if item.kind == "button" else [])     # 목록 줄에는 지난 대화 글도 있어 줄의 이름만 봄
-        if any(is_blocked_name(name) for name in names):
-            raise StepStopped("보내기 · 저장 · 삭제 같은 단추는 누르지 않습니다")
+        self._stop_if_blocked(names=names, what="단추는")
         self.check_stop()                               # 누르기 · 넣기 바로 앞에서 한 번 더
         if not self.screen.press(item):
             raise StepStopped("프로그램이 누르기를 받아들이지 않았습니다")
@@ -222,8 +235,7 @@ class AppRecipeRunner:
         row = self._wait_one(target)
         if row.kind != "row":
             raise StepStopped("목록의 줄이 아닙니다")
-        if is_blocked_name(text):
-            raise StepStopped("보내기 · 저장 · 삭제 같은 이름은 누르지 않습니다")
+        self._stop_if_blocked(names=[text], what="이름은")
         left, top, right, bottom = row.box
         places = [item for item in find_items(items=self.screen.read_items(), target=Target(by="text", text=text))
                   if left <= item.box[0] <= right and top <= (item.box[1] + item.box[3]) / 2 <= bottom]
@@ -327,15 +339,32 @@ class AppRecipeRunner:
         box = self.screen.window_box()
         size = (box[2] - box[0], box[3] - box[1])
         place = self.eyes.find(image=image, size=size, description=description)
+        risk:RiskVerdict | None = getattr(self.eyes, "last_risk", None)          # [bong][2026-12-30] 모델 답 + 낱말 규칙 (DA-038)
         if place is None:
+            if risk is not None:
+                self.risk_rows.append(risk.to_row(self.number))
+                if risk.verdict != "safe":              # 못 찾은 것과 위험해서 멈춘 것을 나눠 알림
+                    raise StepStopped(risk.reason())
             raise StepStopped("캡처에서 찾지 못했거나 확실하지 않습니다")
         x, y = box[0] + place[0], box[1] + place[1]
 
-        # 2) 그 자리에 이름 있는 것이 있으면 누르지 않음 => 이름이 있는 것은 이름으로 눌러야 함
+        # [bong][2026-12-30] 그 자리에 겹친 모든 것(글 포함)의 이름에도 낱말 규칙 => 모델이 안전하다고 해도 멈춤 (DA-038 FR-002)
+        here:list = []
         for item in self.screen.read_items():
             left, top, right, bottom = item.box
-            if item.kind in ("button", "field", "choice", "secret", "row") and left <= x <= right and top <= y <= bottom:
-                raise StepStopped("찾은 자리에 다른 단추나 칸이 있습니다")
+            if left <= x <= right and top <= y <= bottom:
+                here.append(item)
+        names = [name for item in here for name in item.names]
+        word = find_name_word(names=names, extra_words=self.extra_words)
+        risk = combine(word=word, model=risk.model if risk is not None else "safe")
+        self.risk_rows.append(risk.to_row(self.number))
+
+        # 2) 그 자리에 이름 있는 것이 있으면 누르지 않음 => 이름이 있는 것은 이름으로 눌러야 함
+        for item in here:
+            if item.kind in ("button", "field", "choice", "secret", "row"):
+                raise StepStopped("찾은 자리에 다른 단추나 칸이 있습니다" + (f' (규칙: {word})' if word != "" else ""))
+        if risk.verdict != "safe":                      # [bong][2026-12-30] 단추 위에 얹힌 글 등 (DA-038)
+            raise StepStopped(risk.reason())
 
         # 3) 사람에게 묻기
         self.screen.check_place()

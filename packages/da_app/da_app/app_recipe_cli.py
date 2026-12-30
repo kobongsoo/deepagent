@@ -45,10 +45,10 @@ class AppRecipeRefused(Exception):
 #######################################################################################################
 #----------------------------------------------------------------------
 # [app_recipe] 읽고 검사 (틀리면 ConfigError)
-# -out: dict = {'enabled', 'programs': [Program], 'folders', 'step_timeout_sec'}
+# -out: dict = {'enabled', 'programs': [Program], 'folders', 'step_timeout_sec', 'risky_words'}
 #----------------------------------------------------------------------
 def app_recipe_settings(config:dict)->dict:
-    settings = {"enabled": False, "programs": [], "folders": [], "step_timeout_sec": 15, **config.get("app_recipe", {})}
+    settings = {"enabled": False, "programs": [], "folders": [], "step_timeout_sec": 15, "risky_words": [], **config.get("app_recipe", {})}
     if not isinstance(settings["enabled"], bool):
         raise ConfigError("[app_recipe].enabled 는 true 나 false")
     timeout = settings["step_timeout_sec"]
@@ -57,6 +57,11 @@ def app_recipe_settings(config:dict)->dict:
     folders = settings["folders"]
     if not isinstance(folders, list) or any(not isinstance(folder, str) or not os.path.isabs(os.path.expanduser(folder)) for folder in folders):
         raise ConfigError('[app_recipe].folders 는 폴더 전체 경로의 목록 (예: ["~/Documents/메모"])')
+    # [bong][2026-12-30] 누르지 않을 낱말 더하기 (DA-038 FR-006 · 011) => 내장 목록은 뺄 수 없음
+    words = settings["risky_words"]
+    if not isinstance(words, list) or any(not isinstance(word, str) or word.strip() == "" for word in words):
+        raise ConfigError('[app_recipe].risky_words 는 낱말의 목록 (예: ["기표"]). 빈 글은 안 됨')
+    settings["risky_words"] = [word.strip() for word in words]
     if not isinstance(settings["programs"], list):
         raise ConfigError("[[app_recipe.programs]] 는 프로그램의 목록")
     settings["programs"] = [_read_program(item) for item in settings["programs"]]
@@ -136,7 +141,7 @@ def app_recipe_reason(config:dict, recipe:Recipe, read_bundle=None)->str:
     try:
         settings = app_recipe_settings(config)
         _check_enabled(config=config, settings=settings)
-        app_recipe = open_app_recipe(recipe)
+        app_recipe = open_app_recipe(recipe, extra_words=tuple(settings["risky_words"]))
         _check_model(config=config, app_recipe=app_recipe)
         if read_bundle is None:
             if sys.platform != "darwin":
@@ -152,7 +157,8 @@ def app_recipe_reason(config:dict, recipe:Recipe, read_bundle=None)->str:
 # 레시피 열기
 #######################################################################################################
 # 읽기 (틀리면 AppRecipeFileError) => 프로그램 · 모델을 쓰지 않으므로 recipe show 도 부름
-def open_app_recipe(recipe:Recipe):
+# [bong][2026-12-30] -option : extra_words = 설정 risky_words (DA-038)
+def open_app_recipe(recipe:Recipe, extra_words:tuple=()):
     folder = os.path.dirname(recipe.path)
     if recipe.allowed_tools != [APP_RECIPE_TOOL]:
         raise AppRecipeFileError(f'프로그램 레시피의 allowed-tools 는 {APP_RECIPE_TOOL} 하나여야 합니다')
@@ -160,7 +166,7 @@ def open_app_recipe(recipe:Recipe):
         raise AppRecipeFileError(f'화면단계.yaml 과 {APP_STEPS_FILE_NAME} 을 한 폴더에 같이 둘 수 없습니다')
     with open(recipe.path, "rb") as f:
         skill_data = f.read()
-    app_recipe = read_app_recipe(folder=folder, name=recipe.name, skill_data=skill_data)
+    app_recipe = read_app_recipe(folder=folder, name=recipe.name, skill_data=skill_data, extra_words=extra_words)
     with open(os.path.join(folder, APP_STEPS_FILE_NAME), encoding="utf-8-sig") as f:
         steps_lines = f.read().split("\n")
     if len(find_secret_lines(skill_data.decode("utf-8-sig", errors="replace").split("\n") + steps_lines)) > 0:
@@ -189,7 +195,8 @@ def _make_finder(config:dict)->PhraseFinder:
 
 def _make_eyes(config:dict)->ModelEyes:
     llm = config["llm"]
-    return ModelEyes(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""), timeout_sec=llm.get("timeout_sec", 60))
+    return ModelEyes(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""), timeout_sec=llm.get("timeout_sec", 60),
+                     extra_words=tuple(app_recipe_settings(config)["risky_words"]))
 
 
 # 맥에서만 부름 (다른 운영체제에서는 맥 기능을 불러오지도 않게 안에서 import)
@@ -234,7 +241,7 @@ def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
         _check_enabled(config=config, settings=settings)
         if not can_ask:
             raise AppRecipeRefused("프로그램 레시피는 사람이 터미널이나 웹 화면에서 직접 시작할 때만 됩니다")
-        app_recipe = open_app_recipe(recipe)
+        app_recipe = open_app_recipe(recipe, extra_words=tuple(settings["risky_words"]))
         _check_model(config=config, app_recipe=app_recipe)
         check_computer(needs_picture=app_recipe.picture_steps() > 0)
         program = _pick_program(config=config, settings=settings, app_recipe=app_recipe, read_bundle=read_bundle)
@@ -298,7 +305,7 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, app_recipe, program:
             # 3) 하기
             eyes = make_eyes(config) if app_recipe.picture_steps() > 0 else None
             runner = AppRecipeRunner(screen=make_screen(settings, program, check_stop), eyes=eyes, notify=show, confirm=ask_yes,
-                                     step_timeout_sec=settings["step_timeout_sec"], check_stop=check_stop)
+                                     step_timeout_sec=settings["step_timeout_sec"], check_stop=check_stop, extra_words=tuple(settings["risky_words"]))
             run = runner.run(recipe=app_recipe, texts=texts, run=run)
             log_message = run.message
             exit_code = EXIT_OK if run.end == "done" else EXIT_NOT_DONE

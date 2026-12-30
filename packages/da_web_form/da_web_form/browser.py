@@ -16,9 +16,9 @@ import shutil
 import tempfile
 import time
 
-from .blocked import is_blocked_name
+from .blocked import find_blocked_word
 from .shop import ShopItem, find_item_link, has_price, is_same_name       # [bong][2026-12-25] DA-028
-from .types import BrowserClosed, LoginRule, LoginSecret, StepStopped, Target, WebFormError, is_safe_url, site_of
+from .types import BlockedName, BrowserClosed, LoginRule, LoginSecret, StepStopped, Target, WebFormError, is_safe_url, site_of
 
 __all__ = ["PlaywrightBrowser", "BrowserNotReady", "can_leak_to_log"]
 
@@ -81,6 +81,7 @@ class PlaywrightBrowser:
         self.context = None
         self.page = None
         self.check_stop = lambda: None                  # 멈춰야 하면 KeyboardInterrupt 를 내는 함수 (웹 화면의 [멈춤] · 서버 끄기)
+        self.extra_words:tuple = ()                     # [bong][2026-12-30] 설정 risky_words (DA-038)
         self.temp_dir = ""                              # 임시 프로필이 만들어질 폴더 (끝나면 통째로 지움)
         self.has_new_window = False
         self.has_dialog = False
@@ -363,11 +364,12 @@ class PlaywrightBrowser:
         with self._guard(f'{target.shown()} 을(를) 누르지 못했습니다'):
             element = found.element_handle()            # 이름을 본 바로 그것을 누름 (그 사이 다른 것으로 바뀌면 오류)
             names = element.evaluate(READ_NAMES)
-            is_blocked = any(is_blocked_name(name) for name in names)
-            if not is_blocked:
+            words = [find_blocked_word(name=name, extra_words=self.extra_words) for name in names]
+            word = next((word for word in words if word != ""), "")      # [bong][2026-12-30] 처음 걸린 낱말 (DA-038)
+            if word == "":
                 element.click()
-        if is_blocked:
-            raise StepStopped(f'{target.shown()} 은(는) 누르면 안 되는 단추입니다')
+        if word != "":
+            raise BlockedName(f'{target.shown()} 은(는) 누르면 안 되는 단추입니다 (규칙: {word})', word=word)
 
     def fill(self, target:Target, text:str):
         box = self._find_box(target, boxes=TEXT_BOXES)

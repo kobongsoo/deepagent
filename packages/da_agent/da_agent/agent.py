@@ -31,7 +31,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from openai import APIConnectionError      # langchain-openai 가 함께 설치함 (시간 초과 오류도 이것의 하위 종류)
 
-from da_core import RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
+from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
 from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
@@ -39,6 +39,7 @@ from .citation import check_citation_content, check_citations
 from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
+from .hooks import hook_key                              # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .memory_prompt import is_memory_guide
 from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, is_rag_only, needs_search,
                          previous_question, write_rag_answer)
@@ -167,11 +168,12 @@ class DocAgent:
     # -option : model_slots = [bong][2026-12-24] 다른 에이전트와 함께 쓸 동시 호출 자리 (default=None → 새로). 웹의 레시피가 상한을 넘지 않게 (DA-013)
     # -option : check_provenance = [bong][2026-12-25] True 면 저장할 이름 · 폴더가 문서 글에서 온 말인지 봄 (DA-023, default=False)
     #           => approver 가 provenance 를 받으면 ProvenanceNote 를 더해 부름
+    # -option : hooks = [bong][2026-12-30] HookGate 면 도구가 돌기 직전에 관리자가 정한 검사 프로그램을 돌림 (DA-037, default=None → 안 돌림)
     # -option : volume = [bong][2026-12-29] VolumeGuard 면 하루 열람 수 · 근무 시간을 보고 넘으면 물음 (DA-036, default=None → 보지 않음)
     #------------------------------------------------------------------
     def __init__(self, model, blocks:list, settings:dict, notify:Callable[[str], None],
                  approver:Callable[[str, dict, str], bool] | None=None, concurrency:int=2, checkpointer=None,
-                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None, check_provenance:bool=False, volume=None):
+                 grade_checker=None, read_memory=None, model_slots:asyncio.Semaphore | None=None, check_provenance:bool=False, volume=None, hooks=None):
         assert model is not None, f'model is empty'
         self.model_url = str(getattr(model, "openai_api_base", ""))      # 오류 안내에 보일 서버 주소
         self.settings = settings
@@ -183,6 +185,7 @@ class DocAgent:
         self.approver_takes_note = approver is not None and "note" in inspect.signature(approver).parameters
         self.check_provenance = check_provenance
         self.volume = volume
+        self.hooks = hooks
         self.read_blocks:dict[str, object] = {}         # [bong][2026-12-29] 열람을 세는 도구 이름 → 블록 (DA-036)
         self.approver_takes_provenance = approver is not None and "provenance" in inspect.signature(approver).parameters
         self.provenance_by_action:dict[str, object] = {}        # 도구 이름 + 인자 → 출처 (승인을 물을 때 꺼냄)
@@ -238,6 +241,12 @@ class DocAgent:
                 elif self.volume is not None and spec.name in self.volume.count_tools:
                     self.read_blocks[spec.name] = loaded.block
                     interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"], "when": self._needs_volume_check}
+                #==============================================================
+                # [bong][2026-12-30] 훅이 걸린 도구 (DA-037) => 훅이 물어보라고 하면 평소 묻지 않는 도구도 같은 승인 길로
+                #==============================================================
+                if self.hooks is not None and self.hooks.is_for(spec.name):
+                    plain_check = interrupt_on[spec.name]["when"] if spec.name in interrupt_on else None
+                    interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"], "when": self._make_hook_check(plain_check)}
             has_no_tool = allowed is not None and len(tools) == used_count      # 쓸 도구가 없는 블록의 규칙은 넣지 않음
             if loaded.block.prompt_rules() and not has_no_tool:
                 rules.append(loaded.block.prompt_rules())
@@ -262,6 +271,7 @@ class DocAgent:
                              cut_draft=cut_draft, grade_checker=self.grade_checker, allowed=allowed,
                              recipe_name=recipe["name"] if recipe is not None else "",
                              settings=self.settings, check_provenance=self.check_provenance,      # [bong][2026-12-25] DA-023
+                             hooks=self.hooks,                                                    # [bong][2026-12-30] DA-037
                              volume=self.volume, read_blocks=self.read_blocks,                    # [bong][2026-12-29] DA-036
                              recipe_steps=recipe["steps"] if recipe is not None else "")
             summarizer = SummarizationMiddleware(
@@ -330,6 +340,27 @@ class DocAgent:
         return needs_approval
 
     #------------------------------------------------------------------
+    # [bong][2026-12-30] 훅 판정을 먼저 보는 검사로 감싸기 (DA-037) => 판정은 guard 가 모델 응답 직후에 해 둔 것을 읽기만 함
+    # -in : plain_check = 원래 검사 (None 이면 평소 묻지 않는 도구)
+    # => 거부 : 묻지 않고 넘겨 도구가 돌기 직전에 guard 가 거부 / 물어봄 : 늘 물음 / 그 밖 : 원래대로
+    #------------------------------------------------------------------
+    def _make_hook_check(self, plain_check):
+        def needs_approval(request)->bool:
+            tool_call = request.tool_call
+            scope = current_scope()
+            hook = scope.hook_results.get(hook_key(tool_call))
+            action_key = _action_key(tool_call["name"], tool_call.get("args") or {})
+            scope.hook_asks.pop(action_key, None)           # 같은 인자의 앞 호출에 남은 까닭이 섞이지 않게
+            if hook is not None and hook.final == "deny":
+                return False
+            needs_plain = plain_check(request) if plain_check is not None else False      # 물어봄이어도 원래 까닭을 함께 보이려고 부름
+            if hook is not None and hook.final == "ask":
+                scope.hook_asks[action_key] = hook
+                return True
+            return needs_plain
+        return needs_approval
+
+    #------------------------------------------------------------------
     # [bong][2026-12-29] 문서를 여는 호출을 물어야 하는지 (deepagents interrupt_on 의 when, DA-036)
     # => 멈췄다 이어 돌 때 다시 불리므로 호출마다 한 번만 판정하고 기억함
     #------------------------------------------------------------------
@@ -350,14 +381,17 @@ class DocAgent:
     # 열람 확인 묻기 → 결정 (질문 하나에 한 번. 두 번째부터는 앞 결정을 그대로 따름)
     # -in : note = VolumeGuard.check 가 준 판정
     #------------------------------------------------------------------
-    async def _decide_volume(self, name:str, args:dict, note:dict, scope:RunScope)->dict:
+    # [bong][2026-12-30] -option : hook = 물어보라고 한 훅 판정 (DA-037) => 카드 하나에 두 까닭을 함께
+    async def _decide_volume(self, name:str, args:dict, note:dict, scope:RunScope, hook=None)->dict:
         # 1) 처음이면 묻고 결정을 남김
+        hook_rows = hook.rows() if hook is not None else []
         if scope.volume_decision == "":
             if self.approver is None:
                 note["decision"] = "rejected_no_approver"
             else:
                 titles = [known.title for known in scope.evidence + scope.hits if known.doc_id != "" and known.doc_id in str(args)]
-                decision = self.approver(name, args, volume_question(note=note, title=titles[0] if len(titles) > 0 else ""))
+                question = volume_question(note=note, title=titles[0] if len(titles) > 0 else "")
+                decision = self.approver(name, args, self._with_hook_reason(hook=hook, reason=question))
                 if inspect.isawaitable(decision):
                     decision = await decision
                 note["decision"] = "approved" if decision is True else "rejected_user"
@@ -365,15 +399,22 @@ class DocAgent:
             if scope.volume_decision == "approved":
                 scope.note_approved(name=name, args=args)       # 판정은 도구가 돌 때 guard 가 volume_notes 에서 꺼내 적음
                 return {"type": "approve"}
-            scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval=note["decision"], volume=note))
+            scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval=note["decision"], volume=note, hooks=hook_rows))
             return {"type": "reject", "message": VOLUME_REFUSED_TEXT}
 
         # 2) 이미 정했으면 다시 묻지 않음
         scope.volume_notes.pop(_action_key(name, args), None)
         if scope.volume_decision == "approved":
             return {"type": "approve"}
-        scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, reason="volume_rejected"))
+        scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, reason="volume_rejected", hooks=hook_rows))
         return {"type": "reject", "message": VOLUME_REFUSED_TEXT}
+
+    # [bong][2026-12-30] 승인 카드의 까닭 앞에 훅의 까닭을 한 줄로 (DA-037) -out: '[훅] dlp_check: 대외비 낱말\n데이터를 바꾸는 작업입니다'
+    def _with_hook_reason(self, hook, reason:str)->str:
+        if hook is None:
+            return reason
+        first_line = f'{HOOK_LINE_START}{hook.text}'
+        return f'{first_line}\n{reason}' if reason != "" else first_line
 
     #------------------------------------------------------------------
     # 질문 하나 처리
@@ -536,12 +577,16 @@ class DocAgent:
         name = action["name"]
         args = action.get("args") or {}
         volume_note = scope.volume_notes.get(_action_key(name, args))        # [bong][2026-12-29] DA-036
-        if volume_note is not None and name in self.read_blocks:
-            return await self._decide_volume(name=name, args=args, note=volume_note, scope=scope)
+        hook = scope.hook_asks.get(_action_key(name, args))                  # [bong][2026-12-30] DA-037
+        hook_rows = hook.rows() if hook is not None else []
+        # 열람 확인은 질문에 한 번만 묻지만, 훅이 물어보라고 한 호출은 하나씩 물음 => 이미 열람을 허락했으면 아래에서 훅의 까닭으로 물음
+        is_only_hook = hook is not None and scope.volume_decision == "approved"
+        if volume_note is not None and name in self.read_blocks and not is_only_hook:
+            return await self._decide_volume(name=name, args=args, note=volume_note, scope=scope, hook=hook)
         if self.approver is None:
-            scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval="rejected_no_approver"))
+            scope.tool_calls.append(ToolCallRecord(name=name, args=args, ok=False, approval="rejected_no_approver", hooks=hook_rows))
             return {"type": "reject", "message": "사용자 승인을 받을 수 없는 실행이라 하지 않았습니다. 다시 시도하지 마세요."}
-        reason = self.reason_by_action.get(_action_key(name, args), "")
+        reason = self._with_hook_reason(hook=hook, reason=self.reason_by_action.get(_action_key(name, args), ""))
         # 여기서 잠깐 멈춰 사용자 입력을 기다린다 => 그래프가 멈춰 있는 때라 다른 일을 막지 않음
         # [bong][2026-12-23] 저장할 글의 등급을 먼저 보고 승인 화면에 함께 보임 (DA-015) => 실패해도 승인은 그대로 물음
         note = None
@@ -560,7 +605,7 @@ class DocAgent:
         if is_approved:
             scope.note_approved(name=name, args=args, grade=note, provenance=provenance)
             return {"type": "approve"}
-        record = ToolCallRecord(name=name, args=args, ok=False, approval="rejected_user")
+        record = ToolCallRecord(name=name, args=args, ok=False, approval="rejected_user", hooks=hook_rows)
         record.set_grade(note)
         if provenance is not None:
             record.provenance = dict(provenance.origins)

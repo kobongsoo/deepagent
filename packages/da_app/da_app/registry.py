@@ -51,6 +51,13 @@ def block_infos(tools_config:dict)->dict[str, BlockInfo]:
     return infos
 
 
+# [bong][2026-12-30] 설정에 있는 모든 블록의 도구 이름 (DA-037) => 지금 꺼 둔 도구에 훅을 걸어 두어도 오타로 보지 않게
+def tool_names(tools_config:dict)->list[str]:
+    names = [name for name, settings in tools_config.items() if isinstance(settings, dict) and "block" in settings]
+    infos = block_infos({**tools_config, "enabled": names})
+    return [spec.name for info in infos.values() for spec in info.tools]
+
+
 #----------------------------------------------------------------------
 # 켜진 블록 모두 불러오기
 # -in : tools_config = 설정 [tools] 절 {"enabled": ["rag"], "rag": {"block": …}}
@@ -90,6 +97,9 @@ def load_blocks(tools_config:dict, ports:dict[str, Any], groups:list[str], index
         block_ports:dict = {}
         for port_name in info.ports:
             block_ports[port_name] = ports[port_name]
+        for port_name in info.optional_ports:           # [bong][2026-12-30] 있으면 쓰는 포트 (DA-039)
+            if ports.get(port_name) is not None:
+                block_ports[port_name] = ports[port_name]
         context = BlockContext(settings=settings, ports=block_ports, groups=groups, index_groups=index_groups,
                                notify=notify)
         tools = block.build_tools(context)

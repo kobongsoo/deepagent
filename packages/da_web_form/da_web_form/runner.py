@@ -9,7 +9,7 @@
 import time
 
 from .shop import ShopItem                              # [bong][2026-12-25] DA-028
-from .types import BrowserClosed, FormValue, LoginSecret, StepStopped, WebFormRun, WebRecipe
+from .types import BlockedName, BrowserClosed, FormValue, LoginSecret, StepStopped, WebFormRun, WebRecipe
 from .values import fill_text, fill_url
 
 __all__ = ["WebFormRunner"]
@@ -86,6 +86,8 @@ class WebFormRunner:
         except StepStopped as e:
             run.end = "stopped"
             run.message = f'{shown}에서 멈췄습니다. {e}'
+            if isinstance(e, BlockedName):              # [bong][2026-12-30] 까닭을 기록에 (DA-038)
+                run.risk.append({"step": run.steps_done + 1, "verdict": "risky", "by": ["rule"], "word": e.word})
         run.fill_sec = round(time.monotonic() - started - self.person_sec, 1)
         self.browser.release()
         return run

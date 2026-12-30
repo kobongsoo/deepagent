@@ -736,6 +736,11 @@ function showJob(job, isFresh) {
     box.appendChild(make("div", "job-line", counts));
     if (report.stopped) box.appendChild(make("div", "find-note", "중간에 멈춤: " + report.stopped + ". 같은 단추를 다시 누르면 이어서 합니다."));
     report.failed.forEach(function (failure) { box.appendChild(make("div", "find-note bad", failure.path + "\n" + failure.reason)); });
+    // [bong][2026-12-30] 안전 검사로 건너뛴 파일 · 알릴 것 (DA-039)
+    const blocked = report.blocked || [];
+    if (blocked.length) box.appendChild(make("div", "find-note bad", "안전 검사로 건너뜀 " + blocked.length));
+    blocked.forEach(function (row) { box.appendChild(make("div", "find-note bad", row.path + "\n" + row.reason)); });
+    (report.notices || []).forEach(function (notice) { box.appendChild(make("div", "find-note", notice)); });
     const unsupported = Object.keys(report.unsupported).map(function (extension) { return extension + " " + report.unsupported[extension] + "개"; });
     if (unsupported.length > 0) box.appendChild(make("div", "find-note", "설정이 꺼져 있어 지나친 형식: " + unsupported.join(", ")));
   }

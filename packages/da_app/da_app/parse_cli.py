@@ -23,7 +23,7 @@ from da_core import (AgentResult, PortError, ToolCallRecord, canonical_path, fin
 from da_tool_document import FileFinder
 from da_tool_document.read_block import file_hash
 
-from .parse_issues import ISSUE_KINDS, ParseIssueBook, chunk_hash, summarize
+from .parse_issues import ISSUE_KINDS, SCAN_KINDS, ParseIssueBook, chunk_hash, summarize
 from .parse_view import cut_view, format_view, make_doc_parser, make_view
 from .policy import locked_mark
 
@@ -38,6 +38,7 @@ EXIT_SETTING = 2
 EXIT_OUTSIDE = 3
 SOURCE = "parse"                        # 실행 기록의 출처 이름
 # 기록한 청크가 지금은 어떤지 → 보일 글
+KIND_NAMES = {**ISSUE_KINDS, **SCAN_KINDS}      # [bong][2026-12-30] DA-039
 STATE_TEXTS = {"same_parser": "그때와 같은 파서 · 설정", "changed": "청크 글이 달라짐 — 고쳐졌을 수 있으니 확인하세요", "same": "파서 · 설정은 바뀌었지만 청크 글은 그대로",
                "missing": "같은 파일을 찾지 못해 확인 안 함", "failed": "지금 파서로 읽지 못함"}
 
@@ -207,9 +208,13 @@ def _show_issues(config:dict, book:ParseIssueBook, as_json:bool)->int:
 
     print(f'파일 {len(groups)}개 · 문제 {sum(len(group["issues"]) for group in groups)}건')
     for group in groups:
-        counts = ", ".join(f'{ISSUE_KINDS.get(kind, kind)} {count}' for kind, count in group["kinds"].items())
+        counts = ", ".join(f'{KIND_NAMES.get(kind, kind)} {count}' for kind, count in group["kinds"].items())
         print(f'\n{group["file_name"]} ({group["file_sha256"][:12]}) · {counts}')
         for issue in group["issues"]:
+            if issue.get("scope") == "file":            # [bong][2026-12-30] 안전 검사 (DA-039)
+                action = "건너뜀" if issue.get("action") == "skipped" else "주의만"
+                print(f'  파일 전체 · {SCAN_KINDS.get(issue["kind"], issue["kind"])} · {issue.get("ts", "")[:10]} · {issue.get("source", "")} · {action}')
+                continue
             print(f'  청크 {issue["chunk_no"]} · {ISSUE_KINDS.get(issue["kind"], issue["kind"])} · {issue.get("ts", "")[:10]} · {STATE_TEXTS[issue["state"]]}')
     return EXIT_OK
 
@@ -226,6 +231,8 @@ def _check_again(config:dict, groups:list[dict]):
             changed_issues:list = []
             for issue in group["issues"]:
                 issue["state"] = "same_parser"
+                if issue.get("scope") == "file":        # [bong][2026-12-30] 안전 검사에 걸린 파일은 다시 열어 보지 않음 (DA-039)
+                    continue
                 if issue["chunk_fingerprint"] != now:
                     changed_issues.append(issue)
             if len(changed_issues) == 0:

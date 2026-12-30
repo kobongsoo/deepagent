@@ -54,7 +54,7 @@
 
 - [x] T024 [P] 측정 스크립트: 조건 질문 10개 켬/끔 비교 · 응답 시간 1만 건 — tests/eval/field_filter_eval.py
 - [x] T025 [P] 평가 보고서(SC-001~006, 실제 서식 미확인 명시) — report/추출값조건검색_평가보고서_YYYYMMDD.md
-- [x] T026 사용설명서와 DA-014 정책 예시 주석 한 줄(`"tools.extract.index.enabled" = false`) — report/추출값조건검색_사용설명서_YYYYMMDD.md, config/policy.example.toml
+- [x] T026 사용설명서와 DA-014 정책 예시 주석 한 줄(`"tools.extract.index.enabled" = false`) — specs/DA-035-extract-field-filter/추출값조건검색_사용설명서_20261229.md, config/policy.example.toml
 
 ## 의존 관계
 

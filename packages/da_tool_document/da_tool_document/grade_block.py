@@ -89,7 +89,7 @@ def _format_choices(paths:list[str])->str:
 class GradeToolBlock(ReadToolBlock):
 
     def info(self)->BlockInfo:
-        return BlockInfo(name="grade", description="문서 보안 등급 확인", ports=["doc_parser", "doc_search", "grade_checker"],
+        return BlockInfo(name="grade", description="문서 보안 등급 확인", ports=["doc_parser", "doc_search", "grade_checker"], optional_ports=["file_scanner"],
                          tools=[ToolSpec(name=TOOL_NAME, for_subagents=False)])
 
     # 도구 설명만으로는 검색에 문서가 없을 때 부르지 않고 "찾지 못했다" 로 끝낸 일이 10번 중 2번 있었음 (DA-018 측정)

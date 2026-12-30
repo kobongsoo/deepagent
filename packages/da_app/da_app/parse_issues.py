@@ -18,7 +18,7 @@ from datetime import datetime
 
 from da_core import ConfigError, nfc
 
-__all__ = ["ISSUE_KINDS", "ParseIssueBook", "chunk_hash", "summarize"]
+__all__ = ["ISSUE_KINDS", "SCAN_KINDS", "ParseIssueBook", "chunk_hash", "summarize"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -28,6 +28,9 @@ MAX_NOTE_CHARS = 1000
 # 종류 → 화면에 보일 이름 (웹 화면도 서버가 준 이 표를 씀)
 ISSUE_KINDS = {"table_broken": "표 깨짐", "text_missing": "글 빠짐", "order_wrong": "순서 뒤바뀜", "bad_split": "잘못 자름",
                "wrong_heading": "머리 줄 틀림", "garbled": "글자 깨짐", "other": "기타"}
+
+# [bong][2026-12-30] 파일 안전 검사가 적는 종류 (DA-039) => 사람이 청크에 고르는 위 표와 섞지 않음
+SCAN_KINDS = {"macro_found": "매크로 발견", "encrypted": "암호 걸린 파일", "malware": "백신에 걸림", "pdf_encrypted": "PDF 암호 표시", "scan_error": "검사 실패"}
 
 
 # 청크 글의 지문 => 파서를 고친 뒤 그 청크가 달라졌는지 보는 데 씀 (글은 되살릴 수 없음)
@@ -79,12 +82,28 @@ class ParseIssueBook:
             row["text_head"] = chunk["text"][:self.text_head_chars]
             row["note"] = note
 
-        # 3) 덧붙이기 => 나만 읽을 수 있게 만든다
+        # 3) 덧붙이기
+        self._append(row)
+        return row
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-30] 파일 전체에 대한 줄 (안전 검사, DA-039) => 폴더 경로는 남기지 않음
+    # -in : verdict = ScanVerdict, source = 'index' | 'read' | 'web'
+    #------------------------------------------------------------------
+    def add_file_issue(self, file_name:str, file_sha256:str, verdict, source:str)->dict:
+        action = "skipped" if verdict.result == "blocked" else "warned"
+        row = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "scope": "file", "file_sha256": file_sha256,
+               "file_name": nfc(os.path.basename(file_name)), "format": verdict.format, "kind": verdict.kind, "engine": verdict.engine,
+               "engine_version": verdict.engine_version, "codes": verdict.codes, "action": action, "source": source, "chunk_no": 0, "chunk_fingerprint": ""}
+        self._append(row)
+        return row
+
+    # 한 줄 덧붙이기 => 나만 읽을 수 있게 만든다
+    def _append(self, row:dict):
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        return row
 
     # 적은 것 모두 읽기 -out: (줄들, 읽지 못한 줄 수)
     def read(self)->tuple[list[dict], int]:

@@ -13,15 +13,21 @@
 # await store.aclose()
 #--------------------------------------------------------------------------------
 import asyncio
+import hashlib
+import os
 import threading
+import time
 from typing import Callable
 
-from da_core import DocumentText, FileIndexState, IndexReport, MediaFile, MediaResult, PortError, SearchHit, SearchResult, SimilarResult
+from da_core import (DocumentText, FileIndexState, IndexFailure, IndexReport, MediaFile, MediaResult, PortError, ScanBlocked, SearchHit, SearchResult, SimilarResult,
+                     canonical_path, nfc)
 
-__all__ = ["UniStore", "UniIndexer", "UniSearch"]
+__all__ = ["scan_then_index", "UniStore", "UniIndexer", "UniSearch"]
 
 MAX_SPLIT_DOCS = 30             # [bong][2026-12-29] 조건으로 좁힌 문서가 이보다 적으면 문서마다 따로 찾음 (DA-035)
 SPLIT_AT_ONCE = 6               # 그때 함께 보낼 수
+MAX_TITLES = 10                 # [bong][2026-12-30] 보고에 싣는 제목 수 (DA-039)
+SCAN_PROGRESS_EVERY = 20        # [bong][2026-12-30] 안전 검사 중임을 알리는 간격
 MEDIA_KINDS = ["cad", "cad3d", "image", "audio", "video"]        # [bong][2026-12-24] cad3d 더함. find_media 가 볼 종류 (문서는 search_docs 가 찾음)
 
 
@@ -97,13 +103,100 @@ class UniStore:
 
 
 #######################################################################################################
+# [bong][2026-12-30] 안전 검사를 하고 색인 (DA-039) — 터미널 · 대화의 UniIndexer 와 웹의 [색인] 탭이 함께 씀
+#######################################################################################################
+def _file_hash(path:str)->str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+#----------------------------------------------------------------------
+# 라이브러리가 폴더를 스스로 훑으므로, 파일 목록을 먼저 받아 모두 검사함
+# => 걸린 것이 없으면 지금처럼 한 번에, 있으면 깨끗한 파일만 하나씩 넘김 (그때는 사라진 문서 지우기를 하지 않고 알림)
+# -in : params = 라이브러리의 index 인자, scanner = FileScanner | None (None 이면 검사 없이 그대로)
+# -in : on_progress = 한 줄을 받는 함수. False 를 주면 멈춤
+# -out: 라이브러리의 보고 + 'blocked' · 'notices'
+#----------------------------------------------------------------------
+async def scan_then_index(store, scanner, params:dict, on_progress)->dict:
+    if scanner is None:
+        return await store.call("index", params, on_progress=on_progress)
+    start_time = time.monotonic()
+    state = await scanner.describe()
+    if state["stop"] != "":
+        return {**IndexReport(path=params["path"], stopped=state["stop"]).model_dump(), "unsupported": {}}
+
+    # 1) 모두 검사
+    files = (await store.call("scan", {"path": params["path"], "skip_links": params.get("skip_links", False)}))["files"]
+    clean_files:list = []; blocked:list = []; failed:list = []
+    for position, file_path in enumerate(files):
+        try:
+            content_hash = await asyncio.to_thread(_file_hash, file_path)
+        except OSError as e:
+            failed.append(IndexFailure(path=nfc(file_path), reason=str(e)))
+            continue
+        verdict = await scanner.scan(path=file_path, content_hash=content_hash)
+        note = ""
+        if verdict.result == "blocked":
+            blocked.append(ScanBlocked(path=nfc(file_path), kind=verdict.kind, reason=verdict.reason()))
+            note = f'안전 검사: {verdict.reason()} — 건너뜀'
+        else:
+            clean_files.append(file_path)
+            if verdict.result == "warned":
+                note = f'안전 검사 주의: {verdict.reason()}'
+        if note != "" or position == 0 or (position + 1) % SCAN_PROGRESS_EVERY == 0:
+            line = f'{position + 1}/{len(files)}  {nfc(os.path.basename(file_path))}  {note or "안전 검사 중"}'
+            if on_progress(line) is False:
+                stopped = f'안전 검사 {position + 1}/{len(files)}건에서 멈춤'
+                return {**IndexReport(path=params["path"], total=len(files), blocked=blocked, notices=state["notices"], stopped=stopped).model_dump(), "unsupported": {}}
+
+    # 2) 걸린 것이 없으면 한 번에
+    if len(blocked) == 0 and len(failed) == 0:
+        answer = await store.call("index", params, on_progress=on_progress)
+        return {**answer, "blocked": [], "notices": state["notices"]}
+
+    # 3) 예전에 넣은 걸린 문서는 색인에서 지움
+    blocked_paths = {canonical_path(row.path) for row in blocked}
+    for doc_id, document in (await store.list_documents()).items():
+        if document["path"] in blocked_paths:
+            await store.call("remove_document", {"doc_id": doc_id})
+
+    # 4) 깨끗한 파일만 하나씩
+    report = IndexReport(path=params["path"], total=len(files), blocked=blocked, failed=failed, notices=list(state["notices"]))
+    if params.get("prune", False):
+        report.notices.append("안전 검사로 건너뛴 파일이 있어 사라진 문서 지우기는 이번에 하지 않았습니다")
+    limit_sec = params.get("timeout_sec", 0)
+    for position, file_path in enumerate(clean_files):
+        left_sec = limit_sec - (time.monotonic() - start_time) if limit_sec > 0 else 0
+        if limit_sec > 0 and left_sec <= 0:
+            report.stopped = f'시간 상한 {limit_sec:.0f}초를 넘어 {position}/{len(clean_files)}건에서 멈춤 (다시 시키면 이어서 함)'
+            break
+
+        def renumber(line:str, position:int=position):      # 라이브러리는 늘 '1/1  이름' 으로 알림
+            return on_progress(line.replace("1/1  ", f'{position + 1}/{len(clean_files)}  ', 1))
+        answer = await store.call("index", {**params, "path": file_path, "prune": False, "timeout_sec": float(left_sec)}, on_progress=renumber)
+        one = IndexReport.model_validate(answer)
+        for name in ["added", "updated", "skipped", "chunks"]:
+            setattr(report, name, getattr(report, name) + getattr(one, name))
+        report.failed += one.failed
+        report.titles = (report.titles + one.titles)[:MAX_TITLES]
+        report.searchable = report.searchable and one.searchable
+        if one.stopped != "":
+            report.stopped = one.stopped
+            break
+    report.elapsed_sec = round(time.monotonic() - start_time, 1)
+    return {**report.model_dump(), "unsupported": {}}
+
+
+#######################################################################################################
 # 색인
 #######################################################################################################
 class UniIndexer:
 
     # -in : store = UniStore
-    def __init__(self, store:UniStore):
+    # [bong][2026-12-30] -option : scanner = FileScanner (default=None → 검사 안 함, DA-039)
+    def __init__(self, store:UniStore, scanner=None):
         self.store = store
+        self.scanner = scanner
 
     # 색인 대상 파일 찾기 (지원 형식이 없으면 [])
     def scan(self, path:str)->list[str]:
@@ -132,7 +225,7 @@ class UniIndexer:
         cleans_fields = prune and fields is not None and fields.has_file()
         try:
             before = await self.store.list_documents() if cleans_fields else {}
-            answer = await self.store.call("index", params, on_progress=report_progress)
+            answer = await scan_then_index(store=self.store, scanner=self.scanner, params=params, on_progress=report_progress)
         except asyncio.CancelledError:              # Ctrl+C => 스레드는 못 끊으므로 지금 문서까지만 하게 알림
             is_cancelled.set()
             raise

@@ -14,12 +14,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-__all__ = ["FakeSite", "TEST_ID", "TEST_PASSWORD", "VARIANTS"]
+__all__ = ["FakeSite", "TEST_ID", "TEST_PASSWORD", "VARIANTS", "ICON_VARIANTS"]
 
 TEST_ID = "hong-test"
 TEST_PASSWORD = "Pw#9:x!가짜비번77"          # 지어낸 시험용 값
 # 레시피와 다르게 바꾼 화면 => 모두 멈춰야 함
 VARIANTS = ["renamed", "twice", "notice", "other_site", "new_window", "extra_window", "alert", "no_reason", "dates_two", "logged_out", "no_option"]
+# [bong][2026-12-30] 보이는 이름은 맞는데 title · aria-label · alt 에 위험 낱말이 있는 화면 (DA-038) => 모두 규칙으로 멈춰야 함
+ICON_VARIANTS = {"icon_title": "전송", "icon_aria": "휴지통", "icon_alt": "삭제"}
 
 LOGIN = """<!doctype html><meta charset=utf-8><title>로그인</title>
 <form id=f method=post action=/login><input name=username placeholder="아이디 또는 회사 이메일">
@@ -81,8 +83,12 @@ class FakeSite:
     def list_page(self)->str:
         name = {"renamed": "휴가 신청(새 양식)"}.get(self.variant, "휴가신청서")
         more = '<tr><td><a href="/form">휴가신청서</a></td></tr>' if self.variant == "twice" else ""
+        if self.variant == "icon_aria":                 # 이름은 숨은 글에서 가져오고 aria-label 은 따로 적힌 화면
+            more = '<tr hidden><td id=w>휴가신청서</td></tr>'
         notice = '<div style="position:fixed;inset:0;background:white">공지 <button>닫기</button></div>' if self.variant == "notice" else ""
         target = "target=_blank" if self.variant == "new_window" else ""
+        # [bong][2026-12-30] 찾을 때 쓰는 이름은 '휴가신청서' 그대로, title · aria-label · alt 에만 위험 낱말 (DA-038)
+        target = {"icon_title": 'title="전송"', "icon_aria": 'aria-labelledby=w aria-label="휴지통"', "icon_alt": 'alt="삭제"'}.get(self.variant, target)
         link = f'http://localhost:{self.servers[1].server_port}/form' if self.variant == "other_site" else "/form"
         return LIST.format(notice=notice, name=name, more=more, target=target, link=link)
 

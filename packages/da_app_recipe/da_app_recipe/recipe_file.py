@@ -115,7 +115,7 @@ def _read_target(body:dict, where:str, ways:tuple, names:list[str])->Target:
     return target
 
 
-def _read_step(item, number:int, names:list[str])->Step:
+def _read_step(item, number:int, names:list[str], extra_words:tuple=())->Step:
     where = f'{number}단계'
     if item == "open":
         return Step(kind="open")
@@ -148,7 +148,7 @@ def _read_step(item, number:int, names:list[str])->Step:
         if "when" in body and "unless" in body:
             raise _wrong(f'{where} 에는 when 과 unless 가운데 하나만 적어야 합니다')
         target = _read_target(body, where, ways=ways, names=names)
-        if is_blocked_name(target.text):
+        if is_blocked_name(target.text, extra_words=extra_words):
             raise _wrong(f"{where}: '{target.text}' 은(는) 누를 수 없습니다. 보내기 · 저장 · 삭제 · 설치는 사람이 직접 합니다")
         conditions = {key: _text(body[key], f'{where}.{key}') for key in ("when", "unless") if key in body}
         return Step(kind=kind, target=target, **conditions)
@@ -195,8 +195,9 @@ def _check_order(steps:list[Step]):
 #----------------------------------------------------------------------
 # 파일 내용 → AppRecipe (틀리면 AppRecipeFileError)
 # -in : name = 레시피 이름, data = 프로그램단계.yaml 의 내용, skill_data = SKILL.md 의 내용 (지문에만 씀)
+# [bong][2026-12-30] -option : extra_words = 설정 risky_words 로 더한 낱말 (DA-038)
 #----------------------------------------------------------------------
-def parse_app_recipe(name:str, data:bytes, skill_data:bytes)->AppRecipe:
+def parse_app_recipe(name:str, data:bytes, skill_data:bytes, extra_words:tuple=())->AppRecipe:
     # 1) YAML
     try:
         loaded = yaml.load(data.decode("utf-8-sig"), Loader=_StrictLoader)
@@ -214,7 +215,7 @@ def parse_app_recipe(name:str, data:bytes, skill_data:bytes)->AppRecipe:
     items = loaded["steps"]
     if not isinstance(items, list) or not 2 <= len(items) <= MAX_STEPS:
         raise _wrong(f'steps 는 2 ~ {MAX_STEPS}개의 목록이어야 합니다')
-    steps = [_read_step(item, number=number, names=names) for number, item in enumerate(items, start=1)]
+    steps = [_read_step(item, number=number, names=names, extra_words=extra_words) for number, item in enumerate(items, start=1)]
     _check_order(steps)
 
     # 3) 지문 => 두 파일의 경계가 섞이지 않게 각각 지문을 낸 뒤 합침
@@ -228,7 +229,7 @@ def has_app_steps_file(folder:str)->bool:
 
 
 # 폴더에서 읽기 -in : folder = 레시피 폴더, name = 이름, skill_data = SKILL.md 의 내용
-def read_app_recipe(folder:str, name:str, skill_data:bytes)->AppRecipe:
+def read_app_recipe(folder:str, name:str, skill_data:bytes, extra_words:tuple=())->AppRecipe:
     path = os.path.join(folder, APP_STEPS_FILE_NAME)
     if not os.path.isfile(path):
         raise AppRecipeFileError(f'{APP_STEPS_FILE_NAME} 이 없습니다: {folder}')
@@ -236,4 +237,4 @@ def read_app_recipe(folder:str, name:str, skill_data:bytes)->AppRecipe:
         data = f.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise _wrong(f'{MAX_FILE_BYTES:,}바이트보다 큽니다')
-    return parse_app_recipe(name=name, data=data, skill_data=skill_data)
+    return parse_app_recipe(name=name, data=data, skill_data=skill_data, extra_words=extra_words)

@@ -8,7 +8,7 @@ import os
 import tomllib
 from datetime import date
 
-from da_core import ConfigError, WorkHours
+from da_core import ConfigError, WorkHours, parse_hooks
 
 from .policy import POLICY_KEY, apply_policy, default_policy_path, known_values, policy_report, read_policy
 
@@ -40,6 +40,8 @@ PATH_KEYS = [(["parser"], "lib_path"), (["parser", "chunk"], "tokenizer"),
              (["tools", "extract"], "schema_dir"),                                               # [bong][2026-12-28] DA-031
              (["web", "search"], "upload_dir")]                                                  # [bong][2026-12-24] DA-024
 
+SCAN_ENGINES = ["macro", "encrypted", "clamav"]      # [bong][2026-12-30] DA-039
+HOOKS_FOLDER_KEY = "_folder"      # [bong][2026-12-30] [hooks] 절에 넣어 두는 deepagent 폴더 (DA-037)
 VOLUME_TOOLS = ["get_document", "read_document", "mpower_read"]      # [bong][2026-12-29] 문서 전체를 여는 도구 (DA-036)
 
 # 꼭 있어야 하는 값 (절, 키)
@@ -245,6 +247,71 @@ def volume_settings(config:dict)->dict:
         except ValueError as e:
             raise ConfigError(f'[guard.volume].{e}') from None
     return section
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-30] 파일 안전 검사 (DA-039, [index.scan]) => 꺼져 있어도 값이 틀리면 시작하지 않음
+# -out: {'enabled', 'engines', 'macro', 'on_detect', 'on_error', 'check_read', 'max_file_mb', 'timeout_sec', 'clamav': {'socket', 'required', 'max_age_days'}}
+#----------------------------------------------------------------------
+def scan_settings(config:dict)->dict:
+    written = config.get("index", {}).get("scan", {})
+    settings = {"enabled": False, "engines": ["macro", "encrypted"], "macro": "any", "on_detect": "skip", "on_error": "skip", "check_read": True,
+                "max_file_mb": 50, "timeout_sec": 20, "clamav": {}}
+    clamav = {"socket": "", "required": False, "max_age_days": 7}
+    if not isinstance(written, dict) or not isinstance(written.get("clamav", {}), dict):
+        raise ConfigError("[index.scan] · [index.scan.clamav] 는 절이어야 함")
+    for section, defaults, values in [("index.scan", settings, written), ("index.scan.clamav", clamav, written.get("clamav", {}))]:
+        unknown = [key for key in values if key not in defaults]        # 오타를 모르고 지나가면 켠 줄 알게 됨
+        if len(unknown) > 0:
+            raise ConfigError(f'[{section}] 에 모르는 키가 있음:{", ".join(unknown)}')
+        defaults.update(values)
+    settings["clamav"] = clamav
+
+    for section, values, keys in [("index.scan", settings, ["enabled", "check_read"]), ("index.scan.clamav", clamav, ["required"])]:
+        for key in keys:
+            if not isinstance(values[key], bool):
+                raise ConfigError(f'[{section}].{key} 는 true · false 여야 함:{values[key]!r}')
+    for key, choices in {"macro": ["any", "suspicious"], "on_detect": ["skip", "warn"], "on_error": ["skip", "allow"]}.items():
+        if settings[key] not in choices:
+            raise ConfigError(f'[index.scan].{key} 는 {" · ".join(choices)} 가운데 하나여야 함:{settings[key]!r}')
+    engines = settings["engines"]
+    if not isinstance(engines, list) or len(engines) == 0 or any(name not in SCAN_ENGINES for name in engines):
+        raise ConfigError(f'[index.scan].engines 에는 {" · ".join(SCAN_ENGINES)} 만 적을 수 있음:{engines!r}')
+    for section, values, key in [("index.scan", settings, "max_file_mb"), ("index.scan", settings, "timeout_sec"), ("index.scan.clamav", clamav, "max_age_days")]:
+        is_number = type(values[key]) in [int, float]
+        if not is_number or not 0 < values[key] < float("inf"):
+            raise ConfigError(f'[{section}].{key} 는 0 보다 큰 수여야 함:{values[key]!r}')
+    if not isinstance(clamav["socket"], str):
+        raise ConfigError(f'[index.scan.clamav].socket 은 글이어야 함:{clamav["socket"]!r}')
+    if "clamav" in engines:
+        from da_scan.clamav import is_local_place
+
+        if not is_local_place(clamav["socket"]):
+            raise ConfigError("[index.scan.clamav].socket 은 이 컴퓨터의 것만 됨 (유닉스 소켓의 전체 경로 · 127.0.0.1:포트 · [::1]:포트)")
+    return settings
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-30] 도구 호출 훅 (DA-037, [hooks])
+# => 꺼져 있어도 모양이 틀리면 시작하지 않음. 도구 이름과 env: 값은 켰을 때만 봄 (토큰이 없는 창에서도 다른 명령이 되게)
+# -out: {'enabled', 'max_arg_chars', 'specs': [HookSpec], 'folder': 훅의 작업 폴더(deepagent 폴더)}
+#----------------------------------------------------------------------
+def hooks_settings(config:dict)->dict:
+    from .registry import tool_names
+
+    section = dict(config.get("hooks", {})) if isinstance(config.get("hooks", {}), dict) else config["hooks"]
+    folder = section.pop(HOOKS_FOLDER_KEY, PROJECT_ROOT) if isinstance(section, dict) else PROJECT_ROOT
+    try:
+        specs = parse_hooks(section)
+        is_on = section.get("enabled", False)
+        if is_on and len(specs) > 0:
+            specs = parse_hooks(section, tool_names=tool_names(config["tools"]))
+    except ValueError as e:
+        raise ConfigError(str(e)) from None
+    if is_on:
+        for spec in specs:
+            spec.env = _resolve_env(spec.env)
+    return {"enabled": is_on, "max_arg_chars": section.get("max_arg_chars", 20000), "specs": specs, "folder": folder}
 
 
 #----------------------------------------------------------------------
@@ -483,6 +550,8 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
             section = section.get(name, {})
         if section.get(key):
             section[key] = os.path.normpath(os.path.join(root, section[key]))
+    if isinstance(config.get("hooks"), dict):           # [bong][2026-12-30] 훅의 작업 폴더 (DA-037)
+        config["hooks"][HOOKS_FOLDER_KEY] = root
     recipe_dirs = config.get("recipes", {}).get("dirs")             # [bong][2026-12-23] 레시피 폴더는 목록 (DA-013)
     if isinstance(recipe_dirs, list) and all(isinstance(folder, str) for folder in recipe_dirs):
         config["recipes"]["dirs"] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in recipe_dirs]

@@ -137,7 +137,7 @@ class ExtractToolBlock(ToolBlock):
         if self.uses_index:
             tools.append(ToolSpec(name="find_by_fields", for_subagents=False))
             ports += ["field_index", "field_finder"]
-        return BlockInfo(name="extract", description="서식 문서에서 정한 칸 뽑기", ports=ports, tools=tools)
+        return BlockInfo(name="extract", description="서식 문서에서 정한 칸 뽑기", ports=ports, optional_ports=["file_scanner"], tools=tools)
 
     #------------------------------------------------------------------
     # 지시문에 붙일 규칙 => 이 블록이 켜졌을 때만 들어감
@@ -172,6 +172,7 @@ class ExtractToolBlock(ToolBlock):
         self.doc_search = context.ports["doc_search"]
         self.field_reader = context.ports["field_reader"]
         self.desk = context.ports["extract_desk"]
+        self.file_scanner = context.ports.get("file_scanner")       # [bong][2026-12-30] DA-039
         self.groups = list(context.groups)
         self.notify = context.notify
         self.field_index = context.ports.get("field_index")         # [bong][2026-12-29] DA-035
@@ -362,6 +363,10 @@ class ExtractToolBlock(ToolBlock):
             return None
         if state.state == "error":
             raise PortError("extract", "문서 권한을 확인할 수 없음")
+        if self.file_scanner is not None:                           # [bong][2026-12-30] 바로 읽기와 같은 안전 검사 (DA-039)
+            verdict = await self.file_scanner.scan(path=path, content_hash=content_hash)
+            if verdict.result == "blocked":
+                raise PortError("extract", f'안전 검사에 걸려 읽지 않음 ({verdict.reason()})')
         try:
             parsed = await asyncio.wait_for(self.parser.parse(path), timeout=self.timeout_sec)
         except TimeoutError as e:

@@ -4,7 +4,7 @@
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-__all__ = ["WebFormError", "RecipeFileError", "StepStopped", "BrowserClosed", "LoginSecret", "FormValue", "ValueRule", "Target", "Step", "LoginRule", "WebRecipe",
+__all__ = ["WebFormError", "RecipeFileError", "StepStopped", "BlockedName", "BrowserClosed", "LoginSecret", "FormValue", "ValueRule", "Target", "Step", "LoginRule", "WebRecipe",
            "WebFormRun", "site_of", "is_safe_url"]
 
 LOCAL_HOST = "127.0.0.1"                # 시험용 화면만 http 를 허락하는 주소
@@ -23,6 +23,13 @@ class RecipeFileError(WebFormError):
 # 단계를 하다 멈춤 (화면이 레시피와 다름 등)
 class StepStopped(WebFormError):
     pass
+
+
+# [bong][2026-12-30] 누르면 안 되는 이름이라 멈춤 => word 는 걸린 규칙 낱말 (DA-038 FR-009)
+class BlockedName(StepStopped):
+    def __init__(self, text:str, word:str):
+        super().__init__(text)
+        self.word = word
 
 
 # 사용자가 브라우저를 닫았거나 브라우저가 죽음
@@ -137,6 +144,7 @@ class WebFormRun:
     fill_sec:float = 0.0                # 승인 뒤 다 채울 때까지 (사람이 로그인한 시간은 뺌)
     model_calls:int = 0
     approved:bool = False
+    risk:list[dict] = field(default_factory=list)            # [bong][2026-12-30] 막은 판정 (DA-038). 규칙 낱말만
     cart:str = ""                       # [bong][2026-12-25] added(담겼다고 화면에 나옴) · unknown(확인 못 함) · '' (DA-028)
 
 

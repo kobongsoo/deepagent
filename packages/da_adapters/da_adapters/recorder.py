@@ -66,6 +66,8 @@ class JsonlRecorder:
             del row["content_mismatches"]                           # [bong][2026-12-25] 어긋난 값도 답의 글 => 결과와 개수만 (DA-022)
             for tool_call in row["tool_calls"]:
                 tool_call["args"] = sorted(tool_call["args"])       # 값은 빼고 인자 이름만
+                for hook in tool_call.get("hooks", []):              # [bong][2026-12-30] 훅이 준 까닭에도 문서 글 조각이 섞일 수 있음 (DA-037)
+                    hook.pop("reason", None)
                 tool_call.pop("grade_keywords", None)               # [bong][2026-12-23] 근거 낱말도 문서의 글 (DA-015)
         self._append(row=row, now=now)
 
@@ -107,6 +109,8 @@ class JsonlRecorder:
                             "fill_sec": run.fill_sec, "submitted": "unknown"}}
         if run.cart != "":                              # [bong][2026-12-25] 상품 이름 · 가격은 남기지 않음 (DA-028)
             row["web_form"]["cart"] = run.cart
+        if len(run.risk) > 0:                           # [bong][2026-12-30] 걸린 규칙 낱말 (DA-038 FR-009)
+            row["web_form"]["risk"] = run.risk
         if self.policy_sha != "":
             row["policy_sha"] = self.policy_sha
         if run.end not in ["done", "refused", "cancelled"]:
@@ -143,6 +147,8 @@ class JsonlRecorder:
                "question_chars": len(question), "tool_calls": [], "model_calls": run.model_calls, "recipe": recipe,
                "app_recipe": {"program": program, "end": run.end, "steps_done": run.steps_done, "steps_total": run.steps_total, "approved": run.approved,
                               "run_sec": run.run_sec, "pictures": run.pictures, "sent": "unknown"}}
+        if len(run.risk) > 0:                           # [bong][2026-12-30] 위험 판정과 걸린 규칙 낱말만. 모델이 읽은 단추 글은 save_text 여도 받지 않음 (DA-038 FR-005)
+            row["app_recipe"]["risk"] = run.risk
         if self.policy_sha != "":
             row["policy_sha"] = self.policy_sha
         if not is_normal_end:

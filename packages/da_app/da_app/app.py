@@ -11,15 +11,17 @@
 import os
 from typing import Callable
 
-from da_adapters import (JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
+from da_adapters import (HookRunner, JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
                          SqliteFieldStore, UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker, VolumeStore,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
-from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, media_settings, store_backend, uni_store_settings, volume_settings
+from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, hooks_settings, media_settings, scan_settings, store_backend, uni_store_settings, volume_settings
 from .grade_setup import make_grade_checker
+from .parse_issues import ParseIssueBook
+from .scan_record import RecordingScanner
 from .memory_file import load_memory, memory_settings, read_memory_file
 from .mpower_answer import IndexedReader
 from .mpower_reader import ConnectorReader
@@ -156,6 +158,7 @@ class App:
         self.mpower_reader = IndexedReader(reader=self.mpower, open_retriever=self.open_mpower_retriever, use_log=use_log,
                                            settings=config["tools"].get("mpower", {}))
 
+        self.hooks_settings = hooks_settings(config)                   # [bong][2026-12-30] 도구 호출 훅 (DA-037)
         self.volume_settings = volume_settings(config)                 # [bong][2026-12-29] 대량 열람 확인 (DA-036)
         self.check_provenance = check_provenance_settings(config)      # [bong][2026-12-25] 저장할 이름 · 폴더의 출처를 볼지 (DA-023)
         self.grade_checker = make_grade_checker(config)     # [bong][2026-12-23] 저장 전 등급 검사 (꺼져 있으면 None, DA-015)
@@ -166,12 +169,20 @@ class App:
         if self.document_grade_checker is None:
             self.document_grade_checker = UnavailableGradeChecker(reason="등급 검사가 꺼져 있음")
 
+        # [bong][2026-12-30] 파일 안전 검사 (꺼져 있으면 None, DA-039)
+        self.scan_settings = scan_settings(config)
+        self.file_scanner = None
+        if self.scan_settings["enabled"]:
+            from da_scan import LocalFileScanner            # 켰을 때만 olefile 이 필요
+
+            self.file_scanner = LocalFileScanner(settings=self.scan_settings)
+
         # 2) 블록
         if self.is_uni:                                     # [bong][2026-12-24] UI-001 1단계
-            self.indexer = UniIndexer(store=self.store)
+            self.indexer = UniIndexer(store=self.store, scanner=self.scanner_for("index"))
         else:
             self.indexer = Indexer(parser=self.parser, embedder=self.embedder, store=self.store,
-                                   extensions=config["index"]["extensions"])
+                                   extensions=config["index"]["extensions"], scanner=self.scanner_for("index"))
         # [bong][2026-12-21] 관련 판정 서버 (DA-001 T020c) => 주소가 비었으면 만들지 않음
         jev = config.get("jev", {})
         self.judge = None
@@ -274,7 +285,8 @@ class App:
             tools_config = {**tools_config, "extract": {**tools_config["extract"], "can_save": False, "can_save_fields": False}}      # [bong][2026-12-29] 색인에 저장도 (DA-035)
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
                  "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
-                 "grade_checker": self.document_grade_checker}
+                 "grade_checker": self.document_grade_checker,
+                 "file_scanner": self.scanner_for("read") if self.scan_settings["check_read"] else None}      # [bong][2026-12-30] DA-039
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
             ports["media_search"] = self.retriever
             ports["scene_reader"] = self.make_scene_reader()        # [bong][2026-12-27] DA-030
@@ -324,8 +336,18 @@ class App:
                         checkpointer=checkpointer, grade_checker=self.grade_checker,
                         read_memory=self._memory_reader(use_memory=use_memory),
                         check_provenance=self.check_provenance,          # [bong][2026-12-25] DA-023
+                        hooks=self.make_hook_gate(),                     # [bong][2026-12-30] DA-037
                         volume=self._make_volume_guard(),                # [bong][2026-12-29] DA-036
                         model_slots=model_slots)                # [bong][2026-12-24] 함께 쓸 동시 호출 자리 (DA-013 2단계)
+
+    # [bong][2026-12-30] 도구 호출 훅 만들기 (DA-037) => 꺼져 있거나 적힌 훅이 없으면 None (외부 명령을 하나도 돌리지 않음)
+    def make_hook_gate(self):
+        from da_agent.hooks import HookGate
+
+        settings = self.hooks_settings
+        if not settings["enabled"] or len(settings["specs"]) == 0:
+            return None
+        return HookGate(specs=settings["specs"], runner=HookRunner(folder=settings["folder"]), max_arg_chars=settings["max_arg_chars"], notify=self.notify)
 
     #------------------------------------------------------------------
     # [bong][2026-12-29] 대량 열람 확인 만들기 (DA-036) => 꺼져 있으면 None (집계 파일도 생기지 않음)
@@ -485,7 +507,15 @@ class App:
         self.mpower_store = MongoMpowerStore(uri=index_mongo_uri(self.config), db=db_name,
                                              num_candidates=self.config.get("retrieve", {}).get("num_candidates", 300))
 
+    # [bong][2026-12-30] 기록까지 하는 검사기 (꺼져 있으면 None, DA-039) -in : source = 'index' | 'read' | 'web'
+    def scanner_for(self, source:str):
+        if self.file_scanner is None:
+            return None
+        return RecordingScanner(scanner=self.file_scanner, book=ParseIssueBook(self.config), source=source, notify=self.notify)
+
     async def aclose(self):
+        if self.file_scanner is not None:               # [bong][2026-12-30] DA-039
+            self.file_scanner.close()
         await self.mpower.disconnect()                  # 로그아웃하고 세션을 버림
         self.parser.close()
         if self.grade_checker is not None:

@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_serializer      # pip install pydantic
 
-__all__ = ["RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "MediaFile", "SceneView", "DocumentText", "Evidence",
+__all__ = ["ScanVerdict", "ScanBlocked", "RUN_SCHEMA_VERSION", "APPROVAL_VALUES", "ParsedChunk", "ParsedDoc", "FileText", "FileIndexState", "SearchHit", "SearchResult", "MediaHit", "MediaResult", "SimilarResult", "MediaFile", "SceneView", "DocumentText", "Evidence",
            "IndexFailure", "IndexReport", "MpowerState", "time_range", "clock_text",
            "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult",
            "FieldDef", "FieldSchema", "FieldValue", "DocExtraction", "ExtractionTable",       # [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
@@ -194,6 +194,36 @@ class IndexFailure(BaseModel):
     reason:str
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-30] 파일 안전 검사 (DA-039) => 문서 글 · 매크로 코드 · 경로는 담지 않음
+#----------------------------------------------------------------------
+SCAN_ERRORS = {"timeout": "시간 상한 초과", "too_big": "크기 상한 초과", "clamd_missing": "백신을 찾지 못함", "worker_died": "검사 프로그램이 멈춤"}
+
+
+class ScanVerdict(BaseModel):
+    result:str = "clean"                # clean(깨끗함) · blocked(건너뜀) · warned(알리고 그대로)
+    kind:str = ""                       # macro_found · encrypted · malware · pdf_encrypted · scan_error
+    engine:str = ""                     # 판정을 낸 엔진 macro · encrypted · clamav
+    engine_version:str = ""
+    codes:list[str] = []                # 근거 ['vba_storage'] | ['autoexec', 'write'] | 시그니처 이름
+    format:str = ""                     # 내용으로 본 형식 ole · zip · pdf · other
+    elapsed_ms:int = 0
+
+    # 화면에 보일 까닭
+    def reason(self)->str:
+        code = self.codes[0] if len(self.codes) > 0 else ""
+        texts = {"macro_found": "매크로 발견", "encrypted": "암호 걸린 파일", "malware": f'백신: {code}', "pdf_encrypted": "PDF 암호 표시",
+                 "scan_error": f'검사 실패: {SCAN_ERRORS.get(code, f"파일 구조를 읽지 못함({code})")}'}
+        return texts.get(self.kind, self.kind)
+
+
+# 색인하지 않고 건너뛴 파일 하나 (보고에만 쓰므로 경로가 있음)
+class ScanBlocked(BaseModel):
+    path:str
+    kind:str
+    reason:str
+
+
 class IndexReport(BaseModel):
     path:str                            # 색인한 파일 · 폴더
     total:int = 0                       # 대상 파일 수
@@ -204,6 +234,8 @@ class IndexReport(BaseModel):
     moved:int = 0                       # [bong][2026-12-19] 위치만 고친 문서 (문서중앙화)
     excluded:dict[str, int] = {}        # [bong][2026-12-19] 색인하지 않은 이유 → 개수 (문서중앙화)
     failed:list[IndexFailure] = []
+    blocked:list[ScanBlocked] = []      # [bong][2026-12-30] 안전 검사에 걸려 건너뛴 파일 (DA-039)
+    notices:list[str] = []              # [bong][2026-12-30] 알릴 것 (백신을 찾지 못함 · 지우기를 하지 않음)
     titles:list[str] = []               # 넣은 문서 제목 (앞 10개)
     chunks:int = 0                      # 이번에 넣은 청크 수
     searchable:bool = True              # 새 청크가 검색되는 것까지 확인했는지
@@ -305,6 +337,7 @@ class BlockInfo(BaseModel):
     version:str = "0.1.0"
     description:str = ""
     ports:list[str] = []                        # 필요한 포트 이름 ['doc_search']
+    optional_ports:list[str] = []               # [bong][2026-12-30] 있으면 쓰는 포트 ['file_scanner'] (DA-039)
     tools:list[ToolSpec] = []
 
 
@@ -333,6 +366,8 @@ class ToolCallRecord(BaseModel):
     grade_keywords:list[str] = []               # [trace].save_text = true 일 때만 기록
     reason:str = ""                             # [bong][2026-12-23] 'not_in_recipe' = 레시피에 없는 도구라 실행하지 않음 (DA-013, 없으면 기록에 칸 없음), 'repeated' = 되풀이한 bash (DA-002 FR-019)
                                                 # [bong][2026-12-29] 'policy_constraint' = 관리자 정책의 인자 제약을 어겨 실행하지 않음 (DA-034)
+                                                # [bong][2026-12-30] 'hook_denied' = 관리자가 정한 검사 프로그램이 거부함 (DA-037)
+    hooks:list[dict] = []                       # [bong][2026-12-30] 훅의 판정 [{'name', 'decision', 'exit_code', 'elapsed_ms', 'reason'}] (DA-037, 훅이 돌지 않았으면 기록에 칸 없음)
     volume:dict = {}                            # [bong][2026-12-29] 열람 확인 {'reason': 'daily', 'count': 51, 'limit': 50, 'at': …, 'decision': 'approved'} (DA-036, 묻지 않았으면 기록에 칸 없음)
     violations:list[str] = []                   # [bong][2026-12-29] 어긴 제약 이름 ['extensions'] (DA-034, 없으면 기록에 칸 없음)
     extraction:dict = {}                        # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 문서 수 · 결과 개수만 (DA-031, 다른 도구면 기록에 칸 없음. 뽑은 값은 여기에 넣지 않음)
@@ -357,6 +392,8 @@ class ToolCallRecord(BaseModel):
             row.pop("reason", None)
         if len(self.volume) == 0:               # [bong][2026-12-29] DA-036
             row.pop("volume", None)
+        if len(self.hooks) == 0:                # [bong][2026-12-30] DA-037
+            row.pop("hooks", None)
         if len(self.violations) == 0:           # [bong][2026-12-29] DA-034
             row.pop("violations", None)
         if len(self.provenance) == 0:           # [bong][2026-12-25] DA-023

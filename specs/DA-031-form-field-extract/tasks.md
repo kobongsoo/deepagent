@@ -43,7 +43,7 @@
 ## Phase 7: Polish
 - [x] T024 측정 스크립트(SC-001~004, 인젝션 3건 따로) — tests/eval/measure_extract.py
 - [x] T025 30건으로 재고 json_mode 기본값 정하기 — report/서식항목추출_평가보고서_YYYYMMDD.md · config/config.toml
-- [x] T026 [P] 사용 설명(칸 목록 쓰는 법) — report/서식항목추출_사용설명서_YYYYMMDD.md
+- [x] T026 [P] 사용 설명(칸 목록 쓰는 법) — specs/DA-031-form-field-extract/서식항목추출_사용설명서_20261228.md
 - [x] T027 [P] 전체 시험 회귀, spec.md 머리말 상태 고치기 — tests/ · specs/DA-031-form-field-extract/spec.md
 
 ## 합계

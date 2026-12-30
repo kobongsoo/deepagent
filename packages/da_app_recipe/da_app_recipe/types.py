@@ -141,3 +141,4 @@ class AppRun:
     run_sec:float = 0.0                 # 승인 뒤 넘길 때까지 (사람에게 묻고 기다린 시간은 뺌)
     model_calls:int = 0
     pictures:int = 0                    # 모델에 보인 캡처 수
+    risk:list[dict] = field(default_factory=list)            # [bong][2026-12-30] 위험 판정들 (DA-038). 규칙 낱말만, 화면 글은 없음

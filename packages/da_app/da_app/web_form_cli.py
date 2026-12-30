@@ -46,7 +46,7 @@ class WebFormRefused(Exception):
 #----------------------------------------------------------------------
 def web_form_settings(config:dict)->dict:
     settings = {"enabled": False, "allowed_sites": [], "risk_accepted_sites": [], "allow_saved_login": True, "browser": "auto", "step_timeout_sec": 15, "login_wait_minutes": 5,
-                "holidays_dir": os.path.join(PROJECT_ROOT, "config", "holidays"), "profile": {}, **config.get("web_form", {})}
+                "holidays_dir": os.path.join(PROJECT_ROOT, "config", "holidays"), "profile": {}, "risky_words": [], **config.get("web_form", {})}
     for key in ["enabled", "allow_saved_login"]:
         if not isinstance(settings[key], bool):
             raise ConfigError(f'[web_form].{key} 는 true 나 false')
@@ -65,6 +65,11 @@ def web_form_settings(config:dict)->dict:
         value = settings[key]
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not 1 <= value <= highest:
             raise ConfigError(f'[web_form].{key} 는 1 ~ {highest}')
+    # [bong][2026-12-30] 누르지 않을 낱말 더하기 (DA-038 FR-006 · 011) => 내장 목록은 뺄 수 없음
+    words = settings["risky_words"]
+    if not isinstance(words, list) or any(not isinstance(word, str) or word.strip() == "" for word in words):
+        raise ConfigError('[web_form].risky_words 는 낱말의 목록 (예: ["기표"]). 빈 글은 안 됨')
+    settings["risky_words"] = [word.strip() for word in words]
     browser = settings["browser"]
     if not isinstance(browser, str) or (browser != "auto" and not os.path.isfile(os.path.expanduser(browser))):
         raise ConfigError(f'[web_form].browser 는 "auto" 나 실제로 있는 실행 파일의 전체 경로 (지금 값: {browser!r})')
@@ -91,14 +96,15 @@ def _model_folders(config:dict)->list[str]:
 #----------------------------------------------------------------------
 # 화면 레시피 읽기 (틀리면 RecipeFileError) => 서버 · 브라우저를 쓰지 않으므로 recipe show 도 부름
 #----------------------------------------------------------------------
-def open_web_recipe(recipe:Recipe):
+# [bong][2026-12-30] -option : extra_words = 설정 risky_words (DA-038)
+def open_web_recipe(recipe:Recipe, extra_words:tuple=()):
     if recipe.allowed_tools != [WEB_FORM_TOOL]:
         raise RecipeFileError(f'화면 레시피의 allowed-tools 는 {WEB_FORM_TOOL} 하나여야 합니다')
     with open(recipe.path, "rb") as f:
         skill_data = f.read()
     if len(find_secret_lines(skill_data.decode("utf-8-sig", errors="replace").split("\n"))) > 0:
         raise RecipeFileError(f'SKILL.md 에 비밀번호처럼 보이는 글이 있습니다. {LOGIN_FILE_NAME} 로 옮기세요')
-    return read_web_recipe(folder=os.path.dirname(recipe.path), name=recipe.name, skill_data=skill_data)
+    return read_web_recipe(folder=os.path.dirname(recipe.path), name=recipe.name, skill_data=skill_data, extra_words=extra_words)
 
 
 #----------------------------------------------------------------------
@@ -109,7 +115,7 @@ def check_web_recipe(config:dict, recipe:Recipe)->str:
     try:
         settings = web_form_settings(config)
         _check_allowed(config=config, settings=settings)
-        web_recipe = open_web_recipe(recipe)
+        web_recipe = open_web_recipe(recipe, extra_words=tuple(settings["risky_words"]))
         _check_sites(config=config, settings=settings, sites=web_recipe.sites)
         _check_shop_model(config=config, web_recipe=web_recipe)
     except (WebFormRefused, RecipeFileError, ConfigError, OSError) as e:
@@ -245,7 +251,7 @@ def run_web_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
         _check_allowed(config=config, settings=settings)
         if not can_ask:
             raise WebFormRefused("화면 레시피는 사람이 직접 시작할 때만 됩니다")
-        web_recipe = open_web_recipe(recipe)
+        web_recipe = open_web_recipe(recipe, extra_words=tuple(settings["risky_words"]))
         _check_sites(config=config, settings=settings, sites=web_recipe.sites)
         _check_shop_model(config=config, web_recipe=web_recipe)
         lock = _try_lock(os.path.expanduser(lock_path))
@@ -313,6 +319,7 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str
         else:
             # 3) 채우기
             browser = make_browser(settings, web_recipe)
+            browser.extra_words = tuple(settings["risky_words"])          # [bong][2026-12-30] DA-038
             if check_stop is not None:
                 browser.check_stop = check_stop
             runner = WebFormRunner(browser=browser, notify=show, login_wait_sec=settings["login_wait_minutes"] * 60, step_timeout_sec=settings["step_timeout_sec"],

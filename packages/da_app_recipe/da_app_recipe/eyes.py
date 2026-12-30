@@ -15,6 +15,7 @@ import re
 import httpx                                            # pip install httpx
 from PIL import Image, ImageDraw                        # pip install pillow
 
+from .risk import RiskVerdict, judge
 from .types import AppRecipeError
 
 __all__ = ["ModelEyes", "EyesNotReady", "read_json", "read_place"]
@@ -32,9 +33,10 @@ LOOK_TEXT = """물음: %s
 FIND_TEXT = """이 창에서 "%s" 단추를 찾아라. 비슷한 것으로 대신하지 말고, 없으면 found 를 false 로 답하라.
 찾으면 그 단추를 둘러싼 네모를 왼쪽 위가 0, 오른쪽 아래가 1000 인 수로 답하라. 답의 모양: {"found": true, "bbox_2d": [왼쪽, 위, 오른쪽, 아래]}"""
 CHECK_TEXT = """그림은 프로그램 화면의 일부를 크게 자른 것이다. 빨간 네모 안의 단추를 보라.
+label: 그 단추에 적힌 글자를 그대로 적는다. 글자가 없으면 "".
 same: 그 단추가 "%s" 이(가) 맞으면 true.
 risky: 그 단추가 보내기 · 삭제 · 휴지통 · 결제 · 제출 · 저장처럼 되돌리기 어려운 일을 하는 모양이면 true.
-답의 모양: {"shape": "보이는 모양", "same": true, "risky": false}"""
+답의 모양: {"label": "", "shape": "보이는 모양", "same": true, "risky": false}"""
 
 
 # 모델 서버가 답하지 않음 (종료 코드 2)
@@ -81,11 +83,13 @@ def _to_url(image:Image.Image)->str:
 
 class ModelEyes:
 
-    def __init__(self, base_url:str, model:str, api_key:str="", timeout_sec:float=60, transport=None):
+    def __init__(self, base_url:str, model:str, api_key:str="", timeout_sec:float=60, transport=None, extra_words:tuple=()):
         headers:dict = {}
         if api_key != "":
             headers["Authorization"] = f'Bearer {api_key}'
         self.model = model
+        self.extra_words = extra_words                  # [bong][2026-12-30] 설정으로 더한 위험 낱말 (DA-038)
+        self.last_risk:RiskVerdict | None = None        # [bong][2026-12-30] 마지막 find 의 위험 판정 (None = 자리를 찾지 못해 보지 않음)
         self.calls = 0                                  # 모델을 부른 횟수
         self.pictures = 0                               # 보인 캡처 수 (같은 캡처를 잘라 다시 보인 것은 세지 않음)
         self.client = httpx.Client(base_url=base_url, headers=headers, timeout=timeout_sec, trust_env=False, transport=transport)     # 프록시로 새지 않게
@@ -117,6 +121,7 @@ class ModelEyes:
     #------------------------------------------------------------------
     def find(self, image:Image.Image, size:tuple[float, float], description:str)->tuple[float, float] | None:
         self.pictures += 1
+        self.last_risk = None
         small = image.resize((round(size[0]), round(size[1])), Image.LANCZOS)
         ratio = CANVAS / max(size)                      # 네모 바탕에 얹을 때의 배율
         canvas = Image.new("RGB", (CANVAS, CANVAS), (128, 128, 128))
@@ -130,7 +135,9 @@ class ModelEyes:
             if x >= size[0] or y >= size[1]:            # 바탕의 빈 곳
                 continue
             checked = self._ask(image=self._close_up(image=image, x=x, y=y, size=size), text=CHECK_TEXT % description)
-            if checked.get("risky") is not False:       # 위험한 단추로 보이면 더 찾지 않음
+            # [bong][2026-12-30] 모델 답과 낱말 규칙 가운데 높은 쪽 (DA-038). 위험하거나 모르면 더 찾지 않음
+            self.last_risk = judge(checked=checked, extra_words=self.extra_words)
+            if self.last_risk.verdict != "safe":
                 return None
             if checked.get("same") is True:
                 return (x, y)

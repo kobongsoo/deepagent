@@ -110,6 +110,24 @@ def _volume_text(call:dict)->str:
     return f' · 열람 {volume.get("count", "?")}/{volume.get("limit", "?")} {decision}'
 
 
+#----------------------------------------------------------------------
+# [bong][2026-12-30] 훅 판정 (DA-037) -out: ' · 훅 dlp_check 거부' | ' · 훅 dlp_check 물음 허락' | ' · 훅 dlp_check 시간 초과' (모두 허용이면 '')
+#----------------------------------------------------------------------
+def _hook_text(call:dict)->str:
+    hooks = call.get("hooks")
+    if not isinstance(hooks, list):
+        return ""
+    asked = {"approved": "물음 허락", "rejected_user": "물음 거절"}.get(call_approval(call), "물을 수 없어 거부")
+    titles = {"deny": "거부", "ask": asked, "error": "실패", "timeout": "시간 초과"}
+    text = ""
+    for hook in hooks:
+        if isinstance(hook, dict) and hook.get("decision") in titles:
+            text += f' · 훅 {hook.get("name", "?")} {titles[hook["decision"]]}'
+            if hook.get("reason"):                      # 글 저장을 켠 기록에만 있음
+                text += f'({hook["reason"]})'
+    return text
+
+
 # [bong][2026-12-29] 권한 진단 한 줄 -out: '권한 진단 3건 · 허용 1 · 거부 1 · 색인에 없음 1' (DA-033)
 def _acl_check_text(row:dict)->str:
     verdicts = [checked.get("verdict") for checked in row.get("rows") or []]
@@ -183,7 +201,7 @@ def find_run(rows:list[dict], prefix:str)->tuple[dict | None, list[dict]]:
 # [bong][2026-12-21] -option : schedule = 'sch_01' 이면 그 예약의 실행만 (DA-011)
 # [bong][2026-12-29] -option : volume = True 면 열람 확인이 있었던 실행만 (DA-036)
 def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejected:bool=False, limit:int=20,
-                schedule:str="", source:str="", volume:bool=False)->list[dict]:      # [bong][2026-12-23] source = 'mcp' 면 그 출처의 실행만 (DA-017)
+                schedule:str="", source:str="", volume:bool=False, hook:bool=False)->list[dict]:      # [bong][2026-12-23] source = 'mcp' 면 그 출처의 실행만 (DA-017)
     picked:list = []
     for row in rows:
         time_text = str(row.get("time", ""))
@@ -203,6 +221,8 @@ def filter_runs(rows:list[dict], since:str="", tool:str="", status:str="", rejec
         if source != "" and row.get("source") != source:
             continue
         if volume and all(_volume_text(call) == "" for call in _tool_calls(row)):
+            continue
+        if hook and all(_hook_text(call) == "" for call in _tool_calls(row)):      # [bong][2026-12-30] DA-037
             continue
         picked.append(row)
 
@@ -316,6 +336,8 @@ def format_run(row:dict, uses:list[dict])->str:
             mark = f'✗ 정책으로 거부({" · ".join(violations)})'
         elif call.get("reason") == "volume_rejected":       # [bong][2026-12-29] 열람 확인을 거절한 뒤의 호출 (DA-036)
             mark = "✗ 열람 확인을 받지 못해 실행 안 함"
+        elif call.get("reason") == "hook_denied":           # [bong][2026-12-30] DA-037
+            mark = "✗ 훅이 거부해 실행 안 함"
         else:
             mark = "✓" if call.get("ok", True) else "✗ 실패"
             mark += f' {_seconds(call.get("elapsed_sec"))}'
@@ -323,6 +345,7 @@ def format_run(row:dict, uses:list[dict])->str:
                 mark += f' · {APPROVAL_TEXTS[approval]}'
         mark += _grade_text(call)                       # [bong][2026-12-23] DA-015
         mark += _provenance_text(call)                  # [bong][2026-12-25] DA-023
+        mark += _hook_text(call)                        # [bong][2026-12-30] DA-037
         mark += _volume_text(call)                      # [bong][2026-12-29] DA-036
         mark += _extraction_text(call)                  # [bong][2026-12-28] DA-031
         args = call.get("args", [])
@@ -392,9 +415,11 @@ def format_list(rows:list[dict])->str:
                 name += "✗정책"
             elif call.get("reason") == "volume_rejected":
                 name += "✗열람확인"
+            elif call.get("reason") == "hook_denied":
+                name += "✗훅"
             elif not call.get("ok", True):
                 name += "✗"
-            names.append(name + _volume_text(call))
+            names.append(name + _hook_text(call) + _volume_text(call))
         tools_text = " · ".join(names) if len(names) > 0 else "-"
         if isinstance(row.get("guide"), dict):          # [bong][2026-12-25] DA-025
             tools_text = f'화면 안내 {row["guide"].get("app", "?")} {row["guide"].get("steps", "?")}단계 · {row["guide"].get("end", "?")}'

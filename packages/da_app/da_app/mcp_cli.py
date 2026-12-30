@@ -52,13 +52,16 @@ async def _serve(config:dict, settings:dict, exposure, recorder, notify, http:di
         # 내보낼 도구가 든 블록만 불러옴 => 저장 · 둘러보기 · 문서중앙화 블록은 만들지도 않음
         without = [name for name in config["tools"]["enabled"] if name not in exposure.blocks]
         tools:list = []
+        specs:dict = {}
         for loaded in app.load_blocks(without=without, read_only=True):
             for tool in loaded.tools:
                 if tool.name in exposure.exposed:
                     tools.append(tool)
+            specs.update({spec.name: spec for spec in loaded.info.tools})
         groups = view_groups(config.get("acl", {}).get("groups", ["all"]))
         notify(f'MCP 서버({settings["transport"]}) · 내보냄: {", ".join(exposure.exposed)} · 검색 범위: {", ".join(groups)}')
-        server = build_mcp_server(tools=tools, limiter=CallLimiter(settings["max_calls_per_minute"]), recorder=recorder, notify=notify)
+        server = build_mcp_server(tools=tools, limiter=CallLimiter(settings["max_calls_per_minute"]), recorder=recorder, notify=notify,
+                                  hooks=app.make_hook_gate(), specs=specs)              # [bong][2026-12-30] DA-037
         if http is None:
             await serve_stdio(server)
             return

@@ -13,12 +13,13 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
-from da_core import POLICY_LINE_START, VOLUME_LINE_START, GradeNote, RunScope, ToolCallRecord, ToolSpec, approval_key, check_constraint, current_scope, degraded_line, grade_lines, provenance_lines
+from da_core import POLICY_LINE_START, HOOK_LINE_START, VOLUME_LINE_START, GradeNote, HookResult, RunScope, ToolCallRecord, ToolSpec, approval_key, check_constraint, current_scope, degraded_line, grade_lines, provenance_lines
 
 # [bong][2026-12-22] 버려질 첫 답 끊기 (DA-001 T020j)
 from .answer_stream import AgentText, pick_mode      # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .chat_model import is_draft_cut
 from .memory_prompt import memory_section
+from .hooks import hook_key, hook_refused_text       # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
 from .rag_answer import is_rag_only, needs_search
 from .volume import VOLUME_REFUSED_TEXT      # [bong][2026-12-29] 대량 열람 확인 (DA-036)
@@ -358,7 +359,7 @@ class RunGuard(AgentMiddleware):
                  notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
                  cut_draft:bool=False, grade_checker=None, allowed:set[str] | None=None, recipe_name:str="",
                  settings:dict | None=None, check_provenance:bool=False, recipe_steps:str="",
-                 volume=None, read_blocks:dict | None=None):
+                 volume=None, read_blocks:dict | None=None, hooks=None):
         super().__init__()
         self.agent_name = agent_name
         self.max_model_calls = max_model_calls - reserve
@@ -375,6 +376,7 @@ class RunGuard(AgentMiddleware):
         self.recipe_steps = recipe_steps
         self.volume = volume                            # [bong][2026-12-29] VolumeGuard (없으면 None, DA-036)
         self.read_blocks = read_blocks if read_blocks is not None else {}
+        self.hooks = hooks                              # [bong][2026-12-30] HookGate (꺼져 있으면 None, DA-037)
 
     #------------------------------------------------------------------
     # 모델 호출마다 => 마지막 한 번은 도구를 빼고 불러, 빈손으로 끝나지 않고 답하게 한다
@@ -450,7 +452,47 @@ class RunGuard(AgentMiddleware):
         if any(_is_cut_tool_call(message) for message in response.result):
             scope.limit_reason = "한 번에 쓸 수 있는 글 길이"
             return AIMessage(content=CUT_CALL_ANSWER)
+        if self.hooks is not None:                      # [bong][2026-12-30] DA-037
+            messages = request.state.get("messages", [])
+            for message in response.result:
+                await self._judge_calls(tool_calls=getattr(message, "tool_calls", []), messages=messages, scope=scope)
         return response
+
+    #==================================================================
+    # [bong][2026-12-30] 도구 호출 훅 (DA-037)
+    #==================================================================
+    #------------------------------------------------------------------
+    # 모델이 부르려는 도구들을 미리 판정 => 승인을 물을지 정하는 곳(agent.py 의 when)은 기다릴 수 없는 함수라 그 앞에서 함
+    # => 뒤에서 어차피 거부될 호출에는 훅을 돌리지 않음 (쓸데없이 글이 훅에 가지 않게)
+    #------------------------------------------------------------------
+    async def _judge_calls(self, tool_calls:list, messages:list, scope:RunScope):
+        for index, tool_call in enumerate(tool_calls):
+            name = tool_call["name"]
+            args = tool_call.get("args") or {}
+            is_over_limit = scope.tool_call_count + index >= self.max_tool_calls
+            is_not_in_recipe = self.allowed is not None and name not in self.allowed
+            is_repeated = name == SHELL_TOOL and _repeat_text(command=str(args.get("command", "")), records=scope.tool_calls) != ""
+            is_against_policy = not check_constraint(constraint=self.settings.get("arg_constraints", {}).get(name), args=args).is_allowed
+            if is_over_limit or is_not_in_recipe or is_repeated or is_against_policy:
+                continue
+            await self._run_hooks(tool_call=tool_call, messages=messages, scope=scope)
+
+    #------------------------------------------------------------------
+    # 호출 하나의 훅 판정 (이미 했으면 그 판정) -out: HookResult | None (걸린 훅이 없음)
+    # => 하위 에이전트를 부르는 것(task)에는 걸지 않음. 그 안의 도구 호출에 하나씩 걸림
+    #------------------------------------------------------------------
+    async def _run_hooks(self, tool_call:dict, messages:list, scope:RunScope)->HookResult | None:
+        spec = self.specs.get(tool_call["name"])
+        if self.hooks is None or spec is None or not self.hooks.is_for(spec.name):
+            return None
+        key = hook_key(tool_call)
+        if key not in scope.hook_results:
+            args = tool_call.get("args") or {}
+            note = check_call(spec=spec, args=args, messages=messages, specs=self.specs, memory_text=scope.memory_text, extra_user_text=self.recipe_steps)
+            scope.hook_results[key] = await self.hooks.decide(
+                spec=spec, args=args, agent=self.agent_name, scope=scope, provenance=dict(note.origins) if note is not None else {},
+                read_only=bool(self.settings.get("read_only", False)), recipe=self.recipe_name)
+        return scope.hook_results[key]
 
     #------------------------------------------------------------------
     # [bong][2026-12-23] 만들어지는 글을 화면으로 보내게 한 요청 (DA-019) => 보일 글이 아니면 요청 그대로
@@ -586,6 +628,19 @@ class RunGuard(AgentMiddleware):
             return ToolMessage(content=refused_text, name=name, tool_call_id=tool_call["id"], status="error")
 
         #==============================================================
+        # [bong][2026-12-30] 관리자가 정한 검사가 거부했으면 실행하지 않음 (DA-037 FR-007 · 009)
+        # => 물어보라고 한 호출은 실제로 허락을 받았을 때만. 승인을 묻는 길을 지나지 않고 온 호출이면 물을 수 없으므로 거부
+        #==============================================================
+        hook = await self._run_hooks(tool_call=tool_call, messages=request.state.get("messages", []), scope=scope)
+        if hook is not None and hook.final != "allow":
+            is_approved = hook.final == "ask" and scope.approved_calls.get(approval_key(name=name, args=args), 0) > 0
+            if not is_approved:
+                hook_text = hook.text if hook.final == "deny" else f'{hook.text} (물어볼 수 없음)'
+                self.notify(f'{HOOK_LINE_START}{name} 거부 — {hook_text}')
+                scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="hook_denied", hooks=hook.rows()))
+                return ToolMessage(content=hook_refused_text(hook_text), name=name, tool_call_id=tool_call["id"], status="error")
+
+        #==============================================================
         # [bong][2026-12-29] 열람 확인을 받지 못했으면 이 질문의 남은 열람은 실행하지 않음 (DA-036 FR-004)
         # => 승인을 묻는 길(agent.py)을 지나지 않고 온 호출도 여기서 한 번 더 봄. 물을 수 없으므로 거절
         #==============================================================
@@ -602,7 +657,8 @@ class RunGuard(AgentMiddleware):
             if scope.volume_decision == "rejected" and not is_passed:
                 self.notify(f'{VOLUME_LINE_START}확인을 받지 못해 {name} 을(를) 실행하지 않음')
                 scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="volume_rejected",
-                                                       volume=volume_note if volume_note is not None else {}))
+                                                       volume=volume_note if volume_note is not None else {},
+                                                       hooks=hook.rows() if hook is not None else []))
                 return ToolMessage(content=VOLUME_REFUSED_TEXT, name=name, tool_call_id=tool_call["id"], status="error")
 
         # 2) 실행
@@ -661,6 +717,8 @@ class RunGuard(AgentMiddleware):
         approval = scope.take_approval(name=name, args=args)        # [bong][2026-12-21] 허락받고 돈 호출이면 'approved' (DA-008)
         record = ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=is_ok, elapsed_sec=round(elapsed_sec, 2),
                                 result_chars=result_chars, approval=approval)
+        if hook is not None:                                        # [bong][2026-12-30] DA-037
+            record.hooks = hook.rows()
         record.set_grade(grade)                                     # [bong][2026-12-23] DA-015
         if provenance is not None:                                  # [bong][2026-12-25] DA-023
             record.provenance = dict(provenance.origins)

@@ -6,9 +6,9 @@
 from typing import Callable, Protocol
 
 from .contracts import (DocumentText, FieldRecord, FieldSearchResult, FileIndexState, FileText, GradeNote, IndexReport, MediaFile, MediaResult, MpowerFolders, MpowerListing,
-                        MpowerSnapshot, ParsedDoc, SceneView, SearchHit, SearchResult, SimilarResult)
+                        MpowerSnapshot, ParsedDoc, ScanVerdict, SceneView, SearchHit, SearchResult, SimilarResult)
 
-__all__ = ["DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "SceneReader", "DocIndexer", "MpowerReader",
+__all__ = ["FileScanner", "DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "SceneReader", "DocIndexer", "MpowerReader",
            "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker", "FieldReader", "ExtractDesk", "FieldIndex", "FieldSearch"]
 
 
@@ -79,6 +79,13 @@ class MediaSearch(Protocol):
 class SceneReader(Protocol):
     # around_sec = 볼 시간(초, None 이면 전체에서 고르게), hides_identity = True 면 사람의 이름이 나올 수 없는 방법으로 봄
     async def look(self, path:str, question:str, around_sec:float | None=None, hides_identity:bool=False)->SceneView: ...
+
+
+# [bong][2026-12-30] 파일 안전 검사 (da_scan 이 구현, DA-039). 꺼져 있으면 None 을 줌
+class FileScanner(Protocol):
+    def fingerprint(self)->str: ...                                             # 결과를 바꾸는 값들
+    async def scan(self, path:str, content_hash:str)->ScanVerdict: ...          # 실패해도 예외 대신 판정
+    async def describe(self)->dict: ...                                         # {'engines': […], 'notices': […], 'stop': 시작하면 안 되는 까닭}
 
 
 # 문서 색인 (da_index 가 구현)

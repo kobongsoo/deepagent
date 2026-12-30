@@ -33,7 +33,7 @@ import sys
 from datetime import datetime, timezone
 
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
-from da_core import VOLUME_LINE_START, AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_policy_line, is_provenance_line, provenance_lines, remove_hidden_characters
+from da_core import HOOK_LINE_START, VOLUME_LINE_START, AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines, remove_hidden_characters
 
 from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection, stream_enabled
 from .config import check_db_name, find_old_settings, load_config
@@ -143,6 +143,7 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--status", default="", choices=[""] + STATUS_VALUES, help="이 상태인 실행만")
     history_parser.add_argument("--rejected", action="store_true", help="승인을 거절한 실행만")
     history_parser.add_argument("--volume", action="store_true", help="대량 열람 · 근무 시간 밖 열람을 확인한 실행만")      # [bong][2026-12-29] DA-036
+    history_parser.add_argument("--hook", action="store_true", help="관리자가 정한 검사(훅)가 거부 · 물어봄 · 실패를 낸 실행만")      # [bong][2026-12-30] DA-037
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
     history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse", "acl_check"],
                                 help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029), parse 면 파싱 보기만 (DA-032), acl_check 면 권한 진단만 (DA-033)")
@@ -250,7 +251,12 @@ def _approval_lines(args:dict)->list[str]:
 # [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote, 검사하지 않았으면 None, DA-015)
 # [bong][2026-12-25] -option : provenance = 저장할 이름의 출처 (ProvenanceNote, 검사하지 않았으면 None, DA-023)
 def _ask_approval(tool_name:str, args:dict, reason:str, note=None, provenance=None)->bool:
-    if reason.startswith(VOLUME_LINE_START):            # [bong][2026-12-29] 문서를 많이 열 때 (DA-036) => 저장 승인과 헷갈리지 않게 첫 줄이 다름
+    if reason.startswith(HOOK_LINE_START):              # [bong][2026-12-30] 훅이 물어보라고 함 (DA-037) => 첫 줄은 훅의 까닭, 나머지는 원래 카드
+        hook_line, _, reason = reason.partition("\n")
+        print(f'\n{hook_line}', file=sys.stderr)
+    if reason == "":
+        print(f'  도구: {tool_name}', file=sys.stderr)
+    elif reason.startswith(VOLUME_LINE_START):            # [bong][2026-12-29] 문서를 많이 열 때 (DA-036) => 저장 승인과 헷갈리지 않게 첫 줄이 다름
         print(f'\n{reason}\n  도구: {tool_name}', file=sys.stderr)
     else:
         print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
@@ -1027,7 +1033,7 @@ class Commands:
         async def serve()->int:
             # 2) 에이전트 · 앱 만들기 (DB 연결이 이 루프에 묶여 있어 같은 루프에서)
             groups = view_groups(self.config.get("acl", {}).get("groups", ["all"]))
-            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder, parser=self.app.parser)       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
+            desk = MediaDesk(store=self.app.store, config=self.config, groups=groups, recorder=hub.recorder, parser=self.app.parser, scanner=self.app.scanner_for("web"))       # [bong][2026-12-24] 찾기 · 색인 탭 (DA-024)
             hub.agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, shows_pictures=desk.can_show_pictures())      # [bong][2026-12-29] FR-025
             hub.find_named = desk.named_in              # [bong][2026-12-29] 답에 이름만 적힌 도면 · 동영상 (FR-027)
             # [bong][2026-12-24] 레시피 에이전트 => 대화 · 근거 · 모델 호출 자리를 보통 에이전트와 함께 씀 (DA-013 2단계)
@@ -1151,7 +1157,7 @@ def run_history(config:dict, args)->int:
     #==============================================================
     # 3-2) 목록 (새것부터)
     #==============================================================
-    picked = filter_runs(rows=rows, since=args.since, tool=args.tool, status=args.status, rejected=args.rejected, volume=args.volume,
+    picked = filter_runs(rows=rows, since=args.since, tool=args.tool, status=args.status, rejected=args.rejected, volume=args.volume, hook=args.hook,
                          limit=args.limit, schedule=args.schedule, source=args.source)
     if args.json:
         if len(picked) > 0:
@@ -1220,7 +1226,7 @@ def _main(args)->int:
     def notify(text:str):
         # [bong][2026-12-23] 저장할 글의 등급은 --quiet 여도 보임 (DA-015). [bong][2026-12-25] 이름 · 폴더의 출처 경고도 (DA-023)
         # [bong][2026-12-29] 정책으로 거부된 저장도 (DA-034)
-        if not args.quiet or is_grade_line(text) or is_provenance_line(text) or is_policy_line(text):
+        if not args.quiet or is_grade_line(text) or is_provenance_line(text) or is_policy_line(text) or is_hook_line(text):
             print(text, file=sys.stderr, flush=True)
 
     # [bong][2026-12-21] 웹 화면은 진행 알림을 질문한 탭으로 보냄 (탭 밖의 알림만 터미널로, DA-010)

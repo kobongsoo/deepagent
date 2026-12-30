@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 # [bong][2026-12-19] make_doc_id 는 da_core 로 옮김 (여기서도 같은 이름으로 쓸 수 있음)
-from da_core import IndexFailure, IndexReport, PortError, canonical_path, is_same_or_under, make_doc_id, nfc
+from da_core import IndexFailure, IndexReport, PortError, ScanBlocked, canonical_path, is_same_or_under, make_doc_id, nfc
 
 __all__ = ["Indexer", "make_doc_id"]
 
@@ -53,7 +53,9 @@ class Indexer:
     # -in : parser · embedder · store = 포트
     # -in : extensions = 색인할 확장자 ['.pdf', '.hwp', …]
     #------------------------------------------------------------------
-    def __init__(self, parser, embedder, store, extensions:list[str]):
+    # [bong][2026-12-30] -option : scanner = FileScanner (default=None → 검사 안 함, DA-039)
+    def __init__(self, parser, embedder, store, extensions:list[str], scanner=None):
+        self.scanner = scanner
         self.parser = parser
         self.embedder = embedder
         self.store = store
@@ -108,6 +110,13 @@ class Indexer:
         if nothing_to_do:
             report.stopped = f'색인할 수 있는 파일이 없음 (지원 형식: {" ".join(self.extensions)})'
             return report
+
+        if self.scanner is not None:            # [bong][2026-12-30] 쓰려던 검사기가 있는지 먼저 (DA-039 FR-012)
+            state = await self.scanner.describe()
+            report.notices += state["notices"]
+            if state["stop"] != "":
+                report.stopped = state["stop"]
+                return report
 
         async def work(rev:str):
             await self._index_files(files=files, groups=groups, force=force, rev=rev, report=report,
@@ -204,14 +213,31 @@ class Indexer:
         doc_id = make_doc_id(path)
         content_hash = await asyncio.to_thread(_file_hash, file_path)
         old = existing.get(doc_id)
+
+        #==============================================================
+        # [bong][2026-12-30] 파싱하기 전 안전 검사 (DA-039) => 검사를 나중에 켜도 이미 색인된 문서를 잡게 '안 바뀜' 판단보다 앞
+        #==============================================================
+        notice = ""
+        if self.scanner is not None:
+            verdict = await self.scanner.scan(path=file_path, content_hash=content_hash)
+            if verdict.result == "blocked":
+                if old is not None:
+                    await self.store.remove_document(doc_id)            # 예전에 넣은 조각이 검색에 나오지 않게
+                await self._mark_failed(file_path=file_path, reason=f'안전 검사: {verdict.reason()}')
+                report.blocked.append(ScanBlocked(path=nfc(file_path), kind=verdict.kind, reason=verdict.reason()))
+                return f'안전 검사: {verdict.reason()} — 건너뜀', None
+            if verdict.result == "warned":
+                notice = f' (안전 검사 주의: {verdict.reason()})'
         is_unchanged = (old is not None and old.get("status") == "ok" and old.get("content_hash") == content_hash
                         and old.get("index_hash") == index_hash)
         if is_unchanged and not force:
             report.skipped += 1
-            return "바뀌지 않아 건너뜀", None
+            return f'바뀌지 않아 건너뜀{notice}', None
 
         # 2) 텍스트 추출 + 청킹
         parsed = await self.parser.parse(file_path)
+        if self.scanner is not None and await asyncio.to_thread(_file_hash, file_path) != content_hash:      # [bong][2026-12-30] DA-039
+            raise PortError("parser", "안전 검사 뒤 파일이 바뀌어 색인하지 않음. 다시 색인하세요")
         if len(parsed.chunks) == 0:
             raise PortError("parser", "문서에서 글을 찾지 못함")
 
@@ -233,7 +259,7 @@ class Indexer:
         # 5) 보고에 더하기
         had_chunks = old is not None and old.get("content_hash") is not None     # 예전에 성공한 적이 있는 문서
         self._add_to_report(report=report, title=title, chunk_count=len(rows), is_old=had_chunks)
-        return f'청크 {len(rows)}개', {"doc_id": doc_id, "chunk_count": len(rows), "vector": vectors[0]}
+        return f'청크 {len(rows)}개{notice}', {"doc_id": doc_id, "chunk_count": len(rows), "vector": vectors[0]}
 
     #------------------------------------------------------------------
     # [bong][2026-12-19] 청크 → 저장할 행 (문서중앙화 색인도 함께 씀)

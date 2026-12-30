@@ -7,5 +7,6 @@ from .eyes import *
 from .files import *
 from .finder import *
 from .recipe_file import *
+from .risk import *                # [bong][2026-12-30] DA-038
 from .runner import *
 from .types import *

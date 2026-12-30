@@ -12,11 +12,11 @@ from datetime import date
 
 import httpx
 
-from da_adapters import VllmEmbedder, VolumeStore
+from da_adapters import VllmEmbedder, VolumeStore, find_missing_file
 from da_core import PortError
 
 from .app import App
-from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, av_settings, media_settings, store_backend, volume_settings
+from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, av_settings, hooks_settings, media_settings, scan_settings, store_backend, volume_settings
 from .grade_setup import check_grade_server
 from .memory_file import load_memory, memory_path, memory_settings
 from .mpower_setup import check_text_stays_inside
@@ -191,6 +191,57 @@ async def check_search_servers(app:App)->list[dict]:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-30] 파일 안전 검사 한 줄 (DA-039 FR-015)
+#----------------------------------------------------------------------
+async def _scan_row(app:App)->dict:
+    settings = scan_settings(app.config)
+    row:dict = {"name": "파일 안전 검사", "ok": True, "detail": "꺼짐 ([index.scan].enabled)"}
+    if not settings["enabled"]:
+        return row
+    state = await app.file_scanner.describe()
+    names = {"macro": "매크로" if settings["macro"] == "any" else "매크로(의심스러운 것만)", "encrypted": "암호", "clamav": "ClamAV"}
+    parts:list = []
+    for engine in state["engines"]:
+        inside = " · ".join(text for text in [engine["version"], engine["detail"]] if text != "")
+        parts.append(f'{names[engine["name"]]}({inside})')
+        is_optional_missing = engine["version"] == "" and state["stop"] == ""       # 없어도 되는 백신이 없음 => 알리기만
+        if not engine["ok"] and not is_optional_missing:
+            row["ok"] = False
+    action = "걸리면 건너뜀" if settings["on_detect"] == "skip" else "걸려도 색인하고 기록만"
+    read_text = "바로 읽기도 검사" if settings["check_read"] else "바로 읽기는 검사 안 함"
+    row["detail"] = f'켜짐 · {" · ".join(parts)} · {action} · {read_text} · hwp 매크로는 보지 않음'
+    return row
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-30] 도구 호출 훅 한 줄 (DA-037 FR-015) => 켜짐 · 훅마다 걸린 도구 · 글을 보내는지 · 명령 파일이 있는지 · 잠김
+#----------------------------------------------------------------------
+def _hooks_row(app:App)->dict:
+    settings = hooks_settings(app.config)
+    report = policy_report(app.config)
+    locked = [key for key in report.locked if key.startswith("hooks.")] if report is not None else []
+    locked_text = f' · 관리자 정책으로 잠김({", ".join(locked)})' if len(locked) > 0 else ""
+    row:dict = {"name": "도구 호출 훅", "ok": True, "detail": f'꺼짐 ([hooks].enabled){locked_text}'}
+    if not settings["enabled"]:
+        return row
+    parts:list = []
+    for spec in settings["specs"]:
+        tools_text = "모든 도구" if "*" in spec.match else ", ".join(spec.match)
+        sent_text = f' · {", ".join(spec.send_args)} 의 값을 보냄 ·' if len(spec.send_args) > 0 else ""
+        missing = find_missing_file(command=spec.command, folder=settings["folder"])
+        if missing != "":
+            row["ok"] = False
+        state_text = "준비됨" if missing == "" else f'명령 없음: {missing} — 걸린 도구는 모두 거부됩니다'
+        parts.append(f'{spec.name}({tools_text}){sent_text} {state_text}')
+    if len(parts) == 0:
+        parts.append("걸린 훅이 없음 ([[hooks.pre_tool]] 을 적으세요)")
+    row["detail"] = f'켜짐 · pre_tool {len(settings["specs"])}개 · {" · ".join(parts)}{locked_text}'
+    if locked_text == "":
+        row["detail"] += " · 정책 잠금 없음(사용자가 끌 수 있음)"
+    return row
+
+
+#----------------------------------------------------------------------
 # [bong][2026-12-29] 대량 열람 확인 한 줄 (DA-036 FR-011) => 문턱 · 근무 시간 · 오늘 수 · 세기 시작한 때 · 잠김
 #----------------------------------------------------------------------
 def _volume_row(app:App)->dict:
@@ -355,6 +406,8 @@ async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     if len(left_names) > 0:
         rows.append({"name": "평가용 환경변수", "ok": True, "detail": f'주의: 켜져 있음 — 설정의 모델 대신 이 값을 씁니다 ({", ".join(left_names)})'})
 
+    rows.append(await _scan_row(app))                   # [bong][2026-12-30] DA-039
+    rows.append(_hooks_row(app))                        # [bong][2026-12-30] DA-037
     rows.append(_volume_row(app))                       # [bong][2026-12-29] DA-036
     rows.append(_policy_row(app.config))                # [bong][2026-12-23] DA-014 FR-011
 

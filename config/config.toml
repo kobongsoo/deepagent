@@ -117,6 +117,24 @@ format = "md"
 extensions = [".pdf", ".doc", ".docx", ".hwp", ".hwpx", ".ppt", ".pptx", ".xls", ".xlsx", ".txt", ".md", ".html"]
 groups = ["all"]           # 색인할 문서에 붙일 기본 ACL 그룹 (index --groups 로 바꿈)
 
+# [bong][2026-12-30] 색인 · 바로 읽기 전 파일 안전 검사 (DA-039) — 매크로 · 암호 걸린 파일은 열지 않고 건너뜀
+# - 검사는 이 컴퓨터 안에서만 한다. 걸린 파일은 [trace].dir 의 parse_issues.jsonl 에 이름 · 지문 · 까닭만 남음 (deepagent parse --issues)
+# - 보지 않는 것 : hwp 스크립트, 문서 안에 끼워 넣은 다른 문서의 매크로, PDF 자바스크립트. 문서중앙화 색인은 아직 검사하지 않음
+[index.scan]
+enabled = false
+engines = ["macro", "encrypted"]     # "clamav" 를 더하면 아래 clamd 에도 물음
+macro = "any"              # "any" = 매크로가 있으면 걸림, "suspicious" = 저절로 돌면서 파일을 쓰거나 실행할 때만
+on_detect = "skip"         # "skip" = 색인 · 읽기 안 함, "warn" = 하되 기록만 (처음 들일 때 몇 건인지 보기용)
+on_error = "skip"          # 검사 실패 · 시간 초과 · 크기 초과 : "skip" = 건너뜀, "allow" = 그대로 진행
+check_read = true          # read_document · check_grade · 서식 추출도 검사
+max_file_mb = 50           # 이보다 큰 Office · 한글 파일은 검사하지 못함 => on_error (백신을 켜면 모든 파일)
+timeout_sec = 20           # 파일 하나의 시간 상한
+
+[index.scan.clamav]        # engines 에 "clamav" 가 있을 때만
+socket = ""                # 맥 · 리눅스 "/opt/homebrew/var/run/clamav/clamd.sock", 윈도우 "127.0.0.1:3310". 이 컴퓨터 주소만 됨
+required = false           # true 면 clamd 를 찾지 못할 때 색인을 시작하지 않음
+max_age_days = 7           # 시그니처가 이보다 오래되면 doctor 가 알림
+
 [retrieve]
 branch_limit = 30          # 벡터 · 전문 각각 가져올 수
 rrf_k = 60                 # 순위 합치기 상수
@@ -351,6 +369,24 @@ work_days = "월-금"           # work_hours 가 있을 때만. "월,수,금" �
 holidays_dir = "config/holidays"      # 쉬는 날 표 (DA-026 과 같은 것)
 allow_scheduled_off_hours = false     # true 면 예약 실행은 근무 시간 밖이어도 묻지 않음 (하루 수는 그대로 셈)
 
+# [bong][2026-12-30] 도구 호출 훅 (DA-037) — 도구가 돌기 직전에 관리자가 정한 검사 프로그램을 한 번 돌려 allow(허용) · deny(거부) · ask(사람에게 물어봄)를 받음
+# - 기본 꺼짐. 훅이 실패하거나 시간을 넘기면 거부한다 (on_error 는 "deny" 만 됨). allow 여도 저장 승인은 그대로 묻는다
+# - 훅에는 send_args 에 적은 인자의 값만 간다. 나머지는 인자 이름만. 훅이 그 글을 어디로 보내는지는 훅 프로그램이 정한다
+# - 훅은 config.local.toml 에 아래처럼 적는다 (이 파일의 pre_tool = [] 아래에 [[hooks.pre_tool]] 을 또 적으면 문법 오류)
+#     [hooks]
+#     enabled = true
+#     [[hooks.pre_tool]]
+#     name = "dlp_check"                                             # 화면 · 기록에 보일 이름
+#     match = ["create_document", "mpower_save"]                     # 걸 도구 (["*"] = 모든 도구)
+#     command = ["python3", "config/hooks/example_dlp_check.py"]     # 셸을 거치지 않음. 작업 폴더는 deepagent 폴더
+#     timeout_sec = 5                                                # 0 보다 크고 60 이하
+#     send_args = ["file_name", "content"]                           # 값을 보낼 인자
+#     env = { DLP_TOKEN = "env:DLP_TOKEN" }                          # 훅에 넘길 환경변수. 비밀값은 "env:이름" 으로만
+[hooks]
+enabled = false
+max_arg_chars = 20000         # 보낼 값 하나의 글자 수 상한 (넘으면 자르고 잘랐다고 알림)
+pre_tool = []
+
 # [bong][2026-12-23] 저장 전 등급 검사 (DA-015) — 새 문서를 저장하기 직전에 글을 사내 moai_decide 서버로 보내 예상 등급(C · S · O)을 보임
 # - 보여 주고 경고만 한다. 막지 않으며, 서버가 꺼져 있어도 저장은 평소처럼 된다
 # - 저장할 글이 그대로 가므로 이 컴퓨터나 사내 주소만 된다 (이름으로 된 주소는 [mpower].internal_hosts 에도 적음)
@@ -401,6 +437,7 @@ browser = "auto"              # auto = 설치된 Edge · 크롬. 다른 곳에 �
 step_timeout_sec = 15         # 한 단계를 기다리는 시간
 login_wait_minutes = 5        # 사람이 로그인하기를 기다리는 시간
 holidays_dir = "config/holidays"     # 해마다의 쉬는 날 표 (2026.toml …)
+risky_words = []              # [bong][2026-12-30] 누르지 않을 낱말을 더함 (DA-038) ["기표", "반출"]. 단추의 글 · title · aria-label · alt 에 들어 있으면 멈춤. 내장 목록은 뺄 수 없음
 # 레시피의 kind: profile 값 (config.local.toml 에 적음. 없으면 실행할 때 물음)
 # [web_form.profile]
 # 부서 = "…"
@@ -412,6 +449,7 @@ holidays_dir = "config/holidays"     # 해마다의 쉬는 날 표 (2026.toml �
 enabled = false
 folders = []                  # 새 글 파일을 만들거나 열 수 있는 폴더 ["~/Documents/메모"]. 비면 파일을 다루는 단계를 쓸 수 없음
 step_timeout_sec = 15         # 한 단계를 기다리는 시간
+risky_words = []              # [bong][2026-12-30] 누르지 않을 낱말을 더함 (DA-038) ["기표", "반출"]. 이름 단추와 캡처로 찾은 단추에 모두 씀. 내장 목록(보내기 · 삭제 · 결제 …)은 뺄 수 없음
 programs = []                 # 다뤄도 되는 프로그램 (config.local.toml 에 [[app_recipe.programs]] 로 적음). 비면 시작하지 않음
 # [[app_recipe.programs]]
 # name = "VS Code"                                          # 레시피의 program 에 적는 이름

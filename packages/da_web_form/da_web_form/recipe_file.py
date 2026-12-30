@@ -77,7 +77,7 @@ def _read_sites(data:dict)->list[str]:
     return [_text(site, "sites").lower() for site in sites]
 
 
-def _read_login(section, sites:list[str])->LoginRule:
+def _read_login(section, sites:list[str], extra_words:tuple=())->LoginRule:
     _check_keys(section, "login", needed=("site", "id_field", "password_field", "button", "done_site"))
     rule = LoginRule(**{key: _text(value, f'login.{key}') for key, value in section.items()})
     rule.site = rule.site.lower()
@@ -87,7 +87,7 @@ def _read_login(section, sites:list[str])->LoginRule:
             raise _wrong(f'login 의 {site} 가 sites 에 없습니다')
     if rule.site == rule.done_site:                     # 같으면 로그인이 끝났는지 · 풀렸는지 알 수 없음
         raise _wrong("login 의 site 와 done_site 는 서로 달라야 합니다")
-    if is_blocked_name(rule.button):
+    if is_blocked_name(rule.button, extra_words=extra_words):
         raise _wrong(f'login.button 에 누르면 안 되는 이름이 있습니다: {rule.button}')
     return rule
 
@@ -146,7 +146,7 @@ def _read_filling(value, where:str, names:list[str])->str:
     return text
 
 
-def _read_step(item, number:int, sites:list[str], names:list[str])->Step:
+def _read_step(item, number:int, sites:list[str], names:list[str], extra_words:tuple=())->Step:
     where = f'{number}단계'
     if item == "login":
         return Step(kind="login")
@@ -171,13 +171,13 @@ def _read_step(item, number:int, sites:list[str], names:list[str])->Step:
     if kind == "click":
         _check_keys(body, where, needed=("name",), optional=("within",))
         target = _read_target(body, where, ways=("name",))
-        if is_blocked_name(target.text):
+        if is_blocked_name(target.text, extra_words=extra_words):
             raise _wrong(f"{where}: '{target.text}' 은(는) 누를 수 없습니다. 올리기 · 저장 · 삭제는 사람이 직접 합니다")
         return Step(kind=kind, target=target)
     if kind == "cart":                                  # [bong][2026-12-25] 장바구니에 담기 (DA-028). done = 담긴 뒤 화면에 나오는 글
         _check_keys(body, where, needed=("name", "done"))
         target = _read_target(body, where, ways=("name",))
-        if is_blocked_name(target.text):
+        if is_blocked_name(target.text, extra_words=extra_words):
             raise _wrong(f"{where}: '{target.text}' 은(는) 누를 수 없습니다. 구매 · 결제는 사람이 직접 합니다")
         return Step(kind=kind, target=target, value=_text(body["done"], f'{where}.done'))
     if kind == "expect":
@@ -196,7 +196,8 @@ def _read_step(item, number:int, sites:list[str], names:list[str])->Step:
 # 파일 내용 → WebRecipe (틀리면 RecipeFileError)
 # -in : name = 레시피 이름, data = 화면단계.yaml 의 내용, skill_data = SKILL.md 의 내용 (지문에만 씀)
 #----------------------------------------------------------------------
-def parse_web_recipe(name:str, data:bytes, skill_data:bytes)->WebRecipe:
+# [bong][2026-12-30] -option : extra_words = 설정 risky_words 로 더한 낱말 (DA-038)
+def parse_web_recipe(name:str, data:bytes, skill_data:bytes, extra_words:tuple=())->WebRecipe:
     # 1) YAML
     try:
         loaded = yaml.load(data.decode("utf-8-sig"), Loader=_StrictLoader)
@@ -213,7 +214,7 @@ def parse_web_recipe(name:str, data:bytes, skill_data:bytes)->WebRecipe:
     start = _text(loaded["start"], "start")
     if not is_safe_url(start) or site_of(start) not in sites:
         raise _wrong("start 는 https 이고 sites 에 적은 사이트여야 합니다")
-    login = _read_login(loaded["login"], sites=sites) if "login" in loaded else None
+    login = _read_login(loaded["login"], sites=sites, extra_words=extra_words) if "login" in loaded else None
     values = _read_values(loaded.get("values", {}))
     date_format = _text(loaded.get("date_format", "yyyy-mm-dd"), "date_format")
     if sorted(re.findall(r"[a-z]+", date_format)) != ["dd", "mm", "yyyy"]:
@@ -227,7 +228,7 @@ def parse_web_recipe(name:str, data:bytes, skill_data:bytes)->WebRecipe:
     if not isinstance(items, list) or not 2 <= len(items) <= MAX_STEPS:
         raise _wrong(f'steps 는 2 ~ {MAX_STEPS}개의 목록이어야 합니다')
     names = [rule.name for rule in values]
-    steps = [_read_step(item, number=number, sites=sites, names=names) for number, item in enumerate(items, start=1)]
+    steps = [_read_step(item, number=number, sites=sites, names=names, extra_words=extra_words) for number, item in enumerate(items, start=1)]
     kinds = [step.kind for step in steps]
     if kinds[-1] != "hand_over" or kinds.count("hand_over") != 1:
         raise _wrong("hand_over(사람에게 넘기기)는 맨 마지막에 한 번만 있어야 합니다")
@@ -260,7 +261,7 @@ def has_steps_file(folder:str)->bool:
 # 폴더에서 읽기
 # -in : folder = 레시피 폴더, name = 이름, skill_data = SKILL.md 의 내용
 #----------------------------------------------------------------------
-def read_web_recipe(folder:str, name:str, skill_data:bytes)->WebRecipe:
+def read_web_recipe(folder:str, name:str, skill_data:bytes, extra_words:tuple=())->WebRecipe:
     path = os.path.join(folder, STEPS_FILE_NAME)
     if not os.path.isfile(path):
         raise RecipeFileError(f'{STEPS_FILE_NAME} 이 없습니다: {folder}')
@@ -271,4 +272,4 @@ def read_web_recipe(folder:str, name:str, skill_data:bytes)->WebRecipe:
         raise _wrong(f'열 수 없습니다 ({e.strerror})') from None
     if len(data) > MAX_FILE_BYTES:
         raise _wrong(f'{MAX_FILE_BYTES:,}바이트보다 큽니다')
-    return parse_web_recipe(name=name, data=data, skill_data=skill_data)
+    return parse_web_recipe(name=name, data=data, skill_data=skill_data, extra_words=extra_words)

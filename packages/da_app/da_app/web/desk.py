@@ -20,6 +20,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from da_adapters import scan_then_index      # [bong][2026-12-30] DA-039
 from da_core import AgentResult, PortError, ToolCallRecord, canonical_path, degraded_text, is_network_path, is_same_or_under, nfc
 from da_tool_document.read_block import file_hash              # [bong][2026-12-28] DA-032
 
@@ -72,7 +73,9 @@ class MediaDesk:
     # -in : store = UniStore (저장 방식이 다르면 쓰지 않음), config = 설정, groups = 볼 수 있는 값들, recorder = JsonlRecorder
     # -option : parser = StructDocParser (파싱 보기에 씀) [bong][2026-12-28] DA-032
     #------------------------------------------------------------------
-    def __init__(self, store, config:dict, groups:list[str], recorder, parser=None):
+    # -option : scanner = [bong][2026-12-30] FileScanner (default=None → 검사 안 함, DA-039)
+    def __init__(self, store, config:dict, groups:list[str], recorder, parser=None, scanner=None):
+        self.scanner = scanner
         self.store = store
         self.config = config
         self.groups = groups
@@ -715,7 +718,7 @@ class MediaDesk:
                 job.update({"current": int(matched.group(1)), "total": int(matched.group(2)), "line": matched.group(3)})
             return not self._stop.is_set()
         try:
-            job["report"] = await self.store.call("index", params, on_progress=on_progress)
+            job["report"] = await scan_then_index(store=self.store, scanner=self.scanner, params=params, on_progress=on_progress)      # [bong][2026-12-30] DA-039
             if job["kind"] == "upload":
                 await self._finish_upload(job=job, path=params["path"], report=job["report"])
         except PortError as e:
@@ -740,7 +743,8 @@ class MediaDesk:
             if document["chunks"] == 0:                             # 한 번도 되지 않은 파일
                 await self.store.call("remove_document", {"doc_id": doc_id})
         self.uploads.remove_kept(path)
-        reasons = [failure["reason"] for failure in report["failed"]] + [report["stopped"]]
+        reasons = [f'안전 검사: {row["reason"]} — 색인하지 않았습니다' for row in report.get("blocked", [])]       # [bong][2026-12-30] DA-039
+        reasons += [failure["reason"] for failure in report["failed"]] + [report["stopped"]]
         job["error"] = next((reason for reason in reasons if reason != ""), "준비하지 못했습니다")
 
     # 멈춤 => 지금 파일까지만

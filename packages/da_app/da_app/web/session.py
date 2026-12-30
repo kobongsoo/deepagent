@@ -22,7 +22,7 @@ import secrets
 import time
 from typing import Callable
 
-from da_core import AgentResult, degraded_text, grade_lines, is_degraded_line, is_grade_line, is_policy_line, is_provenance_line, provenance_lines
+from da_core import AgentResult, degraded_text, grade_lines, is_degraded_line, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines
 
 from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 
@@ -66,6 +66,8 @@ def progress_kind(text:str)->str:
     if is_grade_line(text):                             # [bong][2026-12-23] 접힌 진행 목록이 아니라 바로 보이게 (DA-015)
         return "grade"
     if is_provenance_line(text):                        # [bong][2026-12-25] 이름 · 폴더의 출처 경고도 같은 자리에 (DA-023)
+        return "grade"
+    if is_hook_line(text):                              # [bong][2026-12-30] 훅이 거부한 호출도 승인 카드가 없어 바로 보임 (DA-037)
         return "grade"
     if is_policy_line(text):                            # [bong][2026-12-29] 정책으로 거부된 저장 (DA-034) => 승인 카드가 없어 바로 보여야 함
         return "grade"
