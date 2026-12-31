@@ -7,7 +7,7 @@ name = "da_tool_document"
 version = "0.1.0"
 description = "deepagent 도구 블록 — 문서 파일 바로 읽기 · 새 문서 만들기"
 requires-python = ">=3.12"
-dependencies = ["da_core", "langchain-core", "python-docx"]
+dependencies = ["da_core", "langchain-core", "python-docx", "python-pptx"]
 
 [build-system]
 requires = ["setuptools>=68"]

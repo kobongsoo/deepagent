@@ -11,7 +11,7 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-003 윈도우에서 읽기 전용 명령 격리](<wiki/DA-003-windows-isolation.md>) - DA-002를 윈도우에서 쓰게 함. WSL2를 먼저 쓰고, 안 되면 윈도우 내장 격리와 PowerShell을 씀.
 * [DA-004 문서 바로 읽기와 새 문서 만들기](<wiki/DA-004-document-tools.md>) - 색인하지 않은 문서를 파일에서 바로 읽고, 초안을 새 파일(Markdown · 워드)로 저장하는 도구 두 개.
 * [DA-008 실행 이력(감사 로그) 조회](<wiki/DA-008-run-history.md>) - 질문마다 쓴 도구 · 승인 결정 · 근거를 기록에서 다시 보는 history 명령과 기록 칸.
-* [DA-009 한글(HWPX) · 엑셀(XLSX) 문서로 저장하기](<wiki/DA-009-hwpx-create.md>) - 초안을 .hwpx · .xlsx 로 내 PC(create_document)와 문서중앙화(mpower_save)에 저장. 등록한 한글 양식의 칸 채우기(내 PC), 나중에 양식에 맞춘 초안으로 확장.
+* [DA-009 한글(HWPX) · 엑셀(XLSX) · 파워포인트(PPTX) 문서로 저장하기](<wiki/DA-009-hwpx-create.md>) - 초안을 .hwpx · .xlsx · .pptx 로 내 PC(create_document)와 문서중앙화(mpower_save)에 저장. 파워포인트에 차트 · 그림 넣기와 회사 양식의 디자인으로 만들기(내 PC). 등록한 한글 양식의 칸 채우기(내 PC), 나중에 양식에 맞춘 초안으로 확장.
 * [DA-010 로컬 웹 채팅 화면](<wiki/DA-010-local-web-chat.md>) - 이 컴퓨터에서만 열리는 브라우저 화면. 진행 알림 · 근거 원문 보기 · 쓰기 도구 버튼 승인.
 * [DA-011 예약 · 반복 질의 실행](<wiki/DA-011-scheduled-ask.md>) - 정해진 시각에 질문을 읽기 도구만으로 실행하고 결과를 md 파일로 남김.
 * [DA-012 도구 호출 평가 · 모델 비교 명령](<wiki/DA-012-eval-command.md>) - tests/eval 측정들을 deepagent eval 한 명령으로 돌려 모델별 점수표를 만들고, 두 결과의 회귀를 비교. (`tests/eval` 은 공개본에 없음)
@@ -46,7 +46,7 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 * [DA-041 근거 책갈피 (복구할 수 있는 맥락 줄이기)](<wiki/DA-041-evidence-bookmark.md>) - 오래된 큰 도구 결과를 근거 번호 책갈피로 접고 원문은 실행 안에 보관, load_evidence 로 그대로 되찾아 인용함. 기본 꺼짐.
 * [DA-042 사내 문서로 평가 문항 자동 만들기](<wiki/DA-042-eval-question-gen.md>) - deepagent eval gen 으로 정답을 먼저 고정한 사실 · 개정판 · 방해 문서 · 답 없음 문항을 만들어 기존 eval 형식으로 저장함.
 * [DA-043 자료원별 따로 조사하고 비교해 골라 쓰기](<wiki/DA-043-source-branch-compare.md>) - 내 PC 색인 · 문서중앙화처럼 자료원이 둘 이상일 때만 가지를 띄워 조사하고 판 · 수정일 · 값으로 비교해 골라 답함. 기본 꺼짐.
-* [DA-044 레시피 자동 만들기 · 시험 · 승인](<wiki/DA-044-recipe-maker.md>) - 하고 싶은 일을 말하면 레시피를 만들고 임시 폴더에서 표본으로 시험해, 합격한 것만 사용자 승인을 받아 등록함. 웹 [레시피] 탭에서도 됨. 문서 템플릿이나 비슷한 문서의 항목 구성대로 초안을 쓰게 할 수 있고, 한글 · 워드 양식은 서식 그대로 채움. 합격은 AI가 아니라 코드가 정함.
+* [DA-044 레시피 자동 만들기 · 시험 · 승인](<wiki/DA-044-recipe-maker.md>) - 하고 싶은 일을 한 줄로 말하면 레시피(만드는 방법)를 만들어 저장함. 원하면 임시 폴더에서 표본으로 시험함. 웹 [레시피] 탭에서도 됨. 쓸 때 템플릿을 올리거나 고르고, 정하지 않으면 맞는 문서를 찾아 쓸지 물음. 한글 · 워드 양식은 서식 그대로 채움. 합격은 AI가 아니라 코드가 정함.
 
 코드 주석에 나오는 DA-005 · DA-006 · DA-007(문서중앙화 연결 · 색인 · 커넥터 나누기)은 공개하지 않은 스펙이다. 새 스펙의 번호는 DA-008부터 쓴다.
 
@@ -59,7 +59,7 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 | 폴더 · 파일 찾기, 명령 실행의 안전 | [DA-002](<wiki/DA-002-readonly-bash.md>), 윈도우는 [DA-003](<wiki/DA-003-windows-isolation.md>) |
 | 파일 바로 읽기, 초안 · 워드 파일 저장 | [DA-004](<wiki/DA-004-document-tools.md>) |
 | 실행 기록 다시 보기, 승인 · 거절 기록, 감사 로그 | [DA-008](<wiki/DA-008-run-history.md>) |
-| 한글(HWPX) · 엑셀(XLSX) 파일 저장(내 PC · 문서중앙화), 공문 양식, 양식에 맞춘 초안 | [DA-009](<wiki/DA-009-hwpx-create.md>) |
+| 한글(HWPX) · 엑셀(XLSX) · 파워포인트(PPTX) · 발표자료 저장(내 PC · 문서중앙화), 파워포인트의 차트 · 그림 · 회사 양식, 공문 양식, 양식에 맞춘 초안 | [DA-009](<wiki/DA-009-hwpx-create.md>) |
 | 브라우저 화면, 웹에서 승인 | [DA-010](<wiki/DA-010-local-web-chat.md>) |
 | 예약 · 반복 실행, 주간 요약 자동화 | [DA-011](<wiki/DA-011-scheduled-ask.md>) |
 | 모델 교체 전후 평가, 도구 선택 점수 비교, 회귀 확인 | [DA-012](<wiki/DA-012-eval-command.md>) |

@@ -21,7 +21,8 @@ from .chat_model import is_draft_cut
 from .memory_prompt import memory_section
 from .hooks import hook_key, hook_refused_text       # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
-from .rag_answer import is_rag_only, needs_search
+from .attachment import goes_to_writer              # [bong][2026-12-31] DA-010 US4
+from .rag_answer import needs_search
 from .volume import VOLUME_REFUSED_TEXT      # [bong][2026-12-29] 대량 열람 확인 (DA-036)
 
 __all__ = ["RunGuard", "review_grade"]
@@ -435,7 +436,7 @@ class RunGuard(AgentMiddleware):
 
         # [bong][2026-12-22] 검색만 한 질문은 답 전용 단계가 답을 새로 씀 => 에이전트가 답을 쓰기 시작하면 끊음 (DA-001 T020j)
         used_names = [record.name for record in scope.tool_calls]
-        is_search_done = is_rag_only(question=scope.question, tool_names=used_names, hits=scope.hits)
+        is_search_done = goes_to_writer(question=scope.question, tool_names=used_names, scope=scope)
         full_request = request
         if self.cut_draft and not is_last_call and is_search_done and scope.limit_reason == "":
             settings = {**request.model_settings, "cut_text_chars": DRAFT_CUT_CHARS}

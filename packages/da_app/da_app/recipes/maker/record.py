@@ -15,6 +15,7 @@ from datetime import datetime
 
 import yaml                                             # pip install pyyaml
 
+from ..index_file import update_index
 from ..store import RECIPE_FILE_NAME, RecipeError, check_recipe_name, recipe_settings
 from ..recipe_files import PLAN_FILE, RESULT_FILE
 from .criteria import Criterion, Sample, criteria_sha
@@ -49,17 +50,17 @@ def _result_text(result:dict)->bytes:
 
 #----------------------------------------------------------------------
 # 합격한 레시피 등록 => 내 레시피 폴더(dirs 의 마지막)에 새 폴더로만
-# -in : form_path = 양식 파일 ('' 이면 없음)
+# -in : form_path = 양식 파일 ('' 이면 없음), result = None 이면 시험하지 않고 저장 ([bong][2026-12-31] FR-057)
 # -out: path:str = SKILL.md 의 경로 (안 되면 RecipeError 이고 남는 파일 없음)
 #----------------------------------------------------------------------
-def save_recipe(config:dict, draft:Draft, criteria:list, samples:list, result:dict, form_path:str="")->str:
+def save_recipe(config:dict, draft:Draft, criteria:list, samples:list, result:dict | None, form_path:str="")->str:
     folders = recipe_settings(config)["dirs"]
     if len(folders) == 0:
         raise RecipeError("[recipes].dirs 가 비어 있어 저장할 곳이 없습니다")
     folder = os.path.join(folders[-1], check_recipe_name(draft.name))
-    saved_result = {**result, "recipe_sha": draft.recipe().sha}         # 이름만 바꿔 저장하면 파일 지문이 달라짐
-    files = {RECIPE_FILE_NAME: draft.text().encode("utf-8"), PLAN_FILE: _plan_text(name=draft.name, criteria=criteria, samples=samples, is_made=True),
-             RESULT_FILE: _result_text(saved_result)}
+    files = {RECIPE_FILE_NAME: draft.text().encode("utf-8"), PLAN_FILE: _plan_text(name=draft.name, criteria=criteria, samples=samples, is_made=True)}
+    if result is not None:
+        files[RESULT_FILE] = _result_text({**result, "recipe_sha": draft.recipe().sha})         # 이름만 바꿔 저장하면 파일 지문이 달라짐
     if form_path != "":
         try:
             with open(form_path, "rb") as f:
@@ -67,6 +68,7 @@ def save_recipe(config:dict, draft:Draft, criteria:list, samples:list, result:di
         except OSError as e:
             raise RecipeError(f'양식 파일을 읽지 못해 저장하지 않았습니다 ({e.strerror})') from None
     write_new_folder(folder=folder, files=files)
+    update_index(config=config)                         # [bong][2026-12-31] 목록 파일도 맞춤 (DA-044 US12)
     return os.path.join(folder, RECIPE_FILE_NAME)
 
 
@@ -89,7 +91,11 @@ def load_plan(folder:str)->tuple[list, list] | None:
 
 
 # 기준을 처음 정한 손으로 쓴 레시피에 기준 파일 더하기 (이미 있으면 그대로 둠)
-def save_plan(folder:str, name:str, criteria:list, samples:list):
+# [bong][2026-12-31] -option : fills_made = 시험하지 않고 저장한 레시피의 빈 표본을 채움 (기준은 저장한 그대로)
+def save_plan(folder:str, name:str, criteria:list, samples:list, fills_made:bool=False):
+    if fills_made:
+        _replace_file(folder=folder, name=PLAN_FILE, data=_plan_text(name=name, criteria=criteria, samples=samples, is_made=True))
+        return
     try:
         with open(os.path.join(folder, PLAN_FILE), "xb") as f:
             f.write(_plan_text(name=name, criteria=criteria, samples=samples))
@@ -101,10 +107,14 @@ def save_plan(folder:str, name:str, criteria:list, samples:list):
 
 # 다시 시험한 결과로 결과 파일 바꾸기 => 다 쓴 뒤에 바꿔 넣음 (쓰다 끊겨도 앞 결과가 남게)
 def save_result(folder:str, result:dict):
+    _replace_file(folder=folder, name=RESULT_FILE, data=_result_text(result))
+
+
+def _replace_file(folder:str, name:str, data:bytes):
     try:
         descriptor, temp_path = tempfile.mkstemp(dir=folder, prefix=".시험결과-")
         with os.fdopen(descriptor, "wb") as f:
-            f.write(_result_text(result))
-        shutil.move(temp_path, os.path.join(folder, RESULT_FILE))
+            f.write(data)
+        shutil.move(temp_path, os.path.join(folder, name))
     except OSError as e:
-        raise RecipeError(f'{RESULT_FILE} 을 저장하지 못했습니다 ({e.strerror})') from None
+        raise RecipeError(f'{name} 을 저장하지 못했습니다 ({e.strerror})') from None

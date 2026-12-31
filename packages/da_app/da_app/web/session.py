@@ -19,6 +19,7 @@ import asyncio
 import contextvars
 import json
 import secrets
+import shutil
 import time
 from typing import Callable
 
@@ -28,6 +29,7 @@ from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 
 
 from ..app import is_mpower_connection_changed, next_read_connection
 from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
+from da_tool_document.pptx_extras import TURN_PICTURES      # [bong][2026-12-31] DA-009 US8
 from ..recipes import RecipeError, recipe_question
 from .web_form import WebFormTurn                  # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
 
@@ -37,6 +39,7 @@ __all__ = ["CURRENT_TAB", "MAX_QUESTION_CHARS", "Approval", "WebHub", "WebTab", 
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 CURRENT_TAB:contextvars.ContextVar = contextvars.ContextVar("deepagent_web_tab", default=None)    # 지금 돌고 있는 질문의 탭
+PICTURE_NOTE = "\n(붙인 그림: {names} — 파워포인트(.pptx)로 저장할 때 알맞은 항목 아래에 한 줄로 ![설명](파일이름) 을 적으면 들어간다. 그림의 내용은 볼 수 없으니 짐작해 설명하지 않는다.)"     # [bong][2026-12-31] DA-009 US8
 MAX_QUESTION_CHARS = 4000           # 질문 글자 수 상한 (붙여 넣기 실수로 아주 긴 글이 오는 것 막기)
 TOOL_START_MARK = "[도구]"           # guard 가 도구를 부를 때 내는 알림의 앞글자
 TOOL_END_MARKS = [" 완료 · ", " 실패 · "]    # guard 가 도구가 끝났을 때 내는 알림 '→ search_docs 완료 · 0.8초'
@@ -166,6 +169,7 @@ class WebTab:
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
         self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
         self.evidence:dict[str, dict] = {}              # 이 탭의 답에 나온 근거 (doc_id → 값) => 근거 보기는 이 안에서만
+        self.attached:dict = {}                         # [bong][2026-12-31] 이 대화에 붙인 파일들 (f_… → Attachment, DA-010 US4)
         self.last_docs:list[str] = []                   # [bong][2026-12-29] 바로 앞 답이 근거로 쓴 색인 문서들 (DA-024 FR-025)
         self.form:WebFormTurn | None = None             # [bong][2026-12-25] 지금 묻거나 채우는 화면 레시피 (DA-026)
         self.event_number = 0                           # 이벤트 번호 (화면에서 차례 확인용)
@@ -229,7 +233,10 @@ class WebHub:
     # [bong][2026-12-24] -option : recipe_name = '규정근거확인' 이면 이번 한 번만 그 레시피로. question 은 덧붙일 말 ('' 도 됨, DA-013)
     # -out: (run_id:str, error:str) = 시작했으면 ('r_…', ''), 못 했으면 ('', 이유)
     #------------------------------------------------------------------
-    def start_ask(self, tab:WebTab, question:str, recipe_name:str="")->tuple[str, str]:
+    # [bong][2026-12-31] -option : attachment = 질문에 붙인 파일 (Attachment, DA-010 US4)
+    # [bong][2026-12-31] -option : template = (구성, 임시 폴더) 이면 이번에만 그 템플릿으로. 폴더는 끝나면 지움 (DA-044 US8)
+    # [bong][2026-12-31] -option : pictures = 붙인 그림 {'로고.png': 임시 파일 경로} (DA-009 US8)
+    def start_ask(self, tab:WebTab, question:str, recipe_name:str="", template:tuple | None=None, attachment=None, pictures:dict | None=None)->tuple[str, str]:
         question = question.strip()
         if question == "" and recipe_name == "":
             return "", "질문이 비어 있습니다"
@@ -244,21 +251,26 @@ class WebHub:
             if self.recipes is None:
                 return "", "이 화면에서는 레시피를 쓸 수 없습니다"
             try:
-                recipe, agent = self.recipes.open(recipe_name)
+                recipe, agent = self.recipes.open(recipe_name, outline=None if template is None else template[0])
             except RecipeError as e:
                 return "", str(e)
+        is_agentless = recipe is not None and (recipe.is_web_form or recipe.is_app_recipe)
+        if (attachment is not None or pictures) and is_agentless:     # [bong][2026-12-31] 모델에 묻는 길이 아님 (DA-010 US4)
+            return "", "이 레시피에는 파일을 붙일 수 없습니다"
         run_id = "r_" + secrets.token_hex(6)
         if recipe is not None and (recipe.is_web_form or recipe.is_app_recipe):   # [bong][2026-12-25] 에이전트 · 대화 저장소를 거치지 않음 (DA-026)
             tab.run_task = asyncio.create_task(self._run_web_form(tab=tab, text=question, run_id=run_id, recipe=recipe))
             return run_id, ""
-        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe))
+        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe, attachment=attachment, pictures=pictures))
+        if template is not None:
+            tab.run_task.add_done_callback(lambda _: shutil.rmtree(template[1], ignore_errors=True))        # 멈춰도 지워지게
         return run_id, ""
 
     #------------------------------------------------------------------
     # 질문 하나 돌리기 (탭마다 따로 만든 asyncio 작업 안)
     # [bong][2026-12-24] -in : agent = 답할 에이전트, recipe = 레시피로 돌리면 Recipe (아니면 None)
     #------------------------------------------------------------------
-    async def _run(self, tab:WebTab, question:str, run_id:str, agent, recipe=None):
+    async def _run(self, tab:WebTab, question:str, run_id:str, agent, recipe=None, attachment=None, pictures:dict | None=None):
         CURRENT_TAB.set(tab)                            # 이 작업 안의 알림 · 승인은 이 탭으로 (다른 탭에는 안 보임)
         # 1) 문서중앙화 연결이 바뀌었으면 대화를 새로 (CLI chat 과 같은 규칙)
         connection = self.connection_of()
@@ -278,9 +290,20 @@ class WebHub:
             start["recipe"] = recipe.name
             options = {"question": recipe_question(recipe=recipe, extra=question), "topic": question}
             used_recipe["recipe"] = {"name": recipe.name, "sha": recipe.sha}
+            if recipe.template_name != "":              # [bong][2026-12-31] 파일 이름은 남기지 않고 붙였다는 것만 (DA-044 US8)
+                used_recipe["recipe"]["template"] = "design" if len(recipe.design) > 0 else "form" if recipe.form_path != "" else "outline"
+        if attachment is not None:                      # [bong][2026-12-31] DA-010 US4
+            options["attachment"] = attachment
+            tab.attached[attachment.file_id] = attachment
+        # [bong][2026-12-31] 붙인 그림 => 저장 도구가 이 이름들만 찾음. 모델에는 이름만 알림 (그림 속은 보지 않음, DA-009 US8)
+        TURN_PICTURES.set(dict(pictures or {}))
+        if pictures:
+            options.setdefault("topic", question)
+            options["question"] += PICTURE_NOTE.format(names=" · ".join(pictures))
         tab.push(kind="start", data=start)
         if recipe is not None:
-            for text in [recipe_line(recipe)] + [f'[주의] {notice}' for notice in recipe.notices]:
+            template_lines = [f'템플릿: {recipe.template_name}'] if recipe.template_name != "" else []
+            for text in [recipe_line(recipe)] + template_lines + [f'[주의] {notice}' for notice in recipe.notices]:
                 tab.push(kind="progress", data={"text": text})
         if self.stream_answer:                          # [bong][2026-12-23] 'answer_delta' = 이어 쓸 글, 'answer_reset' = 보인 글 버리기 (DA-019)
             options["stream"] = AnswerStream(emit=lambda kind, text: tab.push(kind=f'answer_{kind}', data={"text": text}))

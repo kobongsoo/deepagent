@@ -271,7 +271,9 @@ timeout_sec = 30           # 자르기 + 모델 시간 상한
 [tools.create]             # create_document — 새 문서를 파일로 저장 (매번 승인, 덮어쓰기 없음)
 block = "da_tool_document:CreateToolBlock"
 output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
-extensions = [".md", ".txt", ".docx", ".hwpx", ".xlsx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값) [bong][2026-12-21] 한글 · 엑셀 더함 (DA-009)
+extensions = [".md", ".txt", ".docx", ".hwpx", ".xlsx", ".pptx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값) [bong][2026-12-21] 한글 · 엑셀 더함 (DA-009) [bong][2026-12-31] 파워포인트 더함
+picture_dirs = []          # [bong][2026-12-31] 파워포인트에 넣을 그림(png · jpg)을 찾을 폴더들 (하위 폴더까지, 읽기만). 비우면 채팅에 붙인 그림만 (DA-009 US8)
+pptx_design = ""           # [bong][2026-12-31] 늘 쓸 파워포인트 양식 (.pptx). 본문 장을 고르려면 { file = "~/양식/회사.pptx", body = 3 }. 비우면 기본 모양 (DA-009 US9)
 # [bong][2026-12-25] 한글(.hwpx) · 워드(.docx, [bong][2026-12-31] DA-044) 양식의 칸 채우기 (DA-009 US4) — 양식에 {{제목}} 처럼 적어 둔 자리만 채움. 양식과 같은 형식으로 저장. 회사 양식은 config.local.toml 에 등록
 # [tools.create.templates."공문"]                  # 한글 이름은 따옴표로 감쌈
 # file = "~/Documents/양식/공문.hwpx"              # 상대경로는 이 저장소 폴더 기준. .hwp 는 한글에서 .hwpx 로 다시 저장
@@ -378,6 +380,7 @@ token = "env:DEEPAGENT_MCP_TOKEN"         # 24자 이상. 토큰을 이 파일�
 [recipes]
 dirs = ["config/recipes", "~/deepagent/레시피"]   # 같은 이름이면 뒤 폴더가 우선. /recipe save 는 마지막 폴더에 저장
 max_bytes = 16384                                 # 이보다 큰 파일은 읽지 않음
+form_dirs = []                                    # 빈 양식을 모아 둔 폴더들 (하위 폴더까지, 읽기만). 문서를 만드는 레시피가 색인하지 않아도 여기서 맞는 양식을 찾아 쓸지 물음 [bong][2026-12-31] DA-044 US10
 
 # [bong][2026-12-31] 레시피 자동 만들기 · 시험 — deepagent recipe make · recipe test · 웹의 [레시피] 탭 (DA-044)
 # - 말로 시키면 AI 가 레시피를 쓰고, 임시 폴더에서 돌려 본 뒤 합격한 것만 저장을 물음. 합격은 코드가 정함

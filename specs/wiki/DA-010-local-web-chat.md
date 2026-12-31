@@ -18,6 +18,7 @@ tags:
 - SSE
 - 데모
 - 근거 보기
+- 파일 첨부
 ---
 
 # 언제 읽나
@@ -35,6 +36,7 @@ tags:
 | `WebHub` · `build_web_app` · `make_routed_notify` · `make_evidence_reader` · `web_settings` | 탭 관리 · 서버 · 알림 나누기 · 근거 보기 · 설정 | `packages/da_app/da_app/web/` |
 | 화면 파일 | HTML · JS · CSS (빌드 없음) | `packages/da_app/da_app/web/static/` |
 | `is_mpower_connection_changed` · `next_read_connection` | chat 과 웹이 함께 쓰는 연결 바뀜 규칙 | `packages/da_app/da_app/app.py` |
+| `Attachments` · `Attachment` · `goes_to_writer` | 질문에 붙인 파일 | `web/attachments.py` · `packages/da_agent/da_agent/attachment.py` |
 | `[web]` | 설정 | `config/config.toml` |
 | 비동기 approver | 승인 규칙 | `packages/da_agent/da_agent/agent.py` `_decide` |
 
@@ -43,6 +45,7 @@ tags:
 * CLI와 같은 에이전트 · 블록 · 기록을 쓴다. 화면 전용 판단 규칙은 없다.
 * 1단계는 이 컴퓨터(127.0.0.1)에서 한 사람만, 실행마다 새 토큰. 대화는 서버가 켜진 동안 메모리에만.
 * 문서중앙화 근거는 권한 재확인 없이 원문을 보여 주지 않는다.
+* 질문에 파일을 붙이면 그 내용과 색인된 문서를 둘 다 근거로 쓴다(`[f_…]` · `[d_…]`). 파일은 글만 뽑고 지우며 색인 · 기록에 남기지 않는다.
 * 승인 시간 초과 · 연결 끊김은 거절이다.
 * 서버는 FastAPI 없이 Starlette · uvicorn 만 쓴다(이미 깔린 판). 에이전트는 탭들이 하나를 함께 쓰고, 진행 알림 · 승인은 질문마다 만든 작업의 contextvar 로 그 탭에 보낸다.
 
@@ -51,6 +54,7 @@ tags:
 * [spec](<../DA-010-local-web-chat/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준, 지금 상태(머리말)
 * [plan](<../DA-010-local-web-chat/plan.md>) - 구조와 설계, API 계약
 * [tasks](<../DA-010-local-web-chat/tasks.md>) - 작업 목록과 끝난 것
+* [spec-v3](<../DA-010-local-web-chat/spec-v3.md>) - 채팅에 파일 붙이기
 
 # 관련 스펙
 

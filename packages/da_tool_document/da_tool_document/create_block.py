@@ -5,6 +5,7 @@
 #----------------------------------------------------------------------
 import asyncio
 import os
+import re
 
 from langchain_core.tools import tool      # pip install langchain-core
 
@@ -12,6 +13,7 @@ from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock, ToolSpec, i
 
 # [bong][2026-12-21] 확장자로 변환기를 고르는 함수 (한글 · 엑셀 추가, DA-009)
 from .office_writer import WRITABLE_EXTENSIONS, ContentError, write_file
+from .pptx_extras import TURN_PICTURES, PictureFinder, describe_extras        # [bong][2026-12-31] 파워포인트의 차트 · 그림 (DA-009 US7 · US8)
 from .template_store import TemplateStore         # [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4)
 from .write_file import clean_file_name, resolve_output_dir, save_new_file
 
@@ -20,7 +22,10 @@ __all__ = ["CreateToolBlock"]
 DEFAULT_EXTENSIONS = WRITABLE_EXTENSIONS          # 만들 수 있는 형식 전부이기도 함 ([bong][2026-12-21] .hwpx · .xlsx 추가)
 
 # [bong][2026-12-21] 승인 화면에 보일 형식 이름 (DA-009)
-KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑셀 시트"}
+KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑셀 시트", ".pptx": "파워포인트 문서"}        # [bong][2026-12-31] .pptx (DA-009 US6)
+
+# [bong][2026-12-31] 저장할 글에 섞인 근거 번호 ' [d_7e3dd15d5f2cfa40, d_…]' (DA-044) => 말로 시키는 것만으로는 자주 남아 프로그램이 뺌
+CITATION_MARKS = re.compile(r"[ \t]*\[[dfm]_[0-9a-zA-Z]+(?:\s*,\s*[dfm]_[0-9a-zA-Z]+)*\]")
 
 # [bong][2026-12-25] 등록한 양식이 있을 때만 도구 설명 뒤에 붙이는 글 (DA-009 US4)
 # => 양식을 쓰지 않는 설치에서는 도구 설명 · 인자가 예전과 똑같다 (모델의 도구 고르기가 흔들리지 않게)
@@ -33,11 +38,27 @@ TEMPLATE_GUIDE = """
 """
 
 
+# [bong][2026-12-31] 근거 번호 빼기 (번호만 있던 줄은 줄째로) -out: (글, 뺀 수)
+def strip_citations(text:str)->tuple[str, int]:
+    count:int = 0
+    lines:list = []
+    for line in text.split("\n"):
+        clean, found = CITATION_MARKS.subn("", line)
+        count += found
+        if found == 0 or clean.strip() != "":
+            lines.append(clean)
+    return "\n".join(lines), count
+
+
 class CreateToolBlock(ToolBlock):
 
     def __init__(self):
         self.output_dir:str = ""                    # build_tools 에서 정함
         self.extensions:list[str] = []
+        self.strips_citations:bool = False          # [bong][2026-12-31] 레시피가 정함 (머리말 strip-citations, DA-044)
+        self.picture_dirs:list[str] = []            # [bong][2026-12-31] 그림을 찾을 폴더 (DA-009 US8)
+        self.design = None                          # [bong][2026-12-31] 파워포인트 양식 PptxDesign (None 이면 기본 모양, DA-009 US9)
+        self.design_problem:str = ""
         self.templates = TemplateStore(settings={})             # [bong][2026-12-25] 등록한 한글 양식들 (DA-009 US4)
 
     def info(self)->BlockInfo:
@@ -51,11 +72,12 @@ class CreateToolBlock(ToolBlock):
 
     # [bong][2026-12-25] deepagent tools 에 보일 양식 목록 (DA-009 US5)
     def detail_lines(self)->list[str]:
-        return [f'양식: {line}' for line in self.templates.lines()]
+        designs = [f'파워포인트 양식: {self.design.name} ({self.design.describe()})'] if self.design is not None else []
+        return [f'양식: {line}' for line in self.templates.lines()] + designs
 
     # [bong][2026-12-25] 못 쓰는 양식 => deepagent doctor · tools 가 알림
     def problems(self)->list[str]:
-        return list(self.templates.problems)
+        return list(self.templates.problems) + ([self.design_problem] if self.design_problem != "" else [])
 
     #------------------------------------------------------------------
     # 저장하기 전 검사 => 승인을 묻기 전과 저장 직전에 똑같이 쓴다
@@ -78,6 +100,8 @@ class CreateToolBlock(ToolBlock):
         if error != "":
             return "", b"", error, ""
         text = content.replace("\r\n", "\n")
+        if self.strips_citations:                   # [bong][2026-12-31] 남에게 보낼 문서에 근거 번호가 남지 않게 (DA-044)
+            text, _ = strip_citations(text)
         if text.strip() == "":
             return "", b"", "저장할 내용이 비어 있습니다.", ""
         if any(is_hidden_character(character) for character in text):
@@ -95,7 +119,9 @@ class CreateToolBlock(ToolBlock):
                 if len(filled.empty_fields) > 0:
                     note += f' (비워 둔 칸: {", ".join(filled.empty_fields)})'
             else:
-                data = write_file(name=name, text=text)
+                # [bong][2026-12-31] 그림은 이 대화에 붙인 것과 설정한 폴더에서만 (DA-009 US8)
+                finder = PictureFinder(pictures=TURN_PICTURES.get(), folders=self.picture_dirs)
+                data = write_file(name=name, text=text, finder=finder, design=self.design)
         except ContentError as e:                   # 사용자에게 보여도 되는 까닭 (엑셀 칸 글자 수 넘음 등)
             return "", b"", str(e), ""
         except ValueError:                          # 파일에 넣을 수 없는 글자 (짝이 깨진 이모지 등)
@@ -117,17 +143,52 @@ class CreateToolBlock(ToolBlock):
             kind = f', {note}'
         elif kind_name != "":
             kind = f', 아래 글을 {kind_name}로 바꿔 저장'
+        if self.strips_citations and strip_citations(content)[1] > 0:         # [bong][2026-12-31] 보이는 글과 저장되는 글이 다르므로 알림
+            kind += f', 근거 번호 {strip_citations(content)[1]}개는 빼고 저장'
         if name.lower().endswith(".xlsx"):
             kind += " — 표는 칸으로, 표 밖의 글은 A열에 한 줄씩, 계산식은 만들지 않음"
+        elif name.lower().endswith(".pptx"):
+            kind += " — 제목마다 슬라이드 한 장, 넘치면 다음 장으로 이어 감"
+            extras = describe_extras(content)       # [bong][2026-12-31] 차트의 숫자는 아래 글에 표로 보임 (DA-009 FR-027)
+            if extras != "":
+                kind += f'. {extras} 넣음'
+            if self.design is not None:
+                kind += f". 양식 '{self.design.name}' 의 디자인으로"
         return f'새 파일: {nfc(os.path.join(self.output_dir, name))} ({len(content.strip())}자{kind})'
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 파워포인트 양식 열기 (DA-009 US9) => 못 쓰면 알리고 기본 모양으로
+    # -in : setting = '~/양식/회사.pptx' | {'file': …, 'body': 3, 'name': 보일 이름} ('' 이면 없음)
+    #------------------------------------------------------------------
+    def _open_design(self, setting, notify):
+        self.design, self.design_problem = None, ""
+        if setting == "":
+            return
+        values = {"file": setting} if isinstance(setting, str) else setting
+        is_right = isinstance(values, dict) and isinstance(values.get("file"), str) and type(values.get("body", 0)) is int
+        if not is_right or os.path.splitext(values["file"])[1].lower() != ".pptx":
+            raise ConfigError(f'[tools.create].pptx_design 은 .pptx 파일이나 {{ file = "…", body = 3 }} 이어야 함:{setting!r}')
+        from .pptx_design import open_design        # python-pptx 는 양식이 있을 때만 불러옴
+        try:
+            self.design = open_design(path=os.path.expanduser(values["file"]), body=values.get("body", 0))
+            self.design.name = str(values.get("name", self.design.name))        # 채팅에서 고른 것은 임시 파일이라 원래 이름을 따로 받음
+        except ContentError as e:
+            self.design_problem = f'파워포인트 양식을 쓸 수 없어 기본 모양으로 만듭니다: {e}'
+            notify(f'[주의] {self.design_problem}')
 
     def build_tools(self, context:BlockContext)->list:
         self.output_dir = resolve_output_dir(context.settings.get("output_dir"))
         self.extensions = [extension.lower() for extension in context.settings.get("extensions", DEFAULT_EXTENSIONS)]
+        self.strips_citations = context.settings.get("strip_citations", False) is True
         # [bong][2026-12-19] 만들 줄 모르는 형식을 적으면 시작할 때 멈춤 => 이름만 .pdf 인 글 파일이 생기지 않게
         has_unknown = any(extension not in DEFAULT_EXTENSIONS for extension in self.extensions)
         if len(self.extensions) == 0 or has_unknown:
             raise ConfigError(f'[tools.create].extensions 에는 {" · ".join(DEFAULT_EXTENSIONS)} 만 적을 수 있음:{self.extensions}')
+
+        self.picture_dirs = context.settings.get("picture_dirs", [])
+        if not isinstance(self.picture_dirs, list) or any(not isinstance(folder, str) or folder.strip() == "" for folder in self.picture_dirs):
+            raise ConfigError(f'[tools.create].picture_dirs 는 폴더 목록이어야 함:{self.picture_dirs!r}')
+        self._open_design(setting=context.settings.get("pptx_design", ""), notify=context.notify)
 
         # [bong][2026-12-25] 등록한 한글 양식 읽기 => 못 쓰는 양식은 그것만 끄고 알림 (DA-009 US4)
         self.templates = TemplateStore(settings=context.settings.get("templates", {}))
@@ -158,8 +219,8 @@ class CreateToolBlock(ToolBlock):
             """사용자가 파일로 저장하라고 할 때만, 새 문서를 파일로 저장한다. 있는 파일은 고치거나 지울 수 없다.
 
             Args:
-                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx — 엑셀은 표 중심 문서에)
-                content: 저장할 Markdown 내용 전체
+                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx, 파워포인트는 .pptx — 엑셀은 표 중심 문서에, 파워포인트는 '# 제목' 한 번 뒤 '## ' 마다 슬라이드 한 장)
+                content: 저장할 Markdown 내용 전체. 파워포인트에서만 쓸 수 있는 것: 숫자 표 바로 윗줄에 '[차트: 막대] 제목' 을 쓰면 차트가 된다(막대 · 가로막대 · 선 · 원, 첫 칸은 항목 이름, 나머지 칸은 확인된 숫자만). 사용자가 붙인 그림은 한 줄에 '![설명](파일이름)' 으로 넣는다.
             """
             return await save(file_name=file_name, content=content, template="")
 

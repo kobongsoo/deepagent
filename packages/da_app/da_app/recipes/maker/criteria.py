@@ -373,7 +373,7 @@ def kinds_for(criteria:list, role:str)->list:
 # 시험을 시작해도 되는 기준 · 표본인지 (아니면 ValueError 의 글을 사용자에게 보임)
 # -in : tools = 레시피의 도구들, max_samples = 5
 #----------------------------------------------------------------------
-def check_plan(criteria:list, samples:list, tools:list, max_samples:int):
+def check_plan(criteria:list, samples:list, tools:list, max_samples:int, can_be_single:bool=False):
     # 1) 늘 있어야 하는 기준 (FR-009)
     kinds = [criterion.kind for criterion in criteria]
     needed = ["grounded", "finished", "absent_topic", "file" if "create_document" in tools else "citation"]
@@ -397,7 +397,9 @@ def check_plan(criteria:list, samples:list, tools:list, max_samples:int):
     if any(sample.role not in ROLES for sample in samples):
         raise ValueError("시험 주제의 종류가 맞지 않습니다")
     counts = {role: sum(sample.role == role for sample in samples) for role in ROLES}
-    if counts["normal"] < 1 or counts["final"] != 1:
+    # [bong][2026-12-31] 간단히 만들기는 실제 주제 하나 (DA-044 FR-053) => 마지막 확인은 사람이 파일을 열어 봄
+    is_single = can_be_single and counts["normal"] == 1 and counts["final"] == 0
+    if not is_single and (counts["normal"] < 1 or counts["final"] != 1):
         raise ValueError("시험해 볼 실제 주제가 2개 이상 있어야 합니다")
     if counts["absent"] != 1:
         raise ValueError("문서에 없는 주제가 1개 있어야 합니다")

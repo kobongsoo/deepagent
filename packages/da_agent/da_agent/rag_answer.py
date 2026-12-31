@@ -74,6 +74,15 @@ RECIPE_WRITER_RULE = """
 [레시피 단계]
 {steps}"""
 
+# [bong][2026-12-31] 붙인 파일이 있을 때 (DA-010 US4) => 두 쪽을 모두 보고, 어느 쪽 내용인지 말로도 구분
+ATTACHED_WRITER_RULE = """
+
+# 첨부 파일
+근거 가운데 제목이 '첨부 파일:' 로 시작하는 것은 사용자가 질문에 붙인 파일이고, 나머지는 색인된 회사 문서다.
+- 첨부 파일과 회사 문서를 모두 살펴 답하라. 둘이 함께 필요한 질문이면(비교 · 확인 · 적용) 양쪽 내용을 다 쓴다.
+- 어느 쪽 내용인지 "첨부 파일에는 …", "회사 문서에는 …" 처럼 드러나게 써라. 두 쪽이 다르면 다르다고 밝혀라.
+- 첨부 파일만으로 답이 되는 질문(요약 · 찾기)이면 관련 없는 회사 문서는 쓰지 마라. 회사 문서만으로 답이 되면 그 반대다."""
+
 # => 찾아봐서 없으면 원래 답을 쓰므로, 애매하면 찾는 쪽으로 둔다 (잘못 찾아도 시간만 더 듦)
 ROUTE_PROMPT = """사용자의 말에 답하기 전에 회사 문서(규정 · 지침 · 안내)를 찾아볼지 고른다.
 먼저 아래 '찾지 않는 말' 인지 본다.
@@ -94,14 +103,18 @@ def is_not_found(answer:str)->bool:
     return is_short and any(word in answer for word in NOT_FOUND_WORDS)
 
 
+# 저장 · 작성을 시키는 말인지
+def asks_saving(question:str)->bool:
+    return SAVE_REQUEST.search(question) is not None
+
+
 #----------------------------------------------------------------------
 # 문서 검색만 한 질문인지
 # -in : question = 지금 질문, tool_names = 이번 질문에서 부른 도구 이름들, hits = 찾은 조각들
 #----------------------------------------------------------------------
 def is_rag_only(question:str, tool_names:list[str], hits:list[SearchHit])->bool:
     only_rag_tools = all(name in RAG_TOOLS for name in tool_names)
-    asks_saving = SAVE_REQUEST.search(question) is not None
-    return len(tool_names) > 0 and only_rag_tools and len(hits) > 0 and not asks_saving
+    return len(tool_names) > 0 and only_rag_tools and len(hits) > 0 and not asks_saving(question)
 
 
 # 모델이 쓴 토큰 수
@@ -225,6 +238,7 @@ async def write_rag_answer(model, question:str, hits:list[SearchHit], messages:l
 
     # 2) 모델 호출
     recipe_rule = RECIPE_WRITER_RULE.format(steps=recipe_steps) if recipe_steps != "" else ""
+    attached_rule = ATTACHED_WRITER_RULE if any(hit.doc_id.startswith("f_") for hit in hits) else ""        # [bong][2026-12-31] DA-010 US4
     options:dict = {}
     if stream is not None:                                  # [bong][2026-12-23] DA-019
         def on_text(raw_text:str, has_tool_call:bool):
@@ -232,7 +246,7 @@ async def write_rag_answer(model, question:str, hits:list[SearchHit], messages:l
             if text != "":
                 stream.show(text)
         options["on_text"] = on_text
-    reply = await model.ainvoke([SystemMessage(content=writer_prompt(nonce) + recipe_rule + memory_section(memory_text)),
+    reply = await model.ainvoke([SystemMessage(content=writer_prompt(nonce) + attached_rule + recipe_rule + memory_section(memory_text)),
                                  HumanMessage(content="\n\n".join(request_parts))], **options)
     usage = _usage(reply)
     if (reply.response_metadata or {}).get("finish_reason") == "length":

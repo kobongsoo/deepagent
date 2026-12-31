@@ -615,7 +615,7 @@ async function loadRecipes() {
   const isStillThere = recipes.some(function (recipe) { return recipe.name === chosen; });
   recipeBox.value = isStillThere ? chosen : "";
   recipeRow.hidden = recipes.length === 0 && !response.data.error;
-  showRecipeHint(response.data.error);
+  showRecipeChoice(response.data.error);
 }
 
 // 고른 레시피가 무엇을 하는지 · 어떤 도구를 쓰는지 한 줄로
@@ -651,8 +651,15 @@ function showRecipeHint(error) {
   recipeHint.title = recipeHint.textContent;
 }
 
+// [bong][2026-12-31] 고른 레시피가 문서를 만드는 것이면 템플릿 칸을 보임 (DA-044 US8, run_template.js)
+async function showRecipeChoice(error) {
+  showRecipeHint(error);
+  await showRunTemplate(recipes.find(function (item) { return item.name === recipeBox.value; }));
+  placeAttachment();                                   // [bong][2026-12-31] 붙인 파일의 쓰임도 레시피에 맞춤 (attach.js, DA-010 US4)
+}
+
 recipeBox.addEventListener("change", function () {
-  showRecipeHint();
+  showRecipeChoice();
   questionBox.focus();
 });
 
@@ -663,19 +670,51 @@ recipeBox.addEventListener("change", function () {
 // [bong][2026-12-31] -option : isPlain = '…레시피 만들어줘' 라는 말이어도 그냥 질문으로 보냄 (DA-044)
 async function sendQuestion(isPlain) {
   const question = questionBox.value.trim();
-  const recipe = recipeBox.value;                      // [bong][2026-12-24] '' = 보통 질문 (DA-013)
+  let templateLine = "";
+  let recipe = recipeBox.value;                        // [bong][2026-12-24] '' = 보통 질문 (DA-013)
   if ((question === "" && recipe === "") || isBusy || isStartingChat || sessionId === "") return;
-  const chosen = recipes.find(function (item) { return item.name === recipe; });
+  let chosen = recipes.find(function (item) { return item.name === recipe; });
   if (chosen !== undefined && chosen.error !== "") {    // [bong][2026-12-27] 까닭은 목록 옆에 이미 보임. 적은 글은 지우지 않음
     showRecipeHint();
     return;
   }
+  if (!canSendAttachment()) return;                    // [bong][2026-12-31] DA-010 US4
+  // [bong][2026-12-31] 템플릿을 고르지 않았으면 맞는 것이 있는지 찾아 먼저 물음 (DA-044 US8)
+  let template = "";
+  const isAuto = recipe === "" && isPlain !== true;    // [bong][2026-12-31] 고르지 않았으면 비슷한 레시피가 있는지 봄 (US11)
+  if (isAuto || (chosen !== undefined && chosen.can_template)) {
+    setBusy(true);
+    stopButton.disabled = true;                        // 아직 멈출 것이 없음 (카드의 [취소] 로 그만둠)
+    let picked = NO_TEMPLATE;
+    if (isAuto) {
+      const routed = await routeQuestion(question);
+      picked = routed.picked;
+      chosen = routed.recipe;
+      if (chosen !== undefined) recipe = chosen.name;
+    } else {
+      picked = await pickRunTemplate(chosen, question);
+    }
+    setBusy(false);
+    if (picked === null) return;                       // 읽지 못했거나 그만둠 => 적은 글은 그대로
+    template = picked.key;
+    if (picked.name !== "") templateLine = "\n템플릿: " + picked.name;
+  }
+  // [bong][2026-12-31] 붙인 파일 : 템플릿으로 썼으면 한 번으로 끝, 내용으로 쓰면 × 로 뺄 때까지 이어 씀 (DA-010 US4)
+  let attachment = "";
+  if (attached !== null && attached.place === "document") {
+    attachment = attached.key;
+    templateLine += "\n첨부: " + attached.name;
+  } else if (attached !== null) {
+    clearAttachment();
+  }
+  const pictureKeys = pictures.map(function (one) { return one.key; });         // [bong][2026-12-31] DA-009 US8
+  if (pictures.length > 0) templateLine += "\n그림: " + pictures.map(function (one) { return one.name; }).join(", ");
   setBusy(true);
-  currentTurn = newTurn(recipe === "" ? question : "[레시피] " + recipe + (question === "" ? "" : "\n" + question));
+  currentTurn = newTurn(recipe === "" ? question + templateLine : "[레시피] " + recipe + (question === "" ? "" : "\n" + question) + templateLine);
   questionBox.value = "";
   recipeBox.value = "";                                // 이번 한 번만 => 다음 질문은 보통 질문 (터미널 chat 과 같음)
-  showRecipeHint();
-  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe, plain: isPlain === true });
+  showRecipeChoice();
+  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe, plain: isPlain === true, template: template, attachment: attachment, pictures: pictureKeys });
   if (response.status === 200 && response.data.suggest === "recipe") {      // [bong][2026-12-31] DA-044
     suggestRecipe(question);
     return;
@@ -692,13 +731,13 @@ function suggestRecipe(question) {
   const turn = currentTurn;
   turn.summary.textContent = "묻기";
   const card = make("div", "answer");
-  card.appendChild(make("p", "", "[레시피] 탭에서 만들고 시험해 볼까요?"));
+  card.appendChild(make("p", "", "[레시피] 탭에서 만들어 드릴까요?"));
   const line = make("div", "suggest-buttons");
   const go = make("button", "", "레시피 탭에서 만들기");
   const plain = make("button", "secondary", "그냥 질문으로 보내기");
   go.type = plain.type = "button";
   go.addEventListener("click", function () {
-    $("maker-text").value = question;
+    startFromChat(question);                            // recipe.js => 적은 말로 바로 만들기 시작
     showTab("recipe");
   });
   plain.addEventListener("click", function () {
@@ -774,6 +813,8 @@ async function startNewChat() {
   if (sessionId === oldSessionId) return;              // 만들지 못함 => 앞 대화를 그대로 둠 (이유는 위쪽에 보임)
   currentTurn = null;
   formTurn = null;
+  clearAttachment();                                   // [bong][2026-12-31] DA-010 US4
+  declinedRecipes.clear();                             // [bong][2026-12-31] DA-044 US11
   logBox.replaceChildren(welcomeBox);
   closeEvidence();
   api("DELETE", "/api/sessions/" + encodeURIComponent(oldSessionId));

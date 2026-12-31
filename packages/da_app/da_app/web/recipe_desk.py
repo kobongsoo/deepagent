@@ -18,6 +18,8 @@ import asyncio
 import functools
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import unquote
@@ -26,14 +28,17 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from da_core import nfc
+
 from ..recipe_make_cli import looks_like_make_request, write_history
 from ..recipes import RecipeError, list_recipes
+from ..recipes.maker.blank_form import read_blank_form              # [bong][2026-12-31] DA-044 US9
 from ..recipes.maker.criteria import MAKER_TOOLS
 from ..recipes.maker.flow import BUSY_STAGES, RecipeMaker, WrongStage, check_maker_enabled
 from ..recipes.maker.form_maker import FORM_SOURCES, make_form, plan_form
-from ..recipes.maker.template import (TEMPLATE_EXTENSIONS, Outline, OutlineItem, list_folder, list_templates, locate_template, open_named_template, outline_from_file,
+from ..recipes.maker.template import (TEMPLATE_EXTENSIONS, Outline, OutlineItem, list_folder, list_templates, locate_template, open_named_template, outline_from_design, outline_from_file,
                                       outline_from_text, save_my_template)
-from ..recipes.maker.write import TOOL_LABELS, ask_items, change_items
+from ..recipes.maker.write import TOOL_LABELS, ask_items, change_items, plain_steps
 from ..recipes.store import maker_settings
 from .uploads import UploadError, Uploads
 
@@ -47,15 +52,29 @@ EXPIRE_CHECK_SEC = 20
 MAX_ITEMS = 40                          # 화면에서 보내는 항목 수의 상한 (넘으면 거절)
 MAX_SHOWN_CHARS = 20_000                # 결과물 글은 여기까지만 보임
 FILE_NAME_HEADER = "x-file-name"        # 올리는 파일 이름 (URL 인코딩)
+DESIGN_EXTENSION = ".pptx"                    # [bong][2026-12-31] 디자인으로 쓰는 양식 (DA-009 US9)
+OPEN_EXTENSIONS = [".docx", ".hwpx", ".pptx", ".md", ".txt"]       # [bong][2026-12-31] 눌러서 열 수 있는 결과물 (DA-044 FR-056)
+OPEN_TIMEOUT_SEC = 15
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] 이 컴퓨터의 기본 프로그램(워드 · 한글)으로 열기 => 셸을 거치지 않음
+#----------------------------------------------------------------------
+def open_with_app(path:str):
+    if sys.platform == "win32":
+        os.startfile(path)
+        return
+    program = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.run([program, path], check=True, timeout=OPEN_TIMEOUT_SEC, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 class RecipeDesk:
 
     #------------------------------------------------------------------
     # -in : config = 전체 설정, recorder = 실행 이력, parser = 문서 파서
-    # -option : model_slots = 채팅과 함께 쓰는 모델 자리, maker = 시험에서 바꿔 넣는 RecipeMaker, clock = 시계(초)
+    # -option : model_slots = 채팅과 함께 쓰는 모델 자리, maker = 시험에서 바꿔 넣는 RecipeMaker, clock = 시계(초), opener = 파일을 여는 함수
     #------------------------------------------------------------------
-    def __init__(self, config:dict, recorder, parser, model_slots=None, maker=None, clock=time.monotonic):
+    def __init__(self, config:dict, recorder, parser, model_slots=None, maker=None, clock=time.monotonic, opener=open_with_app):
         self.config = config
         self.settings = maker_settings(config)
         self.recorder = recorder
@@ -68,6 +87,9 @@ class RecipeDesk:
         self.source_path = ""                           # 양식으로 바꿀 수 있는 문서 (US4, '' 이면 없음)
         self.form_plan = None                           # 칸이 될 글 · 남을 글을 확인하는 중
         self.made_path = ""                             # 바꿔 만든 양식 파일
+        self.kept_lines:list = []                       # [bong][2026-12-31] 알아서 바꾼 양식에 그대로 남은 글 (FR-054)
+        self.reads_blank_forms = False                  # [bong][2026-12-31] 빈 양식의 표 칸까지 찾을지 (채팅에서 붙일 때만, US9)
+        self.opener = opener
         self.uploads:Uploads | None = None
         self.is_reading = False                         # 템플릿을 읽는 중
         self.task = None
@@ -120,7 +142,8 @@ class RecipeDesk:
         draft = None
         if maker.draft is not None:
             tools = [{"name": name, "label": TOOL_LABELS.get(name, name)} for name in maker.draft.tools]
-            draft = {"name": maker.draft.name, "description": maker.draft.description, "tools": tools, "steps": maker.draft.steps, "sha": maker.draft.sha()}
+            draft = {"name": maker.draft.name, "description": maker.draft.description, "examples": list(maker.draft.examples), "tools": tools, "steps": maker.draft.steps, "plain_steps": plain_steps(maker.draft.steps),
+                     "sha": maker.draft.sha()}
         numbers = {id(file): number for number, file in enumerate(maker.output_files(), start=1)}
         topics = [sample.text for sample in maker.samples if sample.role == "normal"] + [sample.text for sample in maker.samples if sample.role == "final"]
         absent = [sample.text for sample in maker.samples if sample.role == "absent"]
@@ -135,6 +158,7 @@ class RecipeDesk:
                 "tries": [self._sample_row(state=state, numbers=numbers) for state in maker.tries],
                 "round": maker.round, "max_trials": self.settings["max_trials"], "changes": maker.changes, "opinion": maker.opinion,
                 "folder": maker.folder, "can_save": maker.can_save(), "is_retest": maker.retest_folder != "",
+                "is_quick": maker.is_quick, "is_tested": maker.draft is not None and maker.is_tested(), "kept_lines": self.kept_lines,
                 "template_extensions": TEMPLATE_EXTENSIONS, "template_max_mb": self.settings["template_max_mb"]}
 
     def _sample_row(self, state, numbers:dict)->dict:
@@ -168,7 +192,7 @@ class RecipeDesk:
         self._drop_source()
         if self.made_path != "" and os.path.isfile(self.made_path):
             os.remove(self.made_path)
-        self.outline, self.is_confirmed, self.made_path = None, False, ""
+        self.outline, self.is_confirmed, self.made_path, self.kept_lines = None, False, "", []
 
     # 받아 둔 원본 지우기 => 위치로 고른 문서는 사용자의 것이므로 지우지 않음
     def _drop_source(self):
@@ -288,6 +312,83 @@ class RecipeDesk:
             self.source_path = path
         return {}
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 빈 양식이면 칸을 넣은 사본을 바로 만들기 (US9) => 항목을 찾는 길을 거치지 않음
+    # -in : path = '/…/교육결과보고서.hwpx', source = 'upload' · 'path', name = 보일 이름
+    # -out: bool (빈 양식이 아니면 False => 부르는 쪽이 예전 길로)
+    #------------------------------------------------------------------
+    async def _use_blank_form(self, path:str, source:str, name:str)->bool:
+        extension = os.path.splitext(path)[1].lower()
+        if not self.reads_blank_forms or extension not in FORM_SOURCES:
+            return False
+
+        def read_form():
+            try:
+                with open(path, "rb") as f:
+                    return read_blank_form(data=f.read(), extension=extension)
+            except OSError as e:
+                raise RecipeError(f'문서를 열 수 없습니다 ({e.strerror})') from None
+        form = await asyncio.to_thread(read_form)
+        if form is None:
+            return False
+        self._open_uploads()
+        self.uploads.prepare()
+        descriptor, made_path = tempfile.mkstemp(dir=self.uploads.folder, prefix="form-", suffix=extension)
+        with os.fdopen(descriptor, "wb") as f:
+            f.write(form.data)
+        items = [OutlineItem(name=field_name, required=False) for field_name in form.fields]
+        self._set_template(Outline(source=source, kind="form", items=items, name=name, form_path=made_path, layout=form.layout))
+        self.made_path = made_path
+        return True
+
+    # [bong][2026-12-31] 부르는 쪽이 이미 확인한 파일로 고르기 (색인된 문서, US8) => 원래 문서는 읽기만 함
+    async def choose_file(self, path:str):
+        self._check_can_choose()
+        self.is_reading = True
+        try:
+            if await self._use_design(path=path, source="path", name=nfc(os.path.basename(path))):
+                return
+            if await self._use_blank_form(path=path, source="path", name=nfc(os.path.basename(path))):
+                return
+            outline = await outline_from_file(parser=self.parser, path=path, source="path", ask_items=self._ask_items)
+        finally:
+            self.is_reading = False
+        self._set_template(outline)
+        if self._can_be_form(outline=outline, path=path):
+            self.source_path = path
+
+    # 템플릿으로 읽을 수 있는 형식
+    # [bong][2026-12-31] 파워포인트 양식은 채팅에서 붙일 때만 (DA-009 US9)
+    def template_extensions(self)->list[str]:
+        return TEMPLATE_EXTENSIONS + ([DESIGN_EXTENSION] if self.reads_blank_forms else [])
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 파워포인트면 디자인으로 고르기 (DA-009 US9) => 원래 파일은 그대로 두고 사본을 씀
+    # -out: bool (파워포인트가 아니면 False)
+    #------------------------------------------------------------------
+    async def _use_design(self, path:str, source:str, name:str)->bool:
+        if not self.reads_blank_forms or os.path.splitext(path)[1].lower() != DESIGN_EXTENSION:
+            return False
+        outline = await asyncio.to_thread(outline_from_design, path=path, source=source, name=name)
+        self._open_uploads()
+        self.uploads.prepare()
+        descriptor, made_path = tempfile.mkstemp(dir=self.uploads.folder, prefix="design-", suffix=DESIGN_EXTENSION)
+        os.close(descriptor)
+        await asyncio.to_thread(shutil.copyfile, path, made_path)
+        outline.form_path = made_path
+        self._set_template(outline)
+        self.made_path = made_path
+        return True
+
+    # [bong][2026-12-31] 본문으로 쓸 장 바꾸기 -in : body = 4
+    async def choose_body(self, body:int):
+        self._check_can_choose()
+        if self.outline is None or self.outline.kind != "design":
+            raise RecipeError("파워포인트 양식을 먼저 골라 주세요")
+        self.outline = await asyncio.to_thread(outline_from_design, path=self.outline.form_path, source=self.outline.source, name=self.outline.name, body=body)
+        self.is_confirmed, self.kept_lines = True, self.outline.layout["kept_lines"]
+        self._touch()
+
     # 파일 올리기 -in : chunks = 바이트 조각들, name = '지난보고서.docx', size_hint = 보내는 쪽이 알린 크기
     async def upload(self, chunks, name:str, size_hint:int):
         self._check_can_choose()
@@ -295,7 +396,11 @@ class RecipeDesk:
         self.is_reading = True
         saved, outline = None, None
         try:
-            saved = await self.uploads.receive(chunks=chunks, name=name, extensions=TEMPLATE_EXTENSIONS, size_hint=size_hint)
+            saved = await self.uploads.receive(chunks=chunks, name=name, extensions=self.template_extensions(), size_hint=size_hint)
+            if await self._use_design(path=saved.path, source="upload", name=saved.name):
+                return
+            if await self._use_blank_form(path=saved.path, source="upload", name=saved.name):
+                return                                  # 올린 파일은 아래 finally 에서 지움 (사본만 씀)
             outline = await outline_from_file(parser=self.parser, path=saved.path, source="upload", name=saved.name, ask_items=self._ask_items)
         finally:
             self.is_reading = False
@@ -368,6 +473,50 @@ class RecipeDesk:
             raise RecipeError("가져온 구성을 보고 [이 구성으로] 를 눌러 주세요")
         await self._launch(self.maker.start(text=text, outline=self.outline))
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 간단히 만들기 (US7) => 말 한 줄로 단계까지. 붙인 템플릿이 있으면 알아서 확인
+    # -in : text = '교육 보고서 초안 레시피 만들어줘'
+    #------------------------------------------------------------------
+    async def quick(self, text:str):
+        self._check_can_choose()
+        if text.strip() == "":                                  # 양식으로 바꾸기 전에 먼저 알림
+            raise RecipeError("어떤 레시피를 만들지 적어 주세요 (예: 교육 보고서 초안 레시피 만들어줘)")
+        await self.confirm_template()
+        await self._launch(self.maker.quick(text=text, outline=self.outline))
+
+    # [bong][2026-12-31] 만든 단계로 실제 문서를 하나 만들어 보기 (FR-055)
+    async def try_topic(self, topic:str, body:dict):
+        self.check_on()
+        self._check_free()
+        self._apply(body)
+        await self._launch(self.maker.try_topic(topic), source="recipe_make")
+
+    # 사람 대신 확인 => 서식까지 쓸 수 있으면 양식으로 바꾸고, 못 바꾸는 문서면 항목 구성만
+    async def confirm_template(self):
+        if self.outline is None or self.is_confirmed:
+            return
+        if self.outline.kind == "design":               # [bong][2026-12-31] 고칠 항목이 없음 (DA-009 US9)
+            self.is_confirmed, self.kept_lines = True, self.outline.layout["kept_lines"]
+            return
+        kept:list = []
+        if self.source_path != "":
+            try:
+                await self.plan_template()
+                kept = [row["text"] for row in self.form_plan.rows() if row["state"] == "keep"]
+                await self.make_template({})
+            except RecipeError:
+                self.form_plan, kept = None, []
+        items = [{"name": item.name, "required": item.required, "columns": item.columns} for item in self.outline.items]
+        self.set_outline(text=None, items=items)
+        self.kept_lines = kept
+
+    # [bong][2026-12-31] 적은 고칠 점으로 단계 고치기 (FR-058)
+    async def revise(self, note:str, body:dict):
+        self.check_on()
+        self._check_free()
+        self._apply(body)
+        await self._launch(self.maker.revise(note))
+
     async def answer(self, answers:dict):
         self.check_on()
         self._check_free()
@@ -412,9 +561,13 @@ class RecipeDesk:
         await self._launch(self.maker.try_once(text), source="recipe_make")
 
     # 등록 => [저장] 을 누른 것이 승인. 합격한 글과 다르면 RecipeMaker 가 거절
-    def save(self, name:str, sha:str):
+    # [bong][2026-12-31] -option : body = 화면에서 고친 것 => 간단히 만든 것은 고친 글 그대로 저장됨 (시험 안 함으로)
+    def save(self, name:str, sha:str, body:dict | None=None):
         self.check_on()
         self._check_free()
+        if self.maker.is_quick and self.maker.draft is not None and body and sha == self.maker.draft.sha():
+            self._apply({**body, "name": self.maker.draft.name})
+            sha = self.maker.draft.sha()
         self.maker.save(name=name, sha=sha)
         self._drop_template()
         self._touch()
@@ -438,13 +591,34 @@ class RecipeDesk:
         self.maker.clear()
         self._drop_template()
 
-    # 결과물의 글 -in : number = 1부터
-    def file_text(self, number:int)->dict:
+    def _output_file(self, number:int):
         self.check_on()
         files = self.maker.output_files()
         if not 1 <= number <= len(files):
             raise RecipeError("없는 결과물입니다")
-        file = files[number - 1]
+        return files[number - 1]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 결과물을 워드 · 한글에서 열기 (FR-056)
+    # => 번호로만 받고, 이번 임시 폴더 안의 진짜 파일인지 · 정한 형식인지 다시 봄
+    #------------------------------------------------------------------
+    async def open_file(self, number:int):
+        file = self._output_file(number)
+        path = os.path.realpath(file.path)
+        is_inside = self.maker.folder != "" and path.startswith(os.path.realpath(self.maker.folder) + os.sep)
+        if not is_inside or os.path.islink(file.path) or os.path.splitext(path)[1].lower() not in OPEN_EXTENSIONS:
+            raise RecipeError("열 수 없는 결과물입니다")
+        if not os.path.isfile(path):
+            raise RecipeError("파일이 없습니다. 다시 만들어 주세요")
+        try:
+            await asyncio.to_thread(self.opener, path)
+        except (OSError, subprocess.SubprocessError):
+            raise RecipeError(f'파일을 열 프로그램을 찾지 못했습니다. 직접 열어 주세요: {path}') from None
+        self.used_at = self.clock()
+
+    # 결과물의 글 -in : number = 1부터
+    def file_text(self, number:int)->dict:
+        file = self._output_file(number)
         return {"name": file.name, "text": file.text[:MAX_SHOWN_CHARS], "is_cut": len(file.text) > MAX_SHOWN_CHARS}
 
     # 채팅에 적은 말이 레시피를 만들어 달라는 것인지 (꺼져 있으면 늘 False)
@@ -500,6 +674,33 @@ def _pick(body:dict, kinds:dict)->dict:
     return values
 
 
+# 오류를 화면에 보일 글로 바꾸기 (모든 길에 씌움)
+def guarded(handler):
+    @functools.wraps(handler)
+    async def run(request:Request):
+        try:
+            return await handler(request)
+        except WrongStage as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        except UploadError as e:
+            return JSONResponse({"error": str(e)}, status_code=e.status)
+        except RecipeError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+    return run
+
+
+# 요청 본문에서 정한 값만 -in : kinds = {'text': str}, needed = 꼭 있어야 하는 것
+async def read_fields(request:Request, read_json, kinds:dict, needed:tuple=())->dict:
+    body, error = await read_json(request)
+    if error:
+        raise RecipeError(error)
+    values = _pick(body=body, kinds=kinds)
+    for name in needed:
+        if name not in values:
+            raise RecipeError(f'{name} 이(가) 있어야 합니다')
+    return values
+
+
 #----------------------------------------------------------------------
 # 길 목록 만들기
 # -in : desk = RecipeDesk, read_json = 요청 본문을 읽는 함수 (server.py 의 것, 64KB 상한)
@@ -507,30 +708,9 @@ def _pick(body:dict, kinds:dict)->dict:
 def recipe_routes(desk:RecipeDesk, read_json)->list[Route]:
     edit_kinds = {"name": str, "steps": str, "tools": list, "items": list, "topics": list, "absent": str}
 
-    # 오류를 화면에 보일 글로 바꾸기 (모든 길에 씌움)
-    def guarded(handler):
-        @functools.wraps(handler)
-        async def run(request:Request):
-            try:
-                return await handler(request)
-            except WrongStage as e:
-                return JSONResponse({"error": str(e)}, status_code=409)
-            except UploadError as e:
-                return JSONResponse({"error": str(e)}, status_code=e.status)
-            except RecipeError as e:
-                return JSONResponse({"error": str(e)}, status_code=400)
-        return run
-
     async def fields(request:Request, kinds:dict, needed:tuple=())->dict:
         desk.check_on()
-        body, error = await read_json(request)
-        if error:
-            raise RecipeError(error)
-        values = _pick(body=body, kinds=kinds)
-        for name in needed:
-            if name not in values:
-                raise RecipeError(f'{name} 이(가) 있어야 합니다')
-        return values
+        return await read_fields(request, read_json, kinds, needed)
 
     def shown(status_code:int=200)->JSONResponse:
         return JSONResponse(desk.snapshot(), status_code=status_code)
@@ -598,6 +778,25 @@ def recipe_routes(desk:RecipeDesk, read_json)->list[Route]:
         await desk.start(values["text"])
         return shown(202)
 
+    async def quick(request:Request):
+        values = await fields(request, {"text": str}, needed=("text",))
+        await desk.quick(text=values["text"])
+        return shown(202)
+
+    async def revise(request:Request):
+        values = await fields(request, {"note": str, **edit_kinds}, needed=("note",))
+        await desk.revise(note=values.pop("note"), body=values)
+        return shown(202)
+
+    async def try_topic(request:Request):
+        values = await fields(request, {"topic": str, **edit_kinds}, needed=("topic",))
+        await desk.try_topic(topic=values.pop("topic"), body=values)
+        return shown(202)
+
+    async def open_file(request:Request):
+        await desk.open_file(request.path_params["number"])
+        return Response(status_code=204)
+
     async def answers(request:Request):
         values = await fields(request, {"headings": str, "topics": str, "absent": str, "confirm": str})
         await desk.answer(values)
@@ -614,8 +813,8 @@ def recipe_routes(desk:RecipeDesk, read_json)->list[Route]:
         return shown(202)
 
     async def save(request:Request):
-        values = await fields(request, {"name": str, "sha": str}, needed=("name", "sha"))
-        desk.save(**values)
+        values = await fields(request, {"sha": str, **edit_kinds}, needed=("name", "sha"))
+        desk.save(name=values.pop("name"), sha=values.pop("sha"), body=values)
         return shown()
 
     async def retest(request:Request):
@@ -649,6 +848,10 @@ def recipe_routes(desk:RecipeDesk, read_json)->list[Route]:
         Route(base + "/template/drop", guarded(template_drop), methods=["POST"]),
         Route(base + "/template/keep", guarded(template_keep), methods=["POST"]),
         Route(base + "/start", guarded(start), methods=["POST"]),
+        Route(base + "/quick", guarded(quick), methods=["POST"]),
+        Route(base + "/revise", guarded(revise), methods=["POST"]),
+        Route(base + "/try-topic", guarded(try_topic), methods=["POST"]),
+        Route(base + "/files/{number:int}/open", guarded(open_file), methods=["POST"]),
         Route(base + "/answers", guarded(answers), methods=["POST"]),
         Route(base + "/test", guarded(test), methods=["POST"]),
         Route(base + "/try", guarded(try_once), methods=["POST"]),

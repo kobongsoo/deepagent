@@ -43,8 +43,12 @@ class Site:
         def start_ask(tab, question, recipe_name):
             self.asked.append(question)
             return "r_1", ""
-        hub = SimpleNamespace(tabs={"s_1": SimpleNamespace()}, start_ask=start_ask)
-        web_app = build_web_app(hub=hub, token=TOKEN, read_evidence=None, recipe_desk=self.desk)
+        self.serve(start_ask=start_ask)
+
+    # -option : run_templates = 채팅에서 붙이는 템플릿 (US8)
+    def serve(self, start_ask, run_templates=None):
+        hub = SimpleNamespace(tabs={"s_1": SimpleNamespace(is_busy=lambda: False)}, start_ask=start_ask)
+        web_app = build_web_app(hub=hub, token=TOKEN, read_evidence=None, recipe_desk=self.desk, run_templates=run_templates)
         self.server = uvicorn.Server(uvicorn.Config(web_app, host="127.0.0.1", port=0, log_level="warning", lifespan="off", timeout_graceful_shutdown=1))
 
     async def __aenter__(self):
@@ -237,7 +241,7 @@ def test_uploaded_form_is_kept_until_saved(tmp_path):
             with open(form_path, "wb") as f:
                 f.write(data)
             assert (await site.post("/save", {"name": "보고", "sha": state["draft"]["sha"]})).status_code == 200
-            assert sorted(files_in(tmp_path / "레시피")) == ["SKILL.md", "시험결과.json", "시험기준.yaml", "양식.docx"]
+            assert sorted(files_in(tmp_path / "레시피")) == ["SKILL.md", "index.md", "시험결과.json", "시험기준.yaml", "양식.docx"]
             assert files_in(site.desk.uploads.folder) == []
     asyncio.run(work())
 
@@ -324,6 +328,8 @@ def test_chat_suggests_tab(tmp_path):
 
 # 화면 코드는 받은 글을 HTML 로 넣지 않고, 다른 주소를 부르지 않음
 def test_script_is_safe():
-    with open(os.path.join(STATIC_DIR, "recipe.js"), encoding="utf-8") as f:
-        text = f.read()
+    text = ""
+    for name in ["recipe.js", "run_template.js"]:
+        with open(os.path.join(STATIC_DIR, name), encoding="utf-8") as f:
+            text += f.read()
     assert re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|https?://", text) is None

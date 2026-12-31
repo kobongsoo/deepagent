@@ -32,7 +32,7 @@ packages/da_app/da_app/shop_choice.py                 새 : 그림 → da_compar
 packages/da_app/da_app/web_form_cli.py                고침 : 금지한 곳 검사 · 고르기 잇기
 tests/eval_fixtures/web_form/shop.py                  새 : 지어낸 쇼핑몰
 tests/test_web_form_shop.py                           새
-레시피/쇼핑몰구매/{SKILL.md, 화면단계.yaml}              새 : 예시 (지어낸 쇼핑몰 주소)
+레시피예시/쇼핑몰구매/{SKILL.md, 화면단계.yaml}              새 : 예시 (지어낸 쇼핑몰 주소)
 ```
 
 ## 결정

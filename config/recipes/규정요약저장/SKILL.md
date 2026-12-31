@@ -1,6 +1,7 @@
 ---
 name: 규정요약저장
 description: 주제 하나의 규정을 표로 요약해 한글 파일로 저장 (저장 전 승인)
+examples: 규정 요약해서 저장해줘, 규정을 표로 정리해서 파일로 만들어줘
 allowed-tools: search_docs, get_document, create_document
 ---
 1. search_docs 로 덧붙인 말의 주제에 맞는 규정을 찾는다.

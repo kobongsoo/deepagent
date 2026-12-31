@@ -98,6 +98,8 @@ def history_text(messages:list, skip_not_found:bool=False)->str:
     # 2) 그 앞의 사용자 말 · 도구 호출 없는 AI 답만 순서대로
     lines:list = []
     for message in messages[:last_human_index]:
+        if message.additional_kwargs.get("lc_source") == "attachment":      # [bong][2026-12-31] 붙인 파일의 글은 사용자 말이 아님 (DA-010 US4)
+            continue
         if isinstance(message, HumanMessage):
             lines.append(f'사용자: {message.content}')
         elif isinstance(message, AIMessage) and len(message.tool_calls) == 0 and str(message.content).strip():

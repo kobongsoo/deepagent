@@ -23,7 +23,7 @@ const drawnKeys = {};                   // 칸 이름 → 마지막으로 그린
 let templateItems = [];                 // 고치는 중인 템플릿 항목 [{name, required, columns}]
 let draftItems = [];                    // 고치는 중인 초안 항목
 let draftTools = [];                    // 남긴 도구 [{name, label}]
-let templateWay = "none";               // 'none' · 'named' · 'upload' · 'path' · 'text'
+let templateWay = "none";             // 'none' · 'named' · 'upload' · 'path' · 'text'
 
 
 //----------------------------------------------------------------------
@@ -71,10 +71,178 @@ function isDrawn(name, value) {
   return false;
 }
 
+//----------------------------------------------------------------------
+// [bong][2026-12-31] 간단히 만들기 (US7) — 말 한 줄 → 만드는 방법 → 저장
+// - wantDetail : 시작 화면을 자세히로 볼지, wantTemplate : 만들 때부터 템플릿을 붙일지, showDetail : 간단히 만든 것의 단계 글 · 시험 결과를 펼쳤는지
+//----------------------------------------------------------------------
+let wantDetail = false;
+let wantTemplate = false;
+let showDetail = false;
+
+// 지금 화면이 간단한 화면인지
+function isQuickView(data) {
+  const isStart = data.stage === "idle" || data.stage === "saved";
+  return isStart ? !wantDetail : data.is_quick;
+}
+
+// 시작 화면의 칸을 간단히 · 자세히에 맞춤
+function drawMode(data) {
+  const isQuick = isQuickView(data);
+  $("maker-steps").hidden = isQuick;
+  $("template-ways").hidden = isQuick && !wantTemplate;
+  $("template-way-text").hidden = isQuick;
+  $("quick-attach").hidden = !isQuick || wantTemplate;
+  $("maker-text-title").textContent = isQuick ? "어떤 레시피를 만들까요?" : "어떤 일을 맡길까요?";
+  $("maker-text").placeholder = isQuick ? "예: 교육 보고서 초안 레시피 만들어줘" : "예: 출장 결과보고 초안 쓰는 레시피 만들어줘";
+  $("template-title").textContent = isQuick ? "문서 템플릿 (지난번에 쓴 비슷한 문서도 됩니다)" : "문서 템플릿 (없어도 됩니다)";
+  $("maker-mode").textContent = isQuick ? "자세히 만들기" : "간단히 만들기";
+}
+
+$("maker-mode").addEventListener("click", function () {
+  wantDetail = !wantDetail;
+  drawnKeys.template = undefined;                          // 같은 템플릿도 모양이 다르므로 다시 그림
+  resetTemplateWay();
+  showMaker(makerState);
+});
+$("quick-attach").addEventListener("click", function () {
+  wantTemplate = true;
+  document.querySelector('input[name="template-way"][value="upload"]').checked = true;
+  chooseWay("upload");
+});
+
+async function startQuick() {
+  const text = $("maker-text").value.trim();
+  let problem = "";
+  if (text === "") problem = "어떤 레시피를 만들지 적어 주세요 (예: 교육 보고서 초안 레시피 만들어줘)";
+  else if (templateWay !== "none" && makerState.template === null) problem = "템플릿으로 쓸 문서를 먼저 골라 주세요. 없으면 [없음]을 고르세요";
+  if (problem !== "") {
+    say($("maker-error"), problem, true);
+    return;
+  }
+  showDetail = false;
+  $("maker-make").disabled = true;                         // 양식으로 바꾸는 동안 두 번 눌리지 않게
+  $("quick-note").value = "";
+  $("quick-topic").value = "";
+  if (await sendMaker("/quick", { text: text }) === null) loadMaker();
+}
+
+// 간단한 화면에서 고른 템플릿 한 줄 (확인 단추 없음)
+function drawQuickTemplate(box, template) {
+  let how = "항목 구성만 가져옵니다 (이 형식은 서식을 가져올 수 없습니다)";
+  if (template.kind === "form" || template.can_be_form) how = "글꼴 · 표는 그대로 두고 내용만 새로 씁니다";
+  else if (template.source === "mine") how = "저장해 둔 항목 구성대로 씁니다";
+  const line = make("div", "quick-template");
+  line.appendChild(make("b", "", "✓ " + (template.name === "" ? "고른 템플릿" : template.name)));
+  line.appendChild(make("span", "muted", how));
+  line.appendChild(button("다른 문서로", "link", function () { sendMaker("/template/drop"); }));
+  box.appendChild(line);
+  box.appendChild(make("p", "muted", "들어갈 항목: " + template.items.map(function (item) { return item.name; }).join(" · ")));
+}
+
+async function openOutput(file) {
+  let response = null;
+  try { response = await api("POST", MAKER + "/files/" + file.number + "/open", {}); } catch (e) { response = { status: 500, data: {} }; }
+  if (response.status >= 400) say($("maker-error"), response.data.error || "문서를 열지 못했습니다", true);
+  else say($("maker-error"), "");
+}
+
+// 결과 칸 : 만드는 방법과 저장. 만들어 보는 중에도 문서가 나오면 바로 링크를 보임 (FR-055)
+function drawQuick(data) {
+  const isEnd = EDIT_STAGES.includes(data.stage) && !data.is_busy;
+  const main = data.round > 0 && data.samples.length > 0 ? data.samples[0] : null;
+  const isShown = data.is_quick && data.draft !== null && (isEnd || data.stage === "testing" || data.stage === "fixing");
+  $("quick-box").hidden = !isShown;
+  if (!isShown) return;
+  $("quick-save").disabled = !data.can_save || data.is_busy;
+  ["quick-revise-form", "quick-try-form", "quick-detail"].forEach(function (id) { $(id).hidden = !isEnd; });
+  $("quick-detail").textContent = showDetail ? "자세한 내용 접기" : "단계 글을 직접 고치기 · 시험 결과 자세히";
+  if (isDrawn("quick", [data.stage, data.samples, data.kept_lines, isEnd, data.draft, data.outline])) return;
+
+  const outline = data.outline;
+  const names = outline === null ? [] : outline.items.map(function (item) { return item.name; });
+  $("quick-items").textContent = (outline !== null && outline.is_ai ? "문서 구성(AI가 정함): " : "문서 구성: ") + names.join(" · ");
+  $("quick-examples").textContent = data.draft.examples.length > 0 ? "채팅에서 이렇게 말하면 이 레시피를 권합니다: " + data.draft.examples.join(" · ") : "";      // [bong][2026-12-31] DA-044 US12
+  $("quick-later").hidden = outline !== null && outline.kind === "form";
+  const steps = $("quick-steps");
+  steps.replaceChildren();
+  data.draft.plain_steps.forEach(function (text) { steps.appendChild(make("li", "", text)); });
+  if (document.activeElement !== $("quick-name")) $("quick-name").value = data.draft.name;
+
+  // 만들어 본 문서
+  const isJudged = isEnd && data.round > 0;
+  $("quick-result").hidden = main === null || !(isJudged || main.state === "pass");
+  const verdict = $("quick-verdict");
+  verdict.className = "verdict " + (isEnd ? data.stage : "");
+  if (data.stage === "failed") verdict.textContent = "만들어 본 문서가 기준에 맞지 않습니다. 이대로는 저장할 수 없으니 고칠 점을 적어 [고치기]를 눌러 주세요";
+  else if (data.stage === "unknown") verdict.textContent = "문서를 확인하지 못했습니다. 까닭을 보고 다시 해 보거나, 그대로 저장할 수 있습니다";
+  else verdict.textContent = "문서를 만들었습니다. 눌러서 열어 보세요";
+  const reasons = $("quick-reasons");
+  reasons.replaceChildren();
+  if (isJudged && data.stage !== "passed") {
+    data.samples.forEach(function (row) {
+      row.reasons.forEach(function (reason) { reasons.appendChild(make("li", "", (row.role === "absent" ? "문서에 없는 주제로 해 보니: " : "") + reason)); });
+    });
+  }
+  reasons.hidden = reasons.children.length === 0;
+  const files = $("quick-files");
+  files.replaceChildren();
+  if (main !== null) main.files.forEach(function (file) {
+    const line = make("div", "quick-file");
+    line.appendChild(button(file.name, "link quick-open", function () { openOutput(file); }));
+    line.appendChild(button("여기서 글만 보기", "secondary small", function () { showOutput(file); }));
+    files.appendChild(line);
+  });
+  if (files.children.length > 0) files.appendChild(make("p", "muted", "확인용 문서라 며칠 뒤 지워집니다. 남기려면 연 다음 다른 이름으로 저장하세요"));
+
+  $("quick-kept").hidden = data.kept_lines.length === 0;
+  $("quick-kept-count").textContent = data.kept_lines.length + "줄";
+  $("quick-kept-list").replaceChildren();
+  data.kept_lines.forEach(function (text) { $("quick-kept-list").appendChild(make("li", "", text)); });
+}
+
+// 진행 줄 => 간단한 화면에서는 무엇을 하는 중인지 쉬운 말로
+function quickDoing(data) {
+  if (data.stage === "fixing") return "틀린 곳을 고치는 중";
+  if (data.stage !== "testing") return data.doing;
+  const absent = data.samples[data.samples.length - 1];
+  if (absent !== undefined && absent.state === "run") return "문서에 없는 주제를 지어내지 않는지 확인하는 중";
+  return data.round > 1 ? "고친 단계로 문서를 다시 만드는 중" : "회사 문서를 찾아 문서를 만드는 중";
+}
+
+// 펼쳐서 고친 글도 함께 보냄 (접혀 있으면 서버의 글 그대로)
+function quickBody(more) {
+  const body = showDetail ? draftBody() : {};
+  delete body.name;
+  return Object.assign(body, more);
+}
+
+$("quick-save-form").addEventListener("submit", async function (event) {
+  event.preventDefault();
+  if ($("quick-save").disabled) return;
+  if (await sendMaker("/save", quickBody({ name: $("quick-name").value.trim(), sha: makerState.draft.sha })) === null) return;
+  $("maker-text").value = "";                              // 다음 것을 새로 적게 앞에 적은 것을 비움
+  resetTemplateWay();
+});
+$("quick-revise-form").addEventListener("submit", async function (event) {
+  event.preventDefault();
+  if (await sendMaker("/revise", quickBody({ note: $("quick-note").value.trim() })) !== null) $("quick-note").value = "";
+});
+$("quick-try-form").addEventListener("submit", function (event) {
+  event.preventDefault();
+  const body = quickBody({ topic: $("quick-topic").value.trim() });
+  delete body.topics;                                      // 주제는 위에 적은 하나만
+  delete body.absent;
+  sendMaker("/try-topic", body);
+});
+$("quick-detail").addEventListener("click", function () {
+  showDetail = !showDetail;
+  showMaker(makerState);
+});
+
 // 단계가 바뀌면 볼 곳을 화면에 보이게 : 시험은 진행 줄, 저장한 뒤는 맨 위의 [채팅에서 쓰기]
 function showStage(stage) {
-  if (stage === "testing") $("maker-tests").scrollIntoView({ block: "start" });
-  if (stage === "saved") $("maker-steps").scrollIntoView({ block: "start" });
+  if (stage === "testing" && !makerState.is_quick) $("maker-tests").scrollIntoView({ block: "start" });
+  if (stage === "saved") $("maker-saved").scrollIntoView({ block: "start" });
 }
 
 function showMaker(data) {
@@ -87,7 +255,9 @@ function showMaker(data) {
 
   drawSteps(stage);
   say($("maker-note"), data.note);
-  const doing = data.doing + (data.is_busy && data.elapsed_sec > 0 ? " · " + secondsText(data.elapsed_sec) : "");
+  drawMode(data);
+  const isQuick = isQuickView(data);
+  const doing = (data.is_quick ? quickDoing(data) : data.doing) + (data.is_busy && data.elapsed_sec > 0 ? " · " + secondsText(data.elapsed_sec) : "");
   $("maker-doing-row").hidden = !data.is_busy;
   $("maker-doing").textContent = doing !== "" ? doing : "하는 중";
   say($("maker-problem"), data.error, true);
@@ -96,11 +266,15 @@ function showMaker(data) {
   $("maker-request-line").hidden = isStart || data.request === "";
   $("maker-request-line").textContent = "하고 싶은 일: " + data.request;
   if (isStart) drawTemplate(data);
-  $("maker-make").disabled = data.form_plan !== null;      // 칸을 확인하는 중에는 먼저 고르게
+  $("maker-make").disabled = data.form_plan !== null || data.is_busy;      // 칸을 확인하는 중에는 먼저 고르게
   drawQuestions(data);
   drawDraft(data);
   drawTest(data);
   drawEnd(data);
+  drawQuick(data);
+  if (isQuick && data.is_quick && !showDetail) {           // 간단한 화면에서는 초안 · 시험 칸을 접어 둠
+    ["maker-draft", "maker-test-row", "maker-tests", "maker-end", "maker-try"].forEach(function (id) { $(id).hidden = true; });
+  }
   $("maker-discard").hidden = isStart;
   if (before !== null && before.stage !== stage) showStage(stage);
   if (before !== null && before.stage !== stage && (stage === "saved" || stage === "passed" || stage === "failed" || stage === "unknown")) loadMyRecipes();
@@ -129,6 +303,7 @@ function drawSteps(stage) {
 // ① 말하기
 //----------------------------------------------------------------------
 async function startMaking() {
+  if (!wantDetail) return startQuick();
   const text = $("maker-text").value.trim();
   if (text === "") {
     say($("maker-error"), "하고 싶은 일을 적어 주세요", true);
@@ -163,6 +338,7 @@ function chooseWay(way) {
   $("template-names").replaceChildren();
   if (makerState !== null && makerState.template !== null) sendMaker("/template/drop");       // 앞에서 고른 것은 버림
   if (way === "named") loadTemplates();
+  if (makerState !== null) drawMode(makerState);
 }
 
 async function loadTemplates() {
@@ -247,6 +423,10 @@ function drawTemplate(data) {
   if (template === null) return;
   if (data.form_plan !== null) {
     drawFormPlan(box, template, data.form_plan);
+    return;
+  }
+  if (!wantDetail) {
+    drawQuickTemplate(box, template);
     return;
   }
   const isForm = template.kind === "form";
@@ -475,7 +655,7 @@ function drawDraft(data) {
   const canEditTopics = EDIT_STAGES.includes(data.stage) && !data.is_busy;
 
   // 써지는 동안에는 단계 글만 바꿈 (칸을 새로 만들지 않아 끊기지 않게)
-  const shape = [draft.name, draft.description, draft.tools, data.outline, data.topics, data.absent, data.criteria, canEdit, canEditTopics, data.stage === "writing"];
+  const shape = [draft.name, draft.description, draft.examples, draft.tools, data.outline, data.topics, data.absent, data.criteria, canEdit, canEditTopics, data.stage === "writing"];
   const steps = $("draft-steps");
   if (steps.value !== draft.steps && (!canEdit || drawnKeys.steps !== draft.steps)) {
     steps.value = draft.steps;
@@ -488,7 +668,7 @@ function drawDraft(data) {
 
   $("draft-name").value = draft.name;
   $("draft-name").disabled = !canEdit;
-  $("draft-description").textContent = draft.description;
+  $("draft-description").textContent = draft.description + (draft.examples.length > 0 ? " · 채팅에서 부르는 말: " + draft.examples.join(", ") : "");
   draftTools = draft.tools.slice();
   drawTools(canEdit);
 
@@ -676,25 +856,34 @@ $("maker-save").addEventListener("click", function () {
 $("maker-stop").addEventListener("click", function () { sendMaker("/stop"); });
 $("maker-discard").addEventListener("click", async function () {
   if (await sendMaker("/clear") === null) return;
-  evidenceBody.replaceChildren(make("p", "muted", "[결과물 보기]를 누르면 여기에 보입니다."));
+  evidenceBody.replaceChildren(make("p", "muted", "만든 문서의 글이 여기에 보입니다."));
   resetTemplateWay();
 });
 $("maker-again").addEventListener("click", async function () {
   if (await sendMaker("/clear") === null) return;
   $("maker-text").value = "";
   resetTemplateWay();
-  $("maker-text").focus();
 });
 $("maker-use").addEventListener("click", async function () {              // 채팅에서 방금 저장한 레시피가 골라진 채로
   const name = makerState.draft.name;
   showTab("chat");
   await loadRecipes();
   recipeBox.value = name;
-  showRecipeHint();
+  showRecipeChoice();
   questionBox.focus();
 });
 
+// 채팅에서 넘어옴 => 적은 말로 바로 만들기 시작 (만들던 것이 있으면 그대로 둠)
+async function startFromChat(question) {
+  if (makerState === null || $("maker-start-box").hidden || makerState.is_busy) return;
+  wantDetail = false;
+  resetTemplateWay();
+  $("maker-text").value = question;
+  startQuick();
+}
+
 function resetTemplateWay() {
+  wantTemplate = false;
   document.querySelector('input[name="template-way"][value="none"]').checked = true;
   chooseWay("none");
 }
@@ -737,7 +926,7 @@ async function openRetest(name) {
 // 탭 열기 · 끌어다 놓기
 //----------------------------------------------------------------------
 function openRecipeTab() {
-  evidenceBody.replaceChildren(make("p", "muted", "[결과물 보기]를 누르면 여기에 보입니다."));
+  evidenceBody.replaceChildren(make("p", "muted", "만든 문서의 글이 여기에 보입니다."));
   fitSteps();                                              // 탭이 닫힌 채 그려졌으면 여기서 길이를 맞춤
   loadMaker();
   loadMyRecipes();
@@ -758,6 +947,7 @@ views.recipe.addEventListener("drop", async function (event) {
   views.recipe.classList.remove("dropping");
   const files = Array.from(event.dataTransfer.files);
   if (!canDrop() || files.length === 0) return;
+  wantTemplate = true;
   document.querySelector('input[name="template-way"][value="upload"]').checked = true;
   if (templateWay !== "upload") {
     templateWay = "upload";

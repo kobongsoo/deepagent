@@ -9,6 +9,8 @@
 #----------------------------------------------------------------------
 from ..app_recipe_cli import app_recipe_reason       # [bong][2026-12-27] 프로그램 레시피 (DA-029)
 from ..recipes import RecipeError, check_tools, find_recipe, list_recipes
+from ..recipes.index_file import update_index
+from ..recipes.run_template import can_use_template, with_template          # [bong][2026-12-31] 쓸 때 붙이는 템플릿 (DA-044 US8)
 from ..recipes.store import write_tools
 from ..web_form_cli import check_web_recipe, is_shop_recipe        # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
 
@@ -28,7 +30,9 @@ class WebRecipes:
     #------------------------------------------------------------------
     def rows(self)->list[dict]:
         rows:list = []
-        for recipe in list_recipes(self.config):
+        recipes = list_recipes(self.config)
+        update_index(config=self.config, recipes=recipes)       # [bong][2026-12-31] 손으로 더한 레시피도 목록 파일에 (DA-044 US12)
+        for recipe in recipes:
             error = recipe.error
             writes:list = []
             if error == "" and recipe.is_web_form:      # [bong][2026-12-25] 에이전트가 아니라 따로 돎
@@ -43,11 +47,13 @@ class WebRecipes:
                     error = str(e)
             rows.append({"name": recipe.name, "description": recipe.description, "tools": recipe.allowed_tools, "writes": writes, "error": error,
                          "is_web_form": recipe.is_web_form, "is_shop": recipe.is_web_form and is_shop_recipe(recipe), "has_login": recipe.has_login,
-                         "is_app_recipe": recipe.is_app_recipe})
+                         "is_app_recipe": recipe.is_app_recipe,
+                         "can_template": error == "" and can_use_template(recipe), "has_form": recipe.form_path != ""})      # [bong][2026-12-31] DA-044 US8
         return rows
 
     # 이름으로 열기 -out: (recipe, agent) (화면 · 프로그램 레시피는 agent 가 None => 부르는 쪽이 따로 돌림)
-    def open(self, name:str)->tuple:
+    # [bong][2026-12-31] -option : outline = 이번에만 붙일 템플릿의 구성 (DA-044 US8)
+    def open(self, name:str, outline=None)->tuple:
         recipe = find_recipe(config=self.config, name=name)
         if recipe.is_web_form:                          # [bong][2026-12-25] DA-026 3단계
             error = check_web_recipe(config=self.config, recipe=recipe)
@@ -60,4 +66,6 @@ class WebRecipes:
                 raise RecipeError(error)
             return recipe, None
         check_tools(config=self.config, recipe=recipe)
+        if outline is not None:
+            recipe = with_template(recipe=recipe, outline=outline)
         return recipe, self.make_agent(recipe)

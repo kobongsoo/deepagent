@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from da_core import ConfigError, is_hidden_character, nfc
 
 from .docx_template import DocxTemplate                              # [bong][2026-12-31] 워드 양식 (DA-044)
+from .form_layout import FormLayout                                   # [bong][2026-12-31] DA-044 US9
 from .hwpx_template import HwpxTemplate
 from .md_blocks import BOLD, HEADING, LIST_ITEM, MAX_LIST_LEVEL, Table, parse_markdown
 from .office_parts import LIST_BULLETS, ContentError
@@ -29,6 +30,7 @@ __all__ = ["TemplateStore", "FilledTemplate", "TEMPLATE_KINDS", "open_template"]
 #----------------------------------------------------------------------
 TEMPLATE_KINDS = {".hwpx": HwpxTemplate, ".docx": DocxTemplate}      # [bong][2026-12-31] 양식으로 쓸 수 있는 형식 → 읽는 것 (DA-044)
 SETTING_KEYS = ["file", "required"]                                 # 양식 하나에 적을 수 있는 값
+LAYOUT_KEY = "layout"                                               # [bong][2026-12-31] 프로그램이 넣는 값 (빈 양식의 표 · 고르기, DA-044 US9)
 FIELD_HINT = "칸마다 '## 칸이름' 줄을 쓰고 그 아래에 그 칸의 글을 쓰세요."
 
 # 내용 없이 자리만 채운 말 => '미지정' · '(담당자명 기입)' · '○○○' (실제 모델이 모르는 칸에 이렇게 넣고는 "비워 두었다"고 답했다)
@@ -42,6 +44,11 @@ class _Entry:
     template:HwpxTemplate | DocxTemplate
     extension:str                                                   # [bong][2026-12-31] '.hwpx' | '.docx' => 채운 파일도 같은 형식 (DA-044)
     required:list = field(default_factory=list)                     # 꼭 채워야 하는 칸
+    layout:FormLayout = field(default_factory=FormLayout)            # [bong][2026-12-31] 표 · 고르기 칸 (DA-044 US9)
+
+    # 모델이 보고 쓰는 칸들 (표는 칸 하나)
+    def fields(self)->list:
+        return self.layout.fields if len(self.layout.fields) > 0 else self.template.fields
 
 
 # 채운 결과
@@ -208,7 +215,7 @@ class TemplateStore:
             raise ContentError("양식 이름에 쓸 수 없는 글자가 있습니다.")
         if not isinstance(setting, dict) or not isinstance(setting.get("file"), str) or setting["file"].strip() == "":
             raise ContentError('file 에 양식 파일의 경로를 적어야 합니다.')
-        unknown_keys = [key for key in setting if key not in SETTING_KEYS]          # 오타를 알려 주려고
+        unknown_keys = [key for key in setting if key not in SETTING_KEYS + [LAYOUT_KEY]]          # 오타를 알려 주려고
         if len(unknown_keys) > 0:
             raise ContentError(f'모르는 설정 값: {", ".join(unknown_keys)} (쓸 수 있는 값: {", ".join(SETTING_KEYS)})')
         required = setting.get("required", [])
@@ -221,11 +228,12 @@ class TemplateStore:
         extension = os.path.splitext(path)[1].lower()
 
         # 3) 필수 칸이 양식에 있는지
-        required = [nfc(item.strip()) for item in required]
-        missing = [item for item in required if item not in template.fields]
+        entry = _Entry(template=template, extension=extension, layout=FormLayout.load(setting.get(LAYOUT_KEY, {}), markers=template.fields))
+        entry.required = [nfc(item.strip()) for item in required]
+        missing = [item for item in entry.required if item not in entry.fields()]
         if len(missing) > 0:
-            raise ContentError(f'required 의 칸이 양식에 없습니다: {", ".join(missing)} (양식의 칸: {", ".join(template.fields)})')
-        return _Entry(template=template, extension=extension, required=required)
+            raise ContentError(f'required 의 칸이 양식에 없습니다: {", ".join(missing)} (양식의 칸: {", ".join(entry.fields())})')
+        return entry
 
     def names(self)->list:
         return list(self.entries.keys())
@@ -247,11 +255,11 @@ class TemplateStore:
         lines:list = []
         for name, entry in self.entries.items():
             labels:list = []
-            for field_name in entry.template.fields:
+            for field_name in entry.fields():
                 if field_name in entry.required:
                     labels.append(f'{field_name}(필수)')
                 else:
-                    labels.append(field_name)
+                    labels.append(field_name + entry.layout.label(field_name))
             kind = " (워드 .docx)" if entry.extension == ".docx" else ""       # 한글 양식의 줄은 예전 그대로 => 도구 설명이 바뀌지 않게
             lines.append(f'{name}{kind} — 칸: {", ".join(labels)}')
         return lines
@@ -267,11 +275,17 @@ class TemplateStore:
             raise ContentError(f"'{name}' 양식이 없습니다. 쓸 수 있는 양식: {', '.join(self.names())}")
 
         # 1) 칸마다 나눔
-        texts = split_fields(text=text, fields=entry.template.fields)
+        texts = split_fields(text=text, fields=entry.fields())
         values:dict = {}
         filled_fields:list = []
         empty_fields:list = []
-        for field_name in entry.template.fields:
+        for field_name in entry.fields():
+            # [bong][2026-12-31] 표 · 고르기 칸은 여러 자리로 나눠 넣음 (DA-044 US9)
+            if entry.layout.is_special(field_name):
+                parts = entry.layout.split(name=field_name, text=texts.get(field_name, ""))
+                values.update(parts)
+                (filled_fields if len(parts) > 0 else empty_fields).append(field_name)
+                continue
             value = plain_field_text(name=field_name, text=texts.get(field_name, ""))
             if is_placeholder(name=field_name, value=value):
                 raise ContentError(f"'{field_name}' 칸에 내용 없이 자리만 채운 말이 있습니다: {value.strip()} — 사용자가 알려 준 내용이 없으면 "
@@ -288,4 +302,5 @@ class TemplateStore:
             raise ContentError(f'{", ".join(missing)} 칸이 비어 있습니다. 꼭 채워야 하는 칸입니다. 모르는 내용이면 지어내지 말고 사용자에게 물어보세요.')
         if len(filled_fields) == 0:
             raise ContentError("채운 칸이 하나도 없습니다.")
+        values = entry.layout.with_defaults(values=values, markers=entry.template.fields)            # 비운 자리는 양식의 원래 글로
         return FilledTemplate(data=entry.template.fill(values=values), filled_fields=filled_fields, empty_fields=empty_fields)

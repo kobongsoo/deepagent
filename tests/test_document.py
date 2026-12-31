@@ -283,6 +283,13 @@ def test_clean_file_name_keeps_good_names():
         assert clean_file_name(file_name=name, extensions=[".md", ".txt"]) == (expected, ""), name
 
 
+# 이름 끝에 형식이 한 번 더 붙으면 뺌. 다른 자리 · 다른 형식의 말은 그대로
+def test_repeated_kind_is_dropped_from_name():
+    for name, expected in [("제품_교육_hwpx.hwpx", "제품_교육.hwpx"), ("교육_HWPX", "교육.hwpx"), ("교육.hwpx.hwpx", "교육.hwpx"),
+                           ("hwpx.hwpx", "hwpx.hwpx"), ("hwpx 안내.hwpx", "hwpx 안내.hwpx"), ("교육_docx.hwpx", "교육_docx.hwpx")]:
+        assert clean_file_name(file_name=name, extensions=[".hwpx"]) == (expected, ""), name
+
+
 async def test_create_refuses_hidden_or_empty_content(setup):
     for content in ["", " \n", "보임\x1b[2J숨김", "가\u202e나", "짝 깨진 글자\ud800"]:
         for name in ["안내", "안내.docx"]:

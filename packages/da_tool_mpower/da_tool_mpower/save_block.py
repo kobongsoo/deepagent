@@ -36,6 +36,7 @@ class MpowerSaveBlock(ToolBlock):
 
     def build_tools(self, context:BlockContext)->list:
         saver:MpowerSaver = context.ports["mpower_saver"]
+        # [bong][2026-12-31] .pptx 도 저장 (DA-009 T028) => 커넥터 0.9.0 부터 받음. 차트는 커넥터가 숫자를 확인 화면에 표로 보임. 낮은 판이거나 그림 · 회사 양식이 든 파일이면 커넥터가 까닭을 알리고 거절 (MC-009)
         # [bong][2026-12-21] 워드만 만들던 포트를 형식마다 고르는 포트로 바꿈 (.hwpx · .xlsx 추가, DA-009)
         write_file = context.ports["file_writer"]           # (이름, Markdown 글) → 파일 내용 (da_app 이 이어 줌)
 
@@ -45,8 +46,8 @@ class MpowerSaveBlock(ToolBlock):
             """사용자가 문서중앙화(엠파워)의 내문서 · 내 폴더에 저장하라고 할 때만, 그곳에 새 문서를 저장한다.
 
             Args:
-                file_name: 파일 이름만. 예: 출장비 정리.docx (.docx · .hwpx · .xlsx · .md · .txt — 한글은 .hwpx, 엑셀은 .xlsx)
-                content: Markdown 내용 전체
+                file_name: 파일 이름만. 예: 출장비 정리.docx (.docx · .hwpx · .xlsx · .pptx · .md · .txt — 한글은 .hwpx, 엑셀은 .xlsx, 파워포인트는 .pptx — '# 제목' 한 번 뒤 '## ' 마다 슬라이드 한 장)
+                content: Markdown 내용 전체. 파워포인트에서는 숫자 표 바로 윗줄에 '[차트: 막대] 제목' 을 쓰면 차트가 된다(막대 · 가로막대 · 선 · 원, 확인된 숫자만). 그림은 넣지 못한다
                 folder: 내 폴더나 그 아래. 예: '내 폴더/보고서'
             """
             name = file_name.strip()

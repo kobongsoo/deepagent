@@ -1062,7 +1062,7 @@ class Commands:
         from .app import view_groups
         from .compare_setup import compare_settings
         from .recipes.store import maker_settings
-        from .web import CompareDesk, MediaDesk, RecipeDesk, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
+        from .web import Attachments, CompareDesk, MediaDesk, RecipeDesk, RunTemplates, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
@@ -1094,8 +1094,10 @@ class Commands:
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
             compare_desk = CompareDesk(config=self.config, recorder=hub.recorder)       # [bong][2026-12-25] 비교 탭 (DA-027)
             recipe_desk = RecipeDesk(config=self.config, recorder=hub.recorder, parser=self.app.parser, model_slots=hub.agent.model_slots)     # [bong][2026-12-31] 레시피 탭 (DA-044)
+            run_templates = RunTemplates(config=self.config, parser=self.app.parser, store=self.app.store, groups=groups, model_slots=hub.agent.model_slots, embedder=self.app.embedder)     # [bong][2026-12-31] DA-044 US8
+            attachments = Attachments(config=self.config, parser=self.app.parser, scanner=self.app.scanner_for("web"))       # [bong][2026-12-31] 채팅에 붙인 파일 (DA-010 US4)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk,
-                                    recipe_desk=recipe_desk)
+                                    recipe_desk=recipe_desk, run_templates=run_templates, attachments=attachments)
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
                                            lifespan="off", timeout_graceful_shutdown=2)
             # Ctrl+C 를 받으면 화면 연결부터 닫게 (열린 SSE 를 기다리다 오류 글이 남지 않게)
@@ -1121,6 +1123,8 @@ class Commands:
                 webbrowser.open(url)
             await task
             await compare_desk.aclose()
+            attachments.aclose()
+            await run_templates.aclose()                # [bong][2026-12-31] 붙이려고 올린 템플릿을 지움 (DA-044 US8)
             await recipe_desk.aclose()                  # [bong][2026-12-31] 돌던 시험을 멈추고 올린 문서를 지움 (DA-044)
             if desk.is_indexing():                      # [bong][2026-12-24] DA-024
                 print("색인하던 파일까지만 끝내고 닫습니다…", file=sys.stderr, flush=True)

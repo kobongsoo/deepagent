@@ -50,7 +50,7 @@ def test_make_and_save(tmp_path):
     assert (maker.stage, maker.round, maker.opinion) == ("passed", 1, "의견입니다")
     assert files_in(tmp_path / "레시피") == [] and not (tmp_path / "저장").exists()            # 승인 전에는 아무것도 없음
     path = maker.save(name="출장보고", sha=maker.draft.sha())                                   # 이름만 바꾸는 것은 됨
-    assert sorted(files_in(tmp_path / "레시피")) == ["SKILL.md", "시험결과.json", "시험기준.yaml"]
+    assert sorted(files_in(tmp_path / "레시피")) == ["SKILL.md", "index.md", "시험결과.json", "시험기준.yaml"]
     recipe = find_recipe(config=maker.config, name="출장보고")
     assert recipe.is_made and recipe.path == path and recipe.test_state.startswith("시험 통과 (")
     result = (tmp_path / "레시피" / "출장보고" / "시험결과.json").read_text(encoding="utf-8")

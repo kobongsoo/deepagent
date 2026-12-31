@@ -56,7 +56,7 @@ class AnswerStream:
 # 이번 모델 호출의 글을 어떻게 보일지 고르기 (주 에이전트의 호출만)
 # => DocAgent.ask · _route_and_write 가 답을 고르는 규칙과 짝이다. 그쪽을 바꾸면 여기도 맞춘다
 # -in : settings = [agent] 설정, scope = 이 질문의 장부
-# -in : is_search_done = 검색만 한 질문인지 (guard 의 is_rag_only 결과), is_recipe = 레시피로 도는지
+# -in : is_search_done = 검색만 한 질문인지 (guard 의 goes_to_writer 결과), is_recipe = 레시피로 도는지
 # -out: mode:str = 'live'(바로 보임) | 'check'(문서를 찾아볼 질문이 아닌 것을 확인한 뒤 보임) | 'hide'(보이지 않음)
 #----------------------------------------------------------------------
 def pick_mode(settings:dict, scope, is_search_done:bool, is_recipe:bool)->str:

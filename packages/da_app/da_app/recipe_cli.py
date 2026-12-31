@@ -11,6 +11,7 @@ from da_web_form import RecipeFileError
 
 from .app_recipe_cli import app_recipe_lines
 from .recipes import RecipeError, find_recipe, list_recipes, make_draft, save_draft
+from .recipes.index_file import update_index
 from .recipes.store import write_tools
 from .web_form_cli import web_recipe_lines
 
@@ -36,6 +37,8 @@ def format_recipes(config:dict)->str:
         if recipe.is_app_recipe:                        # [bong][2026-12-25] DA-029
             write_text = " · 컴퓨터 프로그램을 다룸 (보내지 않음, 사람이 터미널에서 시작할 때만)"
         lines.append(f'{recipe.name}  {recipe.description}\n    도구: {", ".join(recipe.allowed_tools)}{write_text}')
+        if len(recipe.examples) > 0:                    # [bong][2026-12-31] DA-044 US12
+            lines.append(f'    부르는 말: {", ".join(recipe.examples)}')
         if not recipe.is_web_form and not recipe.is_app_recipe:       # [bong][2026-12-31] 시험 상태 (DA-044 FR-022)
             lines.append(f'    시험: {recipe.test_state}')
         for notice in recipe.notices:
@@ -58,9 +61,10 @@ def recipe_line(recipe)->str:
 def run_recipe_files(config:dict, args)->int:
     try:
         if args.recipe_command == "list":
+            update_index(config=config)                 # [bong][2026-12-31] 목록 파일도 맞춤 (DA-044 US12)
             if args.json:
                 rows = [{"name": recipe.name, "description": recipe.description, "allowed_tools": recipe.allowed_tools, "path": recipe.path,
-                         "sha": recipe.sha, "error": recipe.error, "test": recipe.test_state} for recipe in list_recipes(config)]
+                         "sha": recipe.sha, "examples": recipe.examples, "error": recipe.error, "test": recipe.test_state} for recipe in list_recipes(config)]
                 print(json.dumps(rows, ensure_ascii=False, indent=2))
             else:
                 print(format_recipes(config))

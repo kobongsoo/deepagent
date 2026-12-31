@@ -106,7 +106,7 @@ async def test_fixed_call_is_accepted(run):
 @pytest.mark.parametrize("name", ["회의록", "회의록.DOCX", " 회의록.hwpx ", "1.2 안내", "회의록.긴확장자", "v1.123456"])
 @pytest.mark.parametrize("template, default", [("", ".md"), ("공문", ".hwpx")])
 def test_same_extension_as_the_tool(name, template, default):
-    all_extensions = [default] + [".md", ".txt", ".docx", ".hwpx", ".xlsx"]
+    all_extensions = [default] + [".md", ".txt", ".docx", ".hwpx", ".xlsx", ".pptx"]
     real_name, error = clean_file_name(file_name=name, extensions=all_extensions)
     assert error == ""
     constraint = ArgConstraint(tool="create_document", default_extension=".md")

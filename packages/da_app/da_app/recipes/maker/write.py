@@ -18,14 +18,15 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from da_agent.korean_facts import extract_facts
 from da_core import nfc
+from da_tool_document.form_layout import writable_columns           # [bong][2026-12-31] DA-044 US9
 
 from ...memory_file import find_secret_lines
-from ..store import MAX_STEPS_CHARS, Recipe, RecipeError, check_recipe_name, check_tools, list_recipes, parse_recipe
+from ..store import MAX_EXAMPLE_CHARS, MAX_STEPS_CHARS, Recipe, RecipeError, check_recipe_name, check_tools, list_recipes, parse_examples, parse_recipe
 from .criteria import MAKER_TOOLS, MAX_HEADINGS, Criterion
 from .template import Outline, OutlineItem, clean_items
 
 __all__ = ["Draft", "Idea", "FORM_NAME", "TOOL_LABELS", "ask_idea", "ask_items", "check_draft", "make_criteria", "read_extension", "read_topics",
-           "repair_reasons", "repair_steps", "said_values", "steps_problem", "with_fixed_lines", "write_steps"]
+           "repair_reasons", "repair_steps", "said_values", "steps_problem", "plain_steps", "with_fixed_lines", "write_steps"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -33,22 +34,26 @@ __all__ = ["Draft", "Idea", "FORM_NAME", "TOOL_LABELS", "ask_idea", "ask_items",
 FORM_NAME = "양식"                            # 레시피 폴더의 양식을 부르는 이름 (create_document 의 template)
 TOOL_LABELS = {"search_docs": "문서 찾기", "get_document": "찾은 문서 읽기", "read_document": "파일 하나 읽기", "create_document": "새 문서 저장"}
 EXTENSION_WORDS = [(".docx", r"워드|\.?docx"), (".hwpx", r"한글\s*(?:파일|문서|로|양식)|아래아\s*한글|\.?hwpx?"), (".md", r"마크다운|\.md"),
+                   (".pptx", r"파워\s*포인트|피피티|\.?pptx?"),                 # [bong][2026-12-31] DA-009 US6
                    (".txt", r"텍스트\s*파일|메모장|\.txt")]
 MAX_REQUEST_CHARS = 2000
+MAX_MADE_EXAMPLES = 5                         # 모델에게 받는 부르는 말의 수
 ITEMS_TEXT_CHARS = 6000                       # 항목을 못 찾은 문서에서 모델에 보일 글 길이
 FENCE = re.compile(r"^\s*```[a-z]*\s*$", re.MULTILINE)
 
 IDEA_PROMPT = """너는 회사 업무 레시피(정해진 순서로 일하는 안내서)를 설계하는 사람이다.
 [요청]을 읽고 아래 JSON 하나만 답한다. 다른 말은 쓰지 않는다.
-{"name": "레시피 이름", "description": "무엇을 하는 레시피인지 한 문장", "makes_file": true, "impossible": "", "items": ["항목"], "absent_topic": "없을 법한 주제"}
+{"name": "레시피 이름", "description": "무엇을 하는 레시피인지 한 문장", "makes_file": true, "impossible": "", "items": ["항목"], "absent_topic": "없을 법한 주제", "examples": ["부르는 말"]}
 - name : 빈칸 없이 한글 15자 이내. 예: 출장결과보고초안
 - makes_file : 문서 · 초안 · 요약본 같은 파일을 만드는 일이면 true. 규정이나 사실을 묻고 답만 받는 일이면 false.
 - impossible : 이 레시피가 할 수 있는 일은 회사 문서를 찾고 읽어 새 문서 파일로 저장하는 것뿐이다. 메일 보내기, 메신저, 결재 올리기, 문서중앙화에 저장, 웹이나 프로그램 화면 다루기, 파일 지우기 · 고치기를 이 레시피가 직접 하라고 했을 때만 그 일의 이름을 적는다. 만든 문서를 사람이 나중에 나눠 주거나 보내거나 올리는 것(예: 직원에게 돌릴 안내문, 팀장에게 올릴 보고서)은 할 수 있는 일이므로 "".
 - items : 만들 문서에 들어갈 항목(제목)을 3 ~ 6개. 요청에 항목이 적혀 있으면 그대로 쓴다. 짧은 이름씨로.
-- absent_topic : 이 레시피에 넣어 볼 주제 가운데 회사 문서에 없을 것이 분명한 엉뚱한 주제 하나. 예: 남극 기지 방문"""
+- absent_topic : 이 레시피에 넣어 볼 주제 가운데 회사 문서에 없을 것이 분명한 엉뚱한 주제 하나. 예: 남극 기지 방문
+- examples : 이 일을 시킬 때 직원이 채팅에 적을 법한 짧은 말 4개. 레시피 이름과 다른 낱말도 섞고, 모두 '해줘' · '써줘' 처럼 시키는 말로. 특정 이름 · 날짜 · 금액은 넣지 않는다. 예: 출장 다녀온 보고서 써줘"""
 
 # 어느 레시피에나 코드가 붙이는 줄
 TOPIC_LINE = "- 찾은 문서가 덧붙인 말의 주제에 관한 문서인지 먼저 본다. 종류만 같고 주제가 다른 문서로 대신 쓰지 않는다. 맞는 문서가 없으면 파일을 만들지 말고 문서에서 찾지 못했다고만 답한다."
+FIXED_LINE = re.compile(r"^\s*- (?:찾은 문서가 덧붙인 말의 주제에 관한 문서인지|저장하는 글에는 \[d_…\] 같은 근거 번호를|글의 제목은 '## )")   # 프로그램이 붙인 줄의 앞머리
 NO_MARK_LINE = "- 저장하는 글에는 [d_…] 같은 근거 번호를 적지 않는다. 어느 문서를 보았는지는 답에 적는다."
 
 STEPS_PROMPT = """너는 회사 업무 레시피의 단계 글을 쓰는 사람이다. 다른 AI 가 이 단계대로 일한다.
@@ -80,10 +85,14 @@ class Draft:
     description:str
     tools:list
     steps:str = ""
+    examples:list = field(default_factory=list)         # [bong][2026-12-31] 부르는 말 (DA-044 US12) => 하는 일은 그대로라 지문에는 넣지 않음
 
     # SKILL.md 글
     def text(self)->str:
-        head = yaml.safe_dump({"name": self.name, "description": self.description, "allowed-tools": ", ".join(self.tools)},
+        values = {"name": self.name, "description": self.description}
+        if len(self.examples) > 0:
+            values["examples"] = ", ".join(self.examples)
+        head = yaml.safe_dump({**values, "allowed-tools": ", ".join(self.tools)},
                               allow_unicode=True, sort_keys=False, width=1000)
         return f'---\n{head}---\n{self.steps.strip()}\n'
 
@@ -104,6 +113,7 @@ class Idea:
     impossible:str = ""
     items:list = field(default_factory=list)            # [OutlineItem, …]
     absent_topic:str = ""
+    examples:list = field(default_factory=list)         # [bong][2026-12-31] ['출장 다녀온 보고서 써줘', …] (DA-044 US12)
 
 
 #######################################################################################################
@@ -185,8 +195,15 @@ async def ask_idea(model, request:str, used_names:list)->Idea:
         description = " ".join(texts["description"].split())[:120]
         return Idea(name=_free_name(name=data["name"], used=used_names), description=description if description != "" else request[:80],
                     makes_file=data.get("makes_file") is not False, impossible=" ".join(texts["impossible"].split())[:60], items=items,
-                    absent_topic=" ".join(texts["absent_topic"].split())[:40])
+                    absent_topic=" ".join(texts["absent_topic"].split())[:40], examples=_clean_examples(data.get("examples")))
     raise RecipeError("AI 의 답을 읽지 못했습니다. 하고 싶은 일을 조금 더 자세히 적어 주세요")
+
+
+# [bong][2026-12-31] 모델이 낸 부르는 말 다듬기 (DA-044 US12) => 낱말 하나('문서')는 아무 질문에나 걸리므로 빼고, 두 낱말이 넘는 말만
+def _clean_examples(value)->list[str]:
+    rows = [row.replace(",", " ").strip(" .!?\"'") for row in value if isinstance(row, str)] if isinstance(value, list) else []
+    examples, _ = parse_examples([row for row in rows if len(row.split()) >= 2 and len(row) <= MAX_EXAMPLE_CHARS])
+    return examples[:MAX_MADE_EXAMPLES]
 
 
 # 문서에서 항목 이름만 묻기 => 이 답은 원문과 대조한 뒤에만 씀 (template.py)
@@ -251,10 +268,51 @@ def repair_reasons(judged:list)->list[str]:
 #######################################################################################################
 # 초안 검사 · 합격 기준
 #######################################################################################################
+# [bong][2026-12-31] 화면에 보일 단계 => 번호 붙은 줄만, 도구 이름은 쉬운 말로 (DA-044 US7)
+def plain_steps(steps:str)->list[str]:
+    lines:list = []
+    for line in steps.split("\n"):
+        if re.match(r"\s*\d+[.)]\s", line) is None:
+            continue
+        text = re.sub(r"^\s*\d+[.)]\s*", "", line)
+        for name, label in TOOL_LABELS.items():
+            has_ending = label == "새 문서 저장"                            # 받침이 있는 이름은 '으로' · '을'
+            text = re.sub(rf"`?{name}`?\s*(?:으로|로)(?![가-힣])", label + ("으로" if has_ending else "로"), text)
+            text = re.sub(rf"`?{name}`?\s*(?:을|를)(?![가-힣])", label + ("을" if has_ending else "를"), text)
+            text = re.sub(rf"`?{name}`?", label, text)
+        lines.append(text.strip())
+    return lines
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] 빈 양식의 표 칸 · 고르기 칸을 쓰는 법 (DA-044 US9)
+# -in : layout = {'tables': {'후속 조치': {'columns': [...], 'rows': [...]}}, 'choices': {'교육 구분': {'집합': '고르기1-1', …}}}
+# -out: ["- '후속 조치' 칸은 표로 쓴다. 머리줄: 할 일 | 담당 (4줄까지)", …]
+#----------------------------------------------------------------------
+SKIP_BLANK_LINE = "- 문서에 없는 칸은 그 칸을 빼고 저장한다. 담당자 · 날짜 · 금액을 지어내지 않는다."
+
+
+def _layout_lines(layout:dict)->list[str]:
+    lines:list = []
+    for name, table in layout.get("tables", {}).items():
+        row_names = [row["label"] for row in table["rows"] if row["label"] != ""]
+        columns = writable_columns(table)
+        if len(row_names) == len(table["rows"]):
+            columns = [table["columns"][0]] + [column for column in columns if column != table["columns"][0]]
+            lines.append(f"- '{name}' 칸은 표로 쓴다. 머리줄: {' | '.join(columns)}. 첫 칸은 {', '.join(row_names)} 가운데서만 쓴다.")
+        else:
+            lines.append(f"- '{name}' 칸은 표로 쓴다. 머리줄: {' | '.join(columns)} ({len(table['rows'])}줄까지).")
+    for name, options in layout.get("choices", {}).items():
+        lines.append(f"- '{name}' 칸은 {', '.join(options)} 가운데 맞는 것만 그대로 적는다. 알 수 없으면 뺀다.")
+    return lines
+
+
 #----------------------------------------------------------------------
 # 모델이 빠뜨렸을 때 꼭 있어야 하는 줄 붙이기 => 항목과 합격 기준이 어긋나지 않게 (FR-039)
 #----------------------------------------------------------------------
 def with_fixed_lines(steps:str, outline:Outline | None, extension:str)->str:
+    # [bong][2026-12-31] 모델이 고쳐 쓴 옛 고정 줄을 먼저 뺌 (DA-044) => 항목 목록이 서로 다른 두 줄이 남는 일이 있었음
+    steps = "\n".join(line for line in steps.split("\n") if not FIXED_LINE.match(line))
     # 비슷한 다른 문서로 대신 쓰는 일이 있었음 ('인공위성 점검' 에 소방 설비 문서를 옮김)
     lines:list = [TOPIC_LINE]
     if outline is not None:
@@ -262,7 +320,8 @@ def with_fixed_lines(steps:str, outline:Outline | None, extension:str)->str:
     if outline is not None and outline.kind == "form":
         if f"'{FORM_NAME}'" not in steps:
             lines.append(f"- create_document 의 template 에 '{FORM_NAME}' 을 적고, 칸마다 '## 칸이름' 줄 아래에 글을 쓴다. 칸: {', '.join(outline.names())}")
-        lines.append("- 문서에 없는 칸은 그 칸을 빼고 저장한다. 담당자 · 날짜 · 금액을 지어내지 않는다.")
+        lines.append(SKIP_BLANK_LINE)
+        lines.extend(_layout_lines(outline.layout))            # [bong][2026-12-31] 표 · 고르기 칸을 쓰는 법 (US9)
     elif outline is not None:
         shapes = [f"'## {item.name}'" for item in outline.items]
         lines.append(f'- 글의 제목은 {", ".join(shapes)} 이고 이 순서대로 모두 쓴다. 문서에 없는 항목은 그 아래에 \'문서에 없음\' 이라고 적는다.')
@@ -342,4 +401,4 @@ def change_items(outline:Outline, rows:list)->Outline:
         columns = row.get("columns", old[name].columns if name in old else [])
         items.append(OutlineItem(name=name, required=bool(row.get("required", True)), columns=[str(cell) for cell in columns]))
     return Outline(source=outline.source, kind=outline.kind, items=items, notes=outline.notes, name=outline.name, form_path=outline.form_path,
-                   marks=outline.marks)
+                   marks=outline.marks, layout=outline.layout)

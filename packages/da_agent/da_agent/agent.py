@@ -31,10 +31,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from openai import APIConnectionError      # langchain-openai 가 함께 설치함 (시간 초과 오류도 이것의 하위 종류)
 
-from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
+from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, Evidence, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
 from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .branches import BRANCH_AGENT_PREFIX, BRANCH_RULE, COMPARE_SPEC, COMPARE_TOOL, adoption_check, branch_settings, make_compare_sources_tool, usable_sources      # [bong][2026-12-31] 자료원별 비교 (DA-043)
+from .attachment import Attachment, attached_query, attachment_message, goes_to_writer, pick_hits      # [bong][2026-12-31] 질문에 붙인 파일 (DA-010 US4)
 from .bookmark import LOAD_SPEC, LOAD_TOOL, BookmarkMiddleware, bookmark_settings, make_load_evidence_tool      # [bong][2026-12-31] 근거 책갈피 (DA-041)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
 from .citation import CITATION_PATTERN, check_citation_content, check_citations
@@ -43,7 +44,7 @@ from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
 from .hooks import hook_key                              # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .memory_prompt import is_memory_guide
-from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, is_rag_only, needs_search,
+from .rag_answer import (NOT_FOUND_ANSWER, UNGROUNDED_NOTE, is_not_found, needs_search,
                          previous_question, write_rag_answer)
 from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
 from .volume import VOLUME_REFUSED_TEXT, volume_question                  # [bong][2026-12-29] 대량 열람 확인 (DA-036)
@@ -463,7 +464,8 @@ class DocAgent:
     #           => 끝나면 stream.shown 은 result.answer 와 같음 (오류면 '')
     # -out: AgentResult (실패해도 예외 대신 status='error')
     #------------------------------------------------------------------
-    async def ask(self, question:str, session_id:str="", topic:str | None=None, stream:AnswerStream | None=None)->AgentResult:
+    # [bong][2026-12-31] -option : attachment = 질문에 붙인 파일 (Attachment, DA-010 US4). default=None → 없음
+    async def ask(self, question:str, session_id:str="", topic:str | None=None, stream:AnswerStream | None=None, attachment:Attachment | None=None)->AgentResult:
         assert question, f'question is empty'
         if session_id == "":
             session_id = uuid.uuid4().hex
@@ -473,13 +475,19 @@ class DocAgent:
         scope = RunScope(question=question if topic is None else topic, memory_text=memory.text)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
         scope.answer_stream = stream
         scope.session_id, scope.shows_tables = session_id, True             # [bong][2026-12-28] DA-031
+        if attachment is not None:                                          # [bong][2026-12-31] DA-010 US4
+            scope.attachment = attachment
+            scope.attached_hits = pick_hits(attachment=attachment, question=scope.question or question)
+            scope.add_evidence(Evidence(doc_id=attachment.file_id, title=scope.attached_hits[0].title))
+            if len(scope.attached_hits) < len(attachment.pieces):
+                self.notify("[알림] 첨부 파일이 길어 질문과 가까운 부분만 읽습니다")
         if self.settings.get("collect_tool_texts", False):                  # [bong][2026-12-31] 레시피 시험 (DA-044)
             scope.tool_texts = result.tool_texts
         scope_token = RUN_SCOPE.set(scope)
         start_time = time.monotonic()
         state:dict | None = None
         try:
-            state = await self._run_until_done(question=question, session_id=session_id, scope=scope)
+            state = await self._run_until_done(question=question, session_id=session_id, scope=scope, attachment=attachment)
             result.answer = self._last_answer(state)
             if result.answer == "":
                 result.status = "error"
@@ -586,9 +594,11 @@ class DocAgent:
     #------------------------------------------------------------------
     # 그래프를 돌리고, 승인이 필요하면 물은 뒤 이어서 돌림
     #------------------------------------------------------------------
-    async def _run_until_done(self, question:str, session_id:str, scope:RunScope)->dict:
+    async def _run_until_done(self, question:str, session_id:str, scope:RunScope, attachment:Attachment | None=None)->dict:
         config = {"configurable": {"thread_id": session_id}, "recursion_limit": RECURSION_LIMIT}
         graph_input = {"messages": [HumanMessage(content=question)]}
+        if attachment is not None:                          # [bong][2026-12-31] 질문 바로 앞에 (DA-010 US4)
+            graph_input["messages"].insert(0, attachment_message(attachment=attachment, hits=scope.attached_hits))
         while True:
             state = await self._run_with_budget(graph_input=graph_input, config=config, scope=scope)
             interrupts = state.get("__interrupt__")
@@ -751,7 +761,12 @@ class DocAgent:
         tool_names = [record.name for record in scope.tool_calls]
         route = "rag"
         search_query = question
-        if len(tool_names) == 0:
+        if len(scope.attached_hits) > 0:        # [bong][2026-12-31] 붙인 파일이 있으면 색인도 늘 찾아 둘 다 근거로 (DA-010 US4)
+            if not goes_to_writer(question=question, tool_names=tool_names, scope=scope):
+                return False
+            search_query = attached_query(question=question, attachment=scope.attachment)
+            self.notify("첨부 파일과 관련된 문서를 찾아보는 중…")
+        elif len(tool_names) == 0:
             if not self.settings.get("search_first", False):
                 return False
             if is_memory_guide(answer=result.answer, memory_text=scope.memory_text):      # [bong][2026-12-23] DA-016
@@ -767,7 +782,7 @@ class DocAgent:
             route = "rag_after_check"
             search_query = f'{previous_question(messages)} {question}'.strip()
             self.notify("문서에 있는 내용인지 찾아보는 중…")
-        elif not is_rag_only(question=question, tool_names=tool_names, hits=scope.hits):
+        elif not goes_to_writer(question=question, tool_names=tool_names, scope=scope):
             return False
 
         # 2) 근거 받기 (문서 검색 블록이 줌)
@@ -776,6 +791,7 @@ class DocAgent:
             block_hits = await block.answer_hits(scope=scope, query=search_query)
             if block_hits is not None:
                 hits = block_hits
+        hits = scope.attached_hits + hits       # [bong][2026-12-31] 붙인 파일이 앞 (DA-010 US4)
         if len(hits) == 0:
             return False
 
@@ -918,7 +934,7 @@ class DocAgent:
     def _check_content(self, result:AgentResult, scope:RunScope):
         if not self.settings.get("check_citation_content", True):
             return
-        hits = scope.hits
+        hits = scope.attached_hits + scope.hits
         if len(scope.answer_hits) > 0:
             hits = scope.answer_hits
         try:

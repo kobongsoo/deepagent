@@ -24,7 +24,7 @@ from ..registry import block_infos
 from .recipe_files import find_form, is_made_recipe, needs_form, read_test_state              # [bong][2026-12-31] DA-044
 
 __all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "open_read_only_recipe",
-           "parse_recipe",
+           "parse_examples", "parse_recipe",
            "recipe_question", "maker_settings", "recipe_settings", "write_tools", "WEB_FORM_TOOL", "APP_RECIPE_TOOL"]
 
 #----------------------------------------------------------------------
@@ -35,6 +35,8 @@ MAX_STEPS_CHARS = 4000                  # 단계 글의 상한 (지시문에 들
 NAME_PATTERN = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,63}")
 FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
 UNSCHEDULABLE_BLOCKS = ["mpower", "mpower_save"]     # [bong][2026-12-24] 예약에서 쓸 수 없는 블록 (schedule.runner 의 MPOWER_BLOCKS 와 같음)
+MAX_EXAMPLES = 60                       # [bong][2026-12-31] 부르는 말의 수 · 길이 상한 (DA-044 US12)
+MAX_EXAMPLE_CHARS = 40
 SUBAGENT_TOOL = "task"                  # 하위 에이전트를 부르는 도구 (블록이 아니라 deepagents 가 붙임)
 COMPARE_TOOL = "compare_sources"        # [bong][2026-12-31] 자료원별 비교 도구 ([agent.branches] 가 붙임, DA-043)
 LOAD_TOOL = "load_evidence"             # [bong][2026-12-31] 접은 근거를 되찾는 도구 (블록이 아니라 [agent.bookmark] 가 붙임, DA-041)
@@ -63,16 +65,24 @@ class Recipe:
     test_state:str = ""                 # [bong][2026-12-31] '시험 통과 (2026-12-31)' · '시험 안 함' … (DA-044)
     form_path:str = ""                  # [bong][2026-12-31] 레시피 폴더의 양식 파일 ('' 이면 없음, DA-044)
     form_required:list[str] = field(default_factory=list)          # 그 양식의 필수 칸
+    form_layout:dict = field(default_factory=dict)                 # [bong][2026-12-31] 빈 양식의 표 · 고르기 · 원래 글 (DA-044 US9)
+    design:dict = field(default_factory=dict)                      # [bong][2026-12-31] 이번 실행에 쓸 파워포인트 양식 {'file', 'body'} (DA-009 US9)
     is_made:bool = False                # 만들기로 생긴 레시피 => 자기 양식만 보임 (설정에 등록된 양식은 안 보임)
+    strips_citations:bool = False       # [bong][2026-12-31] 머리말 strip-citations: true => 저장하는 글에서 근거 번호를 뺌 (DA-044)
+    fills_blanks:bool = False           # [bong][2026-12-31] 머리말 fill-blanks: true => 말하지 않은 칸도 글로 쓰는 것은 알아서 채움 (DA-044 US11)
+    examples:list[str] = field(default_factory=list)               # [bong][2026-12-31] 머리말 examples: 부르는 말 ('카톡', '연차 내줘') => 채팅에서 권할 때 씀 (DA-044 US12)
+    template_name:str = ""              # [bong][2026-12-31] 이번 실행에만 붙인 템플릿 이름 ('' 이면 없음, DA-044 US8)
     is_form_missing:bool = False        # 양식을 쓰는 레시피인데 양식 파일이 없어짐
     is_app_recipe:bool = False          # [bong][2026-12-25] 프로그램단계.yaml 이 있거나 run_app_steps 를 적음 (DA-029)
 
 
 # 설정 절 (값의 모양이 틀리면 RecipeError). dirs 의 상대경로 · ~ 는 load_config 가 풀어 둠
 def recipe_settings(config:dict)->dict:
-    section = {"dirs": [], "max_bytes": 16384, **config.get("recipes", {})}
+    section = {"dirs": [], "form_dirs": [], "max_bytes": 16384, **config.get("recipes", {})}
     if not isinstance(section["dirs"], list) or any(not isinstance(folder, str) or folder == "" for folder in section["dirs"]):
         raise RecipeError(f'[recipes].dirs 는 폴더 목록이어야 함:{section["dirs"]!r}')
+    if not isinstance(section["form_dirs"], list) or any(not isinstance(folder, str) or folder == "" for folder in section["form_dirs"]):      # [bong][2026-12-31] 양식 폴더 (DA-044 US10)
+        raise RecipeError(f'[recipes].form_dirs 는 폴더 목록이어야 함:{section["form_dirs"]!r}')
     if type(section["max_bytes"]) is not int or section["max_bytes"] < 1:
         raise RecipeError(f'[recipes].max_bytes 는 1 이상의 정수여야 함:{section["max_bytes"]!r}')
     return section
@@ -130,6 +140,29 @@ def _parse_tools(value)->list[str]:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-31] 머리말의 examples → 부르는 말들 (DA-044 US12)
+# -in : value = '카톡, 연차 내줘' 또는 목록 -out: (examples, is_readable) (너무 길거나 많은 것은 빼고 is_readable=False)
+#----------------------------------------------------------------------
+def parse_examples(value)->tuple[list[str], bool]:
+    if value is None:
+        return [], True
+    rows = re.split(r"[,\n]", value) if isinstance(value, str) else value
+    if not isinstance(rows, list):
+        return [], False
+    examples:list = []
+    is_readable = True
+    for row in rows:
+        clean = " ".join(remove_hidden_characters(unicodedata.normalize("NFC", row)).split()) if isinstance(row, str) else None
+        if clean == "" or clean in examples:
+            continue
+        if clean is None or len(clean) > MAX_EXAMPLE_CHARS or len(examples) >= MAX_EXAMPLES:
+            is_readable = False
+            continue
+        examples.append(clean)
+    return examples, is_readable
+
+
+#----------------------------------------------------------------------
 # 파일 내용 → 레시피
 # -in : name = 폴더 이름, data = 파일 내용, path = 파일 경로
 # -out: Recipe (모양이 틀리면 RecipeError)
@@ -170,7 +203,13 @@ def parse_recipe(name:str, data:bytes, path:str)->Recipe:
     notices:list = []
     if len(find_secret_lines(text.split("\n"))) > 0 or "env:" in text:
         notices.append("비밀값처럼 보이는 글이 있습니다. 레시피에는 비밀번호 · 키를 적지 마세요")
+    # [bong][2026-12-31] 부르는 말 => 틀려도 레시피는 쓸 수 있게 알리기만 함 (DA-044 US12)
+    examples, is_readable = parse_examples(head.get("examples"))
+    if not is_readable:
+        notices.append(f"examples 는 쉼표로 나눈 글로 {MAX_EXAMPLES}개까지 적습니다. 넘치거나 읽지 못한 것은 빠졌습니다")
     return Recipe(name=name, path=path, description=description, allowed_tools=allowed_tools, steps=steps,
+                  strips_citations=head.get("strip-citations") is True,
+                  fills_blanks=head.get("fill-blanks") is True, examples=examples,
                   sha=hashlib.sha256(data).hexdigest()[:12], notices=notices)
 
 

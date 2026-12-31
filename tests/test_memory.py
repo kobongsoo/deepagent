@@ -211,7 +211,7 @@ async def test_memory_reaches_rag_stage(monkeypatch):
         got.append(memory_text)
         return "", {"input": 0, "output": 0}
     monkeypatch.setattr("da_agent.agent.write_rag_answer", fake_writer)
-    monkeypatch.setattr("da_agent.agent.is_rag_only", lambda **others: True)
+    monkeypatch.setattr("da_agent.agent.goes_to_writer", lambda **others: True)
     agent, _ = make_agent(call("save_note", text="a"), AIMessage(content="답"), read_memory=lambda: UserMemory(text=RULE), rag_answer=True)
 
     async def hits(scope, query):
@@ -246,7 +246,7 @@ async def test_memory_cannot_remove_citation(monkeypatch, first, expected_calls)
         got.append(memory_text)
         return first if memory_text != "" else "7만원 [d_1]", {"input": 0, "output": 0}
     monkeypatch.setattr("da_agent.agent.write_rag_answer", fake_writer)
-    monkeypatch.setattr("da_agent.agent.is_rag_only", lambda **others: True)
+    monkeypatch.setattr("da_agent.agent.goes_to_writer", lambda **others: True)
     agent, _ = make_agent(call("save_note", text="a"), AIMessage(content="99만원"), read_memory=lambda: UserMemory(text=RULE), rag_answer=True)
 
     async def hits(scope, query):

@@ -26,7 +26,7 @@ from ..store import RecipeError, check_recipe_name, maker_settings
 from .criteria import MAX_HEADING_CHARS, MAX_HEADINGS, bare_heading, fact_mark
 
 __all__ = ["Outline", "OutlineItem", "TEMPLATE_EXTENSIONS", "clean_items", "find_items", "keep_items_in_text", "list_folder", "list_templates",
-           "locate_template", "open_named_template", "outline_from_file", "outline_from_text", "save_my_template"]
+           "locate_template", "open_named_template", "outline_from_design", "outline_from_file", "outline_from_text", "save_my_template"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -63,12 +63,13 @@ class OutlineItem:
 @dataclass
 class Outline:
     source:str                                          # 'registered' · 'mine' · 'upload' · 'path' · 'text' · 'ai'
-    kind:str = "outline"                                # 'outline' = 항목 구성만 | 'form' = 칸을 채우는 양식
+    kind:str = "outline"                                # 'outline' = 항목 구성만 | 'form' = 칸을 채우는 양식 | [bong][2026-12-31] 'design' = 파워포인트 양식의 디자인만 (DA-009 US9)
     items:list = field(default_factory=list)            # [OutlineItem, …] (form 이면 칸들)
     notes:list = field(default_factory=list)            # 사용자에게 알릴 것
     name:str = ""                                       # 파일 이름이나 템플릿 이름
     form_path:str = ""                                  # form 일 때 양식 파일
     marks:tuple = ()                                    # 옛 문서에 있던 금액 · 날짜 · 비율의 지문
+    layout:dict = field(default_factory=dict)           # [bong][2026-12-31] 빈 양식의 표 · 고르기 · 원래 글 (blank_form, DA-044 US9)
 
     def names(self)->list[str]:
         return [item.name for item in self.items]
@@ -301,6 +302,20 @@ async def outline_from_file(parser, path:str, source:str, name:str="", ask_items
     marks = tuple(dict.fromkeys(fact_mark(fact) for fact in extract_facts(text[:MAX_TEXT_CHARS])))
     notes.append("항목 구성만 가져왔습니다. 문서에 있던 내용 · 글꼴 · 표 모양은 쓰지 않습니다")
     return Outline(source=source, items=items, notes=notes, name=file_name, marks=marks)
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] 파워포인트 양식 → 구성 (DA-009 US9) => 항목은 없고 디자인만. 어느 장을 쓸지는 layout 에
+# -option : body = 사용자가 고른 본문 장 (default=0 → 알아서)
+#----------------------------------------------------------------------
+def outline_from_design(path:str, source:str, name:str, body:int=0)->Outline:
+    from da_tool_document.pptx_design import open_design         # python-pptx 는 쓸 때만 불러옴
+    try:
+        design = open_design(path=path, body=body)
+    except ContentError as e:
+        raise RecipeError(f'파워포인트 양식으로 쓸 수 없습니다: {e}') from None
+    layout = {"body": design.body, "bodies": design.bodies, "text": design.describe(), "kept_lines": design.kept_lines}
+    return Outline(source=source, kind="design", name=name, form_path=path, layout=layout)
 
 
 #----------------------------------------------------------------------

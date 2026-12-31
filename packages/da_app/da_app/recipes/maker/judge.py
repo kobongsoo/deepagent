@@ -24,13 +24,18 @@ class JudgedSample:
 
 
 # 레시피 탓으로 볼 수 없는 까닭 ('' 이면 없음)
+DEGRADED_NAMES = {"embed": "뜻으로 문서 찾기", "rerank": "찾은 문서 순서 다시 매기기"}
+EMPTY_INDEX_TEXT = "색인된 문서가 하나도 없습니다"       # search_docs 가 돌려주는 말 (da_tool_rag/block.py)
+
+
 def _outside_reason(run:TrialRun)->str:
     if run.is_connection_error:
         return "생성 모델 서버에 연결할 수 없음"
     if any(call.reason == "volume_rejected" for call in run.tool_calls):
         return "하루에 열 수 있는 문서 수 확인에 걸림"
     if len(run.degraded) > 0:
-        return f'일부 기능이 꺼진 채로 돌았음 ({", ".join(run.degraded)})'
+        names = [DEGRADED_NAMES.get(name, name) for name in run.degraded]        # [bong][2026-12-31] 사용자가 알아볼 이름으로
+        return f'서버에 연결하지 못해 일부 기능이 꺼진 채로 돌았음 ({", ".join(names)})'
     readings = [call for call in run.tool_calls if call.name in ["search_docs", "get_document", "read_document"] and call.reason == ""]
     is_search_down = any(call.name == "search_docs" for call in readings) and not any(call.ok for call in readings)
     if is_search_down:
@@ -46,6 +51,9 @@ def judge_sample(criteria:list, run:TrialRun)->JudgedSample:
     outside = _outside_reason(run)
     if outside != "":
         return JudgedSample(run=run, verdict="unknown", failed=[("outside", outside)])
+    # [bong][2026-12-31] 색인이 비어 있으면 어떤 주제도 찾을 수 없음 (DA-044) => 다른 주제로 하라고 하지 않음
+    if run.sample.role != "absent" and any(EMPTY_INDEX_TEXT in text for text in run.source_texts):
+        return JudgedSample(run=run, verdict="unknown", failed=[("outside", "색인된 문서가 하나도 없습니다. [색인] 탭에서 회사 문서를 먼저 색인하세요")])
     failed:list = []
     for criterion in kinds_for(criteria=criteria, role=run.sample.role):
         for reason in check(criterion=criterion, run=run):

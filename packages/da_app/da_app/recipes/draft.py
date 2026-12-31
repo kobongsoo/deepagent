@@ -7,7 +7,8 @@ import os
 import yaml                                             # pip install pyyaml
 
 from ..memory_file import find_secret_lines
-from .store import RECIPE_FILE_NAME, RecipeError, check_recipe_name, list_recipes, parse_recipe, recipe_settings
+from .index_file import update_index
+from .store import MAX_EXAMPLE_CHARS, RECIPE_FILE_NAME, RecipeError, check_recipe_name, list_recipes, parse_recipe, recipe_settings
 
 __all__ = ["make_draft", "save_draft"]
 
@@ -33,7 +34,10 @@ def make_draft(config:dict, name:str, question:str, tool_calls:list)->str:
     # 2) 글 만들기 => 다시 읽어 보아 레시피로 읽히는 것만 돌려줌
     one_line = " ".join(question.split())
     description = one_line if len(one_line) <= DESCRIPTION_CHARS else one_line[:DESCRIPTION_CHARS] + "…"
-    head = yaml.safe_dump({"name": clean_name, "description": description, "allowed-tools": ", ".join(tool_names)},
+    values = {"name": clean_name, "description": description}
+    if len(one_line) <= MAX_EXAMPLE_CHARS:              # [bong][2026-12-31] 방금 한 질문이 곧 부르는 말 (DA-044 US12)
+        values["examples"] = one_line.replace(",", " ")
+    head = yaml.safe_dump({**values, "allowed-tools": ", ".join(tool_names)},
                           allow_unicode=True, sort_keys=False, width=1000)
     text = f'---\n{head}---\n1. {question.strip()}\n'
     parse_recipe(name=clean_name, data=text.encode("utf-8"), path="")
@@ -58,4 +62,5 @@ def save_draft(config:dict, name:str, text:str)->str:
         raise RecipeError(f'같은 이름의 파일이 있어 저장하지 않았습니다: {path}') from None
     except OSError as e:
         raise RecipeError(f'저장하지 못했습니다: {path} ({e.strerror})') from None
+    update_index(config=config)                         # [bong][2026-12-31] 목록 파일도 맞춤 (DA-044 US12)
     return path

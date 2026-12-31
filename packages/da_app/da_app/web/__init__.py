@@ -7,6 +7,8 @@ from .desk import *             # [bong][2026-12-24] 찾기 · 색인 탭 (DA-02
 from .evidence import *
 from .fetch_url import *        # [bong][2026-12-24] DA-024
 from .media_settings import *   # [bong][2026-12-24] DA-024
+from .attachments import *      # [bong][2026-12-31] 채팅에 붙인 파일 (DA-010 US4)
+from .run_template import *     # [bong][2026-12-31] 레시피를 쓸 때 붙이는 템플릿 (DA-044 US8)
 from .recipes import *          # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
 from .server import *
 from .session import *

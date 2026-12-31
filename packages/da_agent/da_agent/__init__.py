@@ -2,6 +2,7 @@
 # da_agent — 에이전트 조립 (deepagents 를 import 하는 유일한 패키지)
 #----------------------------------------------------------------------
 from .agent import *
+from .attachment import *           # [bong][2026-12-31] 질문에 붙인 파일 (DA-010 US4)
 from .bookmark import *             # [bong][2026-12-31] 근거 책갈피 (DA-041)
 from .branches import *             # [bong][2026-12-31] 자료원별 비교 (DA-043)
 from .citation import *

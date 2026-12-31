@@ -552,9 +552,20 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
             section[key] = os.path.normpath(os.path.join(root, section[key]))
     if isinstance(config.get("hooks"), dict):           # [bong][2026-12-30] 훅의 작업 폴더 (DA-037)
         config["hooks"][HOOKS_FOLDER_KEY] = root
-    recipe_dirs = config.get("recipes", {}).get("dirs")             # [bong][2026-12-23] 레시피 폴더는 목록 (DA-013)
-    if isinstance(recipe_dirs, list) and all(isinstance(folder, str) for folder in recipe_dirs):
-        config["recipes"]["dirs"] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in recipe_dirs]
+    for key in ["dirs", "form_dirs"]:                   # [bong][2026-12-23] 레시피 폴더는 목록 (DA-013). [bong][2026-12-31] form_dirs = 양식 폴더 (DA-044 US10)
+        folders = config.get("recipes", {}).get(key)
+        if isinstance(folders, list) and all(isinstance(folder, str) and folder != "" for folder in folders):
+            config["recipes"][key] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in folders]
+    # [bong][2026-12-31] 그림 폴더 · 파워포인트 양식 (DA-009 US8 · US9) => 틀린 모양은 블록이 알림
+    create = config["tools"].get("create", {})
+    folders = create.get("picture_dirs")
+    if isinstance(folders, list) and all(isinstance(folder, str) and folder.strip() != "" for folder in folders):
+        create["picture_dirs"] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in folders]
+    design = create.get("pptx_design")
+    if isinstance(design, str) and design.strip() != "":
+        create["pptx_design"] = os.path.normpath(os.path.join(root, os.path.expanduser(design.strip())))
+    elif isinstance(design, dict) and isinstance(design.get("file"), str) and design["file"].strip() != "":
+        design["file"] = os.path.normpath(os.path.join(root, os.path.expanduser(design["file"].strip())))
     # [bong][2026-12-25] 한글 양식 파일 (DA-009 US4) => 상대경로는 다른 값처럼 저장소 폴더 기준, 틀린 모양은 블록이 알림
     templates = config["tools"].get("create", {}).get("templates", {})
     if isinstance(templates, dict):

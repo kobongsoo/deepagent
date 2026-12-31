@@ -18,6 +18,19 @@ WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)", re.
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-31] 이름 끝에 확장자와 똑같은 말이 한 번 더 붙었으면 뺌 (DA-044)
+# => 양식 이름(교육결과보고서.hwpx)을 본 모델이 문서 종류 자리에 형식까지 적는 일이 있음. 다른 형식의 말('hwpx_안내.docx')은 그대로 둠
+# -in : name = '제품_교육_hwpx.hwpx' -out: '제품_교육.hwpx'
+#----------------------------------------------------------------------
+def _without_kind_tail(name:str)->str:
+    stem, extension = os.path.splitext(name)
+    shorter = re.sub(rf"(?:[\s_.\-]+{re.escape(extension[1:])})+$", "", stem, flags=re.IGNORECASE)
+    if shorter == "":
+        return name
+    return shorter + extension
+
+
+#----------------------------------------------------------------------
 # 모델이 준 파일 이름 검사
 # -in : file_name = '안내문', extensions = ['.md', '.txt']
 # -out: (name:str = '안내문.md', error:str = '' 또는 거부 이유)
@@ -46,6 +59,7 @@ def clean_file_name(file_name:str, extensions:list[str])->tuple[str, str]:
         name += extensions[0]
     elif extension not in extensions:
         return "", f'{" · ".join(extensions)} 로만 저장할 수 있습니다.'
+    name = _without_kind_tail(name)                 # [bong][2026-12-31] '교육_hwpx.hwpx' → '교육.hwpx'
 
     # 3) 길이
     if len(name.encode("utf-8")) > MAX_NAME_BYTES:

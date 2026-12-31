@@ -355,10 +355,16 @@ class App:
         tools = self.config["tools"]
         if recipe is None or "create" not in tools:
             return tools
+        if recipe.strips_citations:                      # [bong][2026-12-31] 저장하는 글에서 근거 번호를 뺌
+            tools = {**tools, "create": {**tools["create"], "strip_citations": True}}
+        if len(recipe.design) > 0:                       # [bong][2026-12-31] 고른 파워포인트 양식 (DA-009 US9) => 다른 형식으로 저장되지 않게
+            return {**tools, "create": {**tools["create"], "templates": {}, "pptx_design": recipe.design, "extensions": [".pptx"]}}
         if recipe.form_path == "":
             hides_registered = recipe.is_made and len(tools["create"].get("templates", {})) > 0
             return {**tools, "create": {**tools["create"], "templates": {}}} if hides_registered else tools
         templates = {"양식": {"file": recipe.form_path, "required": recipe.form_required}}
+        if len(recipe.form_layout) > 0:                  # [bong][2026-12-31] 표 · 고르기가 있는 빈 양식 (US9)
+            templates["양식"]["layout"] = recipe.form_layout
         return {**tools, "create": {**tools["create"], "templates": templates}}
 
     # [bong][2026-12-30] 도구 호출 훅 만들기 (DA-037) => 꺼져 있거나 적힌 훅이 없으면 None (외부 명령을 하나도 돌리지 않음)

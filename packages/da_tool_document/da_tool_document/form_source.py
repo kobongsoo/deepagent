@@ -20,7 +20,7 @@ from .hwpx_template import HwpxTemplate
 from .office_parts import ContentError, xml_text
 from .template_parts import CHARACTER, MARKER, TAG, TAG_NAME, apply_edits, copy_info
 
-__all__ = ["FormSource", "SourceParagraph"]
+__all__ = ["FormSource", "SourceCell", "SourceParagraph"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -40,6 +40,8 @@ BLOCKERS = {"drawing": "그림", "pict": "그림", "object": "개체", "pic": "�
             "footnoteReference": "각주", "endnoteReference": "미주", "footNote": "각주", "endNote": "미주", "commentReference": "메모"}
 # 문단을 통째로 지우면 문서 모양이 바뀌는 것 => 글만 지우고 문단은 둠
 SHELL_TAGS = ["sectPr", "secPr", "colPr", "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "newNum", "pageNum"]
+CELL_STYLE = re.compile(r'borderFillIDRef="([^"]*)"')
+ATTRIBUTE = re.compile(r'(?:\w+:)?(\w+)="([^"]*)"')
 REVISION = re.compile(r"<w:(?:ins|del|moveFrom|moveTo)\b|<hp:(?:insertBegin|deleteBegin)\b")
 METADATA = re.compile(r"(<(dc:title|dc:subject|dc:creator|dc:description|cp:keywords|cp:lastModifiedBy|cp:category|opf:title|Company|Manager)\b[^>]*>)[^<]*(</\2>)")
 HWPX_METADATA = re.compile(r'(<opf:meta\b[^>]*name="(?:creator|subject|description|lastsaveby|keyword)"[^>]*>)[^<]*(</opf:meta>)')
@@ -47,6 +49,16 @@ THUMBNAIL_LINK = re.compile(r"<Relationship\b[^>]*metadata/thumbnail[^>]*/>")
 # 1 x 1 흰 그림 => 옛 문서의 첫 쪽이 미리보기로 남지 않게
 WHITE_PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8"
                           "ffff3f0005fe02fe0def46b80000000049454e44ae426082")
+
+
+# [bong][2026-12-31] 표의 칸 하나 (빈 양식 읽기, DA-044 US9) => 합친 칸이 있어도 어느 줄 · 열인지 알게
+@dataclass
+class SourceCell:
+    column:int = 0                            # 격자에서 몇 번째 열인지 (0부터)
+    width:int = 1                             # 합친 열 수
+    height:int = 1                            # 합친 줄 수
+    style:str = ""                            # 바탕색 · 테두리 번호 => 이름 칸과 값 칸을 가르는 데 씀
+    is_hidden:bool = False                    # 위 칸에 합쳐져 보이지 않는 칸 (워드)
 
 
 # 글자 하나의 자리
@@ -80,11 +92,47 @@ class SourceParagraph:
 
 
 #----------------------------------------------------------------------
+# [bong][2026-12-31] 칸의 자리 · 크기 표시 읽기 (DA-044 US9)
+# -in : key = (표, 줄, 칸), name = 'cellAddr' · 'cellSpan'(한글) · 'gridSpan' · 'vMerge' · 'shd'(워드), parent = 바로 바깥 표시
+#----------------------------------------------------------------------
+def _read_cell(cells:dict, key:tuple, name:str, tag:str, parent:str):
+    cell = cells.get(key)
+    if cell is None:
+        return
+    values = dict(ATTRIBUTE.findall(tag))
+    if name == "cellAddr":
+        cell.column = int(values.get("colAddr", "0"))
+    elif name == "cellSpan":
+        cell.width, cell.height = int(values.get("colSpan", "1")), int(values.get("rowSpan", "1"))
+    elif name == "gridSpan" and parent == "tcPr":
+        cell.width = int(values.get("val", "1"))
+    elif name == "vMerge" and parent == "tcPr":
+        cell.is_hidden = values.get("val", "continue") == "continue"
+    elif name == "shd" and parent == "tcPr":
+        cell.style = values.get("fill", "")
+
+
+# [bong][2026-12-31] 워드는 칸의 열 번호를 적지 않음 => 앞 칸들의 너비를 더하고, 아래로 합친 줄 수를 셈
+def _place_word_cells(cells:dict):
+    next_column:dict = {}
+    owners:dict = {}                          # (표, 열) → 아래로 합치는 칸
+    for key in sorted(cells):
+        cell = cells[key]
+        cell.column = next_column.get(key[:2], 0)
+        next_column[key[:2]] = cell.column + cell.width
+        owner_key = (key[0], cell.column)
+        if cell.is_hidden and owner_key in owners:
+            owners[owner_key].height += 1
+        else:
+            owners[owner_key] = cell
+
+
+#----------------------------------------------------------------------
 # XML 하나 → 문단 목록 (문서에 놓인 차례)
-# -in : prefix = 'w:' · 'hp:', first_table = 표 번호를 어디부터 매길지
+# -in : prefix = 'w:' · 'hp:', first_table = 표 번호를 어디부터 매길지, cells = 표의 칸을 적어 넣을 곳 {(표, 줄, 칸): SourceCell}
 # -out: (paragraphs:list, next_table:int) (모양이 맞지 않으면 ContentError)
 #----------------------------------------------------------------------
-def _scan(xml:str, part:str, prefix:str, first_table:int)->tuple[list, int]:
+def _scan(xml:str, part:str, prefix:str, first_table:int, cells:dict)->tuple[list, int]:
     if "<!" in xml:
         raise ContentError("본문에 읽을 수 없는 표시가 있습니다.")
     found:list = []
@@ -128,6 +176,15 @@ def _scan(xml:str, part:str, prefix:str, first_table:int)->tuple[list, int]:
         for paragraph in paragraphs:
             paragraph.tags.add(name)
         if tag.endswith("/>"):
+            if len(tables) > 0:
+                _read_cell(cells=cells, key=tuple(tables[-1]), name=full_name, tag=tag, parent=open_tags[-1][0])
+            if full_name == "p":                  # [bong][2026-12-31] 글이 없어 혼자 닫힌 문단 '<w:p/>' (워드의 빈칸에 흔함)
+                places = [PLACES[one] for one, _ in open_tags if one in PLACES]
+                found.append(SourceParagraph(part=part, start=match.start(), end=match.end(), place=places[-1] if len(places) > 0 else part_place,
+                                             cell=tuple(tables[-1]) if len(tables) > 0 else (), depth=len(tables)))
+            is_space = is_ours and name in ["nbSpace", "fwSpace"] and open_tags[-1][0] == "t"           # 한글의 묶음 빈칸도 글자로
+            if is_space and len(paragraphs) > 0:
+                paragraphs[-1].letters.append(_Letter(character=" ", start=match.start(), end=match.end()))
             is_break = is_ours and name in ["br", "cr", "tab", "lineBreak", "noBreakHyphen", "sym"] and len(open_tags) > 0 and open_tags[-1][0] in ["r", "t"]
             if is_break and len(paragraphs) > 0:
                 paragraphs[-1].letters.append(_Letter(character="\n", start=match.start(), end=match.end()))
@@ -145,6 +202,8 @@ def _scan(xml:str, part:str, prefix:str, first_table:int)->tuple[list, int]:
             tables[-1][2] = -1
         elif full_name == "tc" and len(tables) > 0:
             tables[-1][2] += 1
+            style = CELL_STYLE.search(tag)
+            cells[tuple(tables[-1])] = SourceCell(style=style.group(1) if style is not None else "")
         elif full_name == "p":
             places = [PLACES[one] for one, _ in open_tags if one in PLACES]
             place = places[-1] if len(places) > 0 else part_place
@@ -172,6 +231,7 @@ class FormSource:
         self.entries:list = []
         self.xmls:dict = {}
         self.paragraphs:list = []
+        self.cells:dict = {}                  # [bong][2026-12-31] (표, 줄, 칸) → SourceCell
 
         # 1) 압축 풀기
         try:
@@ -199,10 +259,12 @@ class FormSource:
                 raise ContentError("변경 내용 추적이 남아 있습니다. 변경 내용을 모두 적용한 뒤 다시 저장하세요.")
             prefix = HWPX_PREFIX if extension == ".hwpx" else _word_prefix(xml)
             self.xmls[name] = xml
-            found, next_table = _scan(xml=xml, part=name, prefix=prefix, first_table=next_table)
+            found, next_table = _scan(xml=xml, part=name, prefix=prefix, first_table=next_table, cells=self.cells)
             self.paragraphs.extend(found)
         if len(self.paragraphs) == 0:
             raise ContentError("문서에 글이 없습니다.")
+        if extension == ".docx":
+            _place_word_cells(self.cells)
 
     # 화면에 보이지 않는 옛 글이 든 문서는 받지 않음
     def _check_hidden_text(self):
@@ -217,7 +279,7 @@ class FormSource:
 
     #------------------------------------------------------------------
     # 고른 글을 칸으로 바꾼 새 파일
-    # -in : blanks = [(문단 번호, 글의 시작, 끝, 칸 이름), …], removed = [지울 문단 번호, …]
+    # -in : blanks = [(문단 번호, 글의 시작, 끝, 칸 이름), …] ([bong][2026-12-31] 시작과 끝이 같으면 그 자리에 끼워 넣음), removed = [지울 문단 번호, …]
     # -out: data:bytes (바꾼 뒤 칸이 맞지 않으면 ContentError)
     #------------------------------------------------------------------
     def convert(self, blanks:list, removed:list)->bytes:
@@ -226,16 +288,19 @@ class FormSource:
         # 1) 칸 넣기
         for number, start, end, name in blanks:
             paragraph = self.paragraphs[number]
-            assert 0 <= start < end <= len(paragraph.letters), f'blank is wrong'
+            assert 0 <= start <= end <= len(paragraph.letters), f'blank is wrong'
             if paragraph.blocker() != "":
                 raise ContentError(f'칸이 될 글에 {paragraph.blocker()} 이(가) 들어 있습니다.')
+            changed.add(number)
+            if start == end:
+                edits[paragraph.part].append(self._insert_edit(paragraph=paragraph, offset=start, text=xml_text("{{" + name + "}}")))
+                continue
             letters = paragraph.letters[start:end]
             first = next((letter for letter in letters if letter.character != "\n"), None)      # 줄바꿈 자리는 글 조각 밖일 수 있음
             assert first is not None, f'blank is empty'
             for letter in letters:
                 new_text = xml_text("{{" + name + "}}") if letter is first else ""
                 edits[paragraph.part].append((letter.start, letter.end, new_text))
-            changed.add(number)
 
         # 2) 문단 지우기
         for number in removed:
@@ -266,6 +331,50 @@ class FormSource:
         data = buffer.getvalue()
         self._check_result(data=data, names=[name for _, _, _, name in blanks])
         return data
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 글 끼워 넣기 (DA-044 US9) => 빈 문단이면 그 문단의 글자 모양을 따르는 글 조각을 찾거나 만듦
+    # -in : offset = 몇 번째 글자 앞인지, text = 넣을 글 (XML 로 바꾼 것)
+    # -out: (시작, 끝, 새 글)
+    #------------------------------------------------------------------
+    def _insert_edit(self, paragraph:SourceParagraph, offset:int, text:str)->tuple:
+        if len(paragraph.letters) > 0:
+            near = paragraph.letters[max(offset - 1, 0)]            # 앞 글자 (맨 앞이면 첫 글자)
+            place = near.end if offset > 0 else near.start
+            is_word_break = self.extension == ".docx" and near.character == "\n"           # 워드의 줄바꿈 · 탭은 글 조각 밖에 있음
+            if is_word_break:
+                text = f'<w:t xml:space="preserve">{text}</w:t>'
+            return place, place, text
+        xml = self.xmls[paragraph.part][paragraph.start:paragraph.end]
+        prefix = TAG_NAME.match(xml).group(1)
+        body = f'<{prefix}t>{text}</{prefix}t>'
+        run_attributes = ' charPrIDRef="0"' if self.extension == ".hwpx" else ""
+
+        # 1) 글 조각이 있음 '<t></t>' · '<t/>'
+        matched = re.search(rf"<{prefix}t(\s[^>]*?)?(/?)>", xml)
+        if matched is not None:
+            attributes = matched.group(1) or ""
+            new_text = f'<{prefix}t{attributes}>{text}' + (f'</{prefix}t>' if matched.group(2) == "/" else "")
+        else:
+            # 2) 글자 모양 조각만 있음 '<run …></run>' · '<run …/>'
+            name = "run" if self.extension == ".hwpx" else "r"
+            matched = re.search(rf"<{prefix}{name}(\s[^>]*?)?/>", xml)
+            closing = re.search(rf"</{prefix}{name}>", xml)
+            if matched is not None:
+                new_text = f'<{prefix}{name}{matched.group(1) or ""}>{body}</{prefix}{name}>'
+            elif closing is not None:
+                matched, new_text = closing, body + closing.group(0)
+            else:
+                # 3) 아무것도 없음 => 워드는 문단 모양(pPr) 안의 글자 모양을 따름
+                shape = re.search(rf"<{prefix}pPr\b.*?(<{prefix}rPr\b.*?</{prefix}rPr>).*?</{prefix}pPr>", xml, re.DOTALL)
+                run = f'<{prefix}{name}{run_attributes}>{shape.group(1) if shape is not None else ""}{body}</{prefix}{name}>'
+                opening = TAG.match(xml).group(0)
+                if opening.endswith("/>"):
+                    return paragraph.start, paragraph.end, f'{opening[:-2]}>{run}</{prefix}p>'
+                is_word = self.extension == ".docx"                 # 한글의 줄 위치 기억은 글 뒤에 있어야 함
+                place = paragraph.start + (xml.rindex("</") if is_word else len(opening))
+                return place, place, run
+        return paragraph.start + matched.start(), paragraph.start + matched.end(), new_text
 
     # 본문이 아닌 파일에서 옛 글 비우기 -out: 새 내용 (None 이면 파일을 뺌)
     def _clean(self, name:str, content:bytes)->bytes | None:

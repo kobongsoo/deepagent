@@ -17,6 +17,7 @@
 import asyncio
 import hmac
 import json
+import shutil
 import os
 from typing import Awaitable, Callable
 
@@ -28,6 +29,9 @@ from starlette.staticfiles import StaticFiles
 
 from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
 from .compare import compare_routes                    # [bong][2026-12-25] DA-027
+from .attachments import attachment_routes, MAX_PICTURES        # [bong][2026-12-31] DA-010 US4
+from .uploads import UploadError
+from .run_template import run_template_routes           # [bong][2026-12-31] DA-044 US8
 from .recipe_desk import recipe_routes                 # [bong][2026-12-31] DA-044
 from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
 from .session import WebHub
@@ -122,9 +126,11 @@ async def _forbidden(scope, receive, send, text:str):
 # [bong][2026-12-24] -option : desk = MediaDesk (찾기 · 색인 탭, DA-024). None 이면 그 길을 만들지 않음 => 화면은 탭을 숨김
 # [bong][2026-12-25] -option : compare_desk = CompareDesk (비교 탭, DA-027). None 이면 탭을 숨김
 # [bong][2026-12-31] -option : recipe_desk = RecipeDesk (레시피 탭, DA-044). None 이면 탭을 숨김
+# [bong][2026-12-31] -option : run_templates = RunTemplates (레시피를 쓸 때 붙이는 템플릿, US8)
+# [bong][2026-12-31] -option : attachments = Attachments (채팅에 붙인 파일, DA-010 US4)
 # -out: ASGI 앱 (GuardMiddleware 로 감싼 Starlette)
 #----------------------------------------------------------------------
-def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None):
+def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None, run_templates=None, attachments=None):
 
     #------------------------------------------------------------------
     # GET / — 화면
@@ -170,7 +176,39 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         is_asked = recipe_name == "" and body.get("plain") is not True
         if is_asked and recipe_desk is not None and recipe_desk.is_make_request(question):
             return JSONResponse({"suggest": "recipe"})
-        run_id, error = hub.start_ask(tab=tab, question=question, recipe_name=recipe_name)
+        # [bong][2026-12-31] {'attachment': 't_…'} 이면 그 파일의 내용도 근거로 (DA-010 US4)
+        options:dict = {}
+        attachment_key = body.get("attachment", "")
+        if attachment_key != "":
+            if not isinstance(attachment_key, str) or attachments is None:
+                return JSONResponse({"error": "파일을 붙일 수 없습니다"}, status_code=400)
+            try:
+                options["attachment"] = attachments.get(attachment_key)
+            except UploadError as e:
+                return JSONResponse({"error": str(e)}, status_code=e.status)
+        # [bong][2026-12-31] {'pictures': ['p_…']} 이면 파워포인트에 넣을 수 있는 그림 (DA-009 US8)
+        picture_keys = body.get("pictures", [])
+        if not isinstance(picture_keys, list) or any(not isinstance(key, str) for key in picture_keys) or len(picture_keys) > MAX_PICTURES or (len(picture_keys) > 0 and attachments is None):
+            return JSONResponse({"error": "그림을 붙일 수 없습니다"}, status_code=400)
+        if len(picture_keys) > 0:
+            try:
+                options["pictures"] = attachments.pictures_of(picture_keys)
+            except UploadError as e:
+                return JSONResponse({"error": str(e)}, status_code=e.status)
+        # [bong][2026-12-31] {'template': 't_…'} 이면 채팅에서 붙인 템플릿으로 (DA-044 US8)
+        template_key = body.get("template", "")
+        if not isinstance(template_key, str):
+            return JSONResponse({"error": "template 은 글이어야 합니다"}, status_code=400)
+        if template_key != "":
+            if recipe_name == "" or run_templates is None:
+                return JSONResponse({"error": "템플릿은 레시피를 골랐을 때만 붙일 수 있습니다"}, status_code=400)
+            try:
+                options["template"] = run_templates.take(template_key)
+            except RecipeError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+        run_id, error = hub.start_ask(tab=tab, question=question, recipe_name=recipe_name, **options)
+        if error and "template" in options:
+            shutil.rmtree(options["template"][1], ignore_errors=True)
         if error:
             status_code = 409 if tab.is_busy() else 400   # 409 = 앞 질문에 답하는 중
             return JSONResponse({"error": error}, status_code=status_code)
@@ -269,6 +307,8 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         if known is None:
             return JSONResponse({"error": "이 대화의 답에 나온 근거가 아닙니다"}, status_code=404)
         shown = await read_evidence(known)
+        if doc_id in tab.attached:                      # [bong][2026-12-31] 이 대화에 붙인 파일 (DA-010 US4)
+            shown.update(text="\n".join(tab.attached[doc_id].pieces[:2]), note="이 대화에 붙인 파일입니다. 앞부분만 보입니다.")
         return JSONResponse(shown)
 
     routes = [
@@ -290,6 +330,10 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         routes += compare_routes(desk=compare_desk, read_json=_read_json)
     if recipe_desk is not None:                         # [bong][2026-12-31] DA-044
         routes += recipe_routes(desk=recipe_desk, read_json=_read_json)
+    if attachments is not None:                         # [bong][2026-12-31] DA-010 US4
+        routes += attachment_routes(desk=attachments)
+    if run_templates is not None:                       # [bong][2026-12-31] DA-044 US8
+        routes += run_template_routes(desk=run_templates, read_json=_read_json)
     starlette_app = Starlette(routes=routes)
     return GuardMiddleware(app=starlette_app, token=token)
 

@@ -48,6 +48,10 @@ class RunScope:
     # [bong][2026-12-22] 이번 질문에서 찾은 조각 글 => 답 전용 단계가 근거로 씀 (DA-001 T020h)
     hits:list[SearchHit] = field(default_factory=list)
 
+    # [bong][2026-12-31] 이 질문에 붙인 파일의 조각들 (DA-010 US4) => 답 전용 단계가 색인에서 찾은 것보다 앞에 놓음
+    attached_hits:list[SearchHit] = field(default_factory=list)
+    attachment:object | None = None             # 붙인 파일 (da_agent 의 Attachment)
+
     # [bong][2026-12-25] 답 전용 단계가 실제로 본 근거 (같은 절로 넓힌 글) => 그 답을 썼을 때만 채움. 비어 있으면 hits 가 답의 근거 (DA-022)
     answer_hits:list[SearchHit] = field(default_factory=list)
 

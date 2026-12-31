@@ -648,12 +648,37 @@ async def test_http_recipes(setup, tmp_path):
         rows = (await client.get(f'{server.base}/api/recipes')).json()["recipes"]
         by_name = {row["name"]: row for row in rows}
         assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": "",
-                                  "is_web_form": False, "is_shop": False, "has_login": False, "is_app_recipe": False}
+                                  "is_web_form": False, "is_shop": False, "has_login": False, "is_app_recipe": False,
+                                  "can_template": False, "has_form": False}       # [bong][2026-12-31] DA-044 US8
         assert "머리말" in by_name["깨짐"]["error"] and "꺼져 있음" in by_name["꺼진도구"]["error"]
         session = (await client.post(f'{server.base}/api/sessions')).json()["session"]
         for body, code in [({"question": "x", "recipe": 3}, 400), ({"question": "x", "recipe": "없음"}, 400), ({"question": "", "recipe": ""}, 400),
                            ({"question": "", "recipe": "확인"}, 202)]:
             assert (await client.post(f'{server.base}/api/sessions/{session}/ask', json=body)).status_code == code, body
+
+
+# [bong][2026-12-31] 붙인 템플릿의 임시 폴더는 실행이 끝나면 (멈춰도) 지움 (DA-044 US8)
+async def test_run_template_folder_is_removed(setup, tmp_path, monkeypatch):
+    from da_app.recipes.maker.template import outline_from_text
+    monkeypatch.setitem(TOOLS_CONFIG, "enabled", TOOLS_CONFIG["enabled"] + ["create"])
+    monkeypatch.setitem(TOOLS_CONFIG, "create", {"block": "da_tool_document:CreateToolBlock", "output_dir": str(tmp_path / "저장"), "extensions": [".md"]})
+    hub = recipe_hub(setup, tmp_path, AIMessage(content="답"), AIMessage(content="답"), tools="search_docs, create_document")
+    write_recipe(tmp_path / "레시피", name="묻기", tools="search_docs")
+    template = outline_from_text("목적, 결과")
+    for is_stopped in [False, True]:
+        folder = tmp_path / f"양식_{is_stopped}"
+        folder.mkdir()
+        tab = hub.new_tab()
+        run_id, error = hub.start_ask(tab=tab, question="점검", recipe_name="확인", template=(template, str(folder)))
+        assert error == "" and run_id != ""
+        if is_stopped:
+            hub.stop(tab)
+        await asyncio.wait([tab.run_task])
+        await asyncio.sleep(0)
+        assert not folder.exists(), is_stopped
+    # 문서를 저장하지 않는 레시피에는 붙일 수 없음
+    run_id, error = hub.start_ask(tab=hub.new_tab(), question="점검", recipe_name="묻기", template=(template, str(tmp_path)))
+    assert run_id == "" and "붙일 수 없습니다" in error
 
 
 # [bong][2026-12-25] 인용한 근거에 없는 값은 답 글과 따로 보냄 (DA-022)

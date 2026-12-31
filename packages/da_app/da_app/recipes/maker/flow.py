@@ -24,7 +24,7 @@ from ..store import RecipeError, check_recipe_name, check_tools, find_recipe, li
 from .criteria import MAKER_TOOLS, Sample, check_plan, criteria_sha, describe
 from .judge import ask_opinion, judge_sample, overall
 from .record import load_plan, make_result, save_plan, save_recipe, save_result
-from .template import Outline, clean_items, outline_from_text
+from .template import Outline, OutlineItem, clean_items, outline_from_text
 from .trial import new_trial_folder, remove_old_folders, run_sample
 from .write import (MAX_REQUEST_CHARS, Draft, ask_idea, change_items, check_draft, make_criteria, read_extension, read_topics,
                     repair_reasons, repair_steps, replace_fixed_lines, said_values, steps_problem, write_steps)
@@ -34,9 +34,13 @@ __all__ = ["RecipeMaker", "SampleState", "WrongStage", "check_maker_enabled"]
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
+DRAFT_EXTENSIONS = [".docx", ".hwpx", ".pptx", ".md", ".txt"]      # 초안으로 만들 수 있는 형식 ([bong][2026-12-31] .pptx 더함, DA-009 US6)
 BUSY_STAGES = ["writing", "testing", "fixing"]
 DONE_STAGES = ["passed", "failed", "unknown"]
 MAX_TOPIC_CHARS = 100
+MAX_NOTE_CHARS = 500                          # [bong][2026-12-31] 고칠 점 한 줄의 상한 (FR-058)
+DEFAULT_ITEMS = ["목적", "내용", "결과"]          # AI 가 항목을 정하지 못했을 때
+SAFE_ABSENT_TOPIC = "남극 기지 방문"           # AI 가 없는 주제를 고르지 못했을 때
 MAX_TRIES = 10                                # 직접 해 보기로 들고 있을 수
 ROLE_LABELS = {"normal": "", "final": "마지막 확인용", "absent": "문서에 없는 주제"}
 
@@ -90,6 +94,9 @@ class RecipeMaker:
         self.idea = None
         self.outline:Outline | None = None
         self.is_ai_outline = False                      # AI 가 제안한 구성인지
+        self.is_quick = False                           # [bong][2026-12-31] 간단히 만들기 (시험하지 않고도 저장할 수 있음)
+        self.failed_sha = ""                            # 기준에 떨어진 글의 지문 => 고치기 전에는 저장할 수 없음
+        self.is_untested_plan = False                   # 시험하지 않고 저장한 레시피를 처음 시험하는 중
         self.extension = ""
         self.said:tuple = ()
         self.draft:Draft | None = None
@@ -233,6 +240,88 @@ class RecipeMaker:
         return "asking"
 
     #######################################################################################################
+    # 1-2) 간단히 만들기 (US7) => 말 한 줄 → 단계. 시험은 해 보고 싶을 때만
+    #######################################################################################################
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 물음 없이 단계까지 (DA-044 FR-053) => 끝나면 바로 저장할 수 있음 ('시험 안 함' 으로 남음)
+    # -in : text = '출장 결과보고 초안 레시피 만들어줘', outline = 확인한 템플릿 구성 (없으면 AI 가 정함)
+    #------------------------------------------------------------------
+    async def quick(self, text:str, outline:Outline | None=None):
+        check_maker_enabled(self.config)
+        self._need("idle", "asking", "review", "saved", *DONE_STAGES)
+        # 1) 값 검사 => 틀리면 만들던 것을 지우기 전에 알림
+        request = " ".join(text.split())
+        if request == "" or len(request) > MAX_REQUEST_CHARS:
+            raise RecipeError("어떤 레시피를 만들지 적어 주세요 (예: 교육 보고서 초안 레시피 만들어줘)")
+        if len(find_secret_lines([request])) > 0:
+            raise RecipeError("비밀번호나 키처럼 보이는 글이 있어 시작하지 않습니다. 지우고 다시 적어 주세요")
+        if outline is not None:
+            self._check_outline(outline)
+        extension = "" if outline is None else self._pick_extension(outline=outline, said=request)
+
+        # 2) 구성과 단계
+        self._reset()
+        self.is_quick, self.request, self.outline = True, request, outline
+
+        async def write()->str:
+            await self._ask()
+            if not self.idea.makes_file:
+                raise RecipeError("묻고 답하기만 하는 일은 채팅에서 그냥 물어보는 편이 더 정확합니다. 그래도 레시피로 만들려면 [자세히 만들기]를 눌러 주세요")
+            if self.outline is None:
+                items = self.idea.items if len(self.idea.items) > 0 else [OutlineItem(name=name) for name in DEFAULT_ITEMS]
+                self.outline, self.is_ai_outline = Outline(source="ai", items=items), True
+                self._check_outline(self.outline)
+            self.extension = extension if extension != "" else self._pick_extension(outline=self.outline, said=request)
+            self.said = said_values(request)
+            self.questions = []
+            self.doing = "단계를 쓰는 중"
+            return await self._write()
+        await self._work(stage="writing", doing="어떤 항목으로 쓸지 정하는 중", back="idle", work=write)
+
+    # 간단히 만든 것인지 (아니면 거절)
+    def _need_quick(self):
+        self._need("review", *DONE_STAGES)
+        if not self.is_quick:
+            raise WrongStage("간단히 만든 레시피에서만 할 수 있습니다. 단계 글을 고친 뒤 다시 시험해 주세요")
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 주제 하나로 실제 문서를 만들어 보기 (FR-055) => 없는 주제 확인은 AI 가 고른 주제로 뒤에서
+    # -in : topic = '부산 지사 점검'
+    #------------------------------------------------------------------
+    async def try_topic(self, topic:str):
+        self._need_quick()
+        clean_topic = " ".join(topic.split())
+        if clean_topic == "" or len(clean_topic) > MAX_TOPIC_CHARS:
+            raise RecipeError(f'무엇에 대한 문서인지 1 ~ {MAX_TOPIC_CHARS}자로 적어 주세요')
+        if len(find_secret_lines([clean_topic])) > 0:
+            raise RecipeError("비밀번호나 키처럼 보이는 글이 있습니다. 지우고 다시 적어 주세요")
+        self.samples = self._make_samples(topics=[clean_topic], absent=self._safe_absent(clean_topic))
+        self.states = [SampleState(text=sample.text, role=sample.role) for sample in self.samples]
+        await self.test()
+
+    # 회사 문서에 없을 주제 (AI 가 고르지 못했거나 이번 주제와 같으면 정해 둔 것)
+    def _safe_absent(self, topic:str)->str:
+        absent = self.idea.absent_topic
+        return SAFE_ABSENT_TOPIC if absent == "" or absent == topic else absent
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 고칠 점으로 단계를 고침 (FR-058) -in : note = '비용은 표로 정리'
+    #------------------------------------------------------------------
+    async def revise(self, note:str):
+        self._need_quick()
+        clean = " ".join(note.split())
+        if clean == "" or len(clean) > MAX_NOTE_CHARS:
+            raise RecipeError(f'고칠 점을 1 ~ {MAX_NOTE_CHARS}자로 적어 주세요')
+        if len(find_secret_lines([clean])) > 0:
+            raise RecipeError("비밀번호나 키처럼 보이는 글이 있습니다. 지우고 다시 적어 주세요")
+
+        async def fix()->str:
+            await self._repair([f'사용자가 이렇게 고쳐 달라고 했음: {clean}'])
+            self.states, self.round, self.verdict = [], 0, ""           # 앞 글로 만든 결과물은 이 단계의 것이 아님
+            return "review"
+        await self._work(stage="writing", doing="고칠 점을 넣는 중", back=self.stage, work=fix)
+
+    #######################################################################################################
     # 2) 답 → 초안과 기준
     #######################################################################################################
     #------------------------------------------------------------------
@@ -271,12 +360,12 @@ class RecipeMaker:
     # '목적, 결과. 워드로' 에서 형식을 말한 부분 떼기
     def _without_format(self, text:str)->str:
         parts = [part for part in text.replace("·", ",").replace("\n", ",").split(".")]
-        kept = [part for index, part in enumerate(parts) if index == 0 or read_extension(text=part, allowed=[".docx", ".hwpx", ".md", ".txt"]) == ""]
+        kept = [part for index, part in enumerate(parts) if index == 0 or read_extension(text=part, allowed=DRAFT_EXTENSIONS) == ""]
         return "\n".join(name.strip() for name in ",".join(kept).split(",") if name.strip() != "")
 
     def _pick_extension(self, outline:Outline | None, said:str)->str:
         allowed = self.config["tools"].get("create", {}).get("extensions", [".md"])
-        wanted = read_extension(text=said, allowed=[".docx", ".hwpx", ".md", ".txt"])
+        wanted = read_extension(text=said, allowed=DRAFT_EXTENSIONS)
         if outline is not None and outline.kind == "form":
             if wanted != "" and wanted != outline.extension():
                 raise RecipeError(f'양식이 {outline.extension()} 라서 초안도 {outline.extension()} 로만 나옵니다. {wanted} 로 바꿔 만들지 못합니다')
@@ -287,12 +376,17 @@ class RecipeMaker:
 
     def _make_samples(self, topics:list, absent:str)->list[Sample]:
         absent_topics = [" ".join(absent.split())] if absent.strip() != "" else []
-        if len(topics) < 2:
+        is_single = (self.is_quick or self.is_untested_plan) and len(topics) == 1          # [bong][2026-12-31] 간단히 만들기 (FR-053)
+        if len(topics) < 2 and not is_single:
             raise RecipeError("시험해 볼 실제 주제를 2개 이상 적어 주세요")
+        if len(absent_topics) == 0 and self.is_quick:
+            absent_topics = [self._safe_absent(topics[0])]
         if len(absent_topics) == 0:
             raise RecipeError("회사 문서에 없는 주제를 하나 적어 주세요")
         if any(len(topic) > MAX_TOPIC_CHARS for topic in topics + absent_topics):
             raise RecipeError(f'시험 주제는 {MAX_TOPIC_CHARS}자까지입니다')
+        if is_single:
+            return [Sample(text=topics[0], role="normal"), Sample(text=absent_topics[0], role="absent")]
         samples = [Sample(text=topic, role="normal") for topic in topics[:-1]]
         samples.append(Sample(text=absent_topics[0], role="absent"))
         samples.append(Sample(text=topics[-1], role="final"))
@@ -302,7 +396,7 @@ class RecipeMaker:
 
     async def _write(self)->str:
         tools = ["search_docs", "get_document"] + (["create_document"] if self.idea.makes_file else [])
-        draft = Draft(name=self.idea.name, description=self.idea.description, tools=tools, steps="…")
+        draft = Draft(name=self.idea.name, description=self.idea.description, examples=list(self.idea.examples), tools=tools, steps="…")
         check_draft(config=self.config, draft=draft)            # 도구가 꺼져 있으면 쓰기 전에 알림
         draft.steps = ""
         self.draft = draft
@@ -330,7 +424,7 @@ class RecipeMaker:
         if self.retest_folder != "" and any(value is not None for value in [name, steps, tools]):
             raise WrongStage("있는 레시피를 시험할 때는 레시피를 고치지 않습니다")
         # 1) 모두 맞는지 먼저 보고
-        draft = Draft(name=self.draft.name if name is None else name.strip(), description=self.draft.description,
+        draft = Draft(name=self.draft.name if name is None else name.strip(), description=self.draft.description, examples=list(self.draft.examples),
                       tools=list(self.draft.tools if tools is None else tools), steps=self.draft.steps if steps is None else steps.strip())
         if any(tool not in self.draft.tools for tool in draft.tools):
             raise RecipeError("도구는 뺄 수만 있습니다")
@@ -363,6 +457,8 @@ class RecipeMaker:
     #######################################################################################################
     async def test(self):
         self._need("review", *DONE_STAGES)
+        if len(self.samples) == 0:                              # [bong][2026-12-31] 간단히 만들고 아직 해 보지 않음
+            raise RecipeError("무엇에 대한 문서를 만들어 볼지 주제를 적어 주세요")
         self._check_ready()
         self.round, self.verdict, self.passed_sha, self.opinion, self.changes, self.judged = 0, "", "", "", [], []
         self.used_sec = 0.0
@@ -375,7 +471,8 @@ class RecipeMaker:
             if problem != "":
                 raise RecipeError(problem)
         try:
-            check_plan(criteria=self.criteria, samples=self.samples, tools=self.draft.tools, max_samples=self.settings["max_samples"])
+            check_plan(criteria=self.criteria, samples=self.samples, tools=self.draft.tools, max_samples=self.settings["max_samples"],
+                       can_be_single=self.is_quick or self.retest_folder != "")            # 간단히 만든 레시피를 다시 시험할 때도
         except ValueError as e:
             raise RecipeError(str(e)) from None
 
@@ -413,6 +510,7 @@ class RecipeMaker:
             reasons = repair_reasons(self.judged)
             if len(reasons) == 0 or self.round >= max_rounds:
                 self._keep_result()
+                self.failed_sha = self.draft.sha() if self.verdict == "fail" else ""
                 return "failed" if self.verdict == "fail" else "unknown"
             # 3) 단계만 고치기
             await self._repair(reasons)
@@ -452,7 +550,7 @@ class RecipeMaker:
         self.stage, self.doing = "fixing", "떨어진 까닭으로 단계를 고치는 중"
         self._changed()
         old = self.draft
-        fixed = Draft(name=old.name, description=old.description, tools=list(old.tools), steps="")
+        fixed = Draft(name=old.name, description=old.description, examples=list(old.examples), tools=list(old.tools), steps="")
         async with self.model_slots:
             fixed.steps = await repair_steps(model=self._get_model(), draft=old, outline=self.outline, extension=self.extension, reasons=reasons)
         check_draft(config=self.config, draft=fixed)            # 읽을 수 없게 고쳤으면 앞의 초안을 둔 채 멈춤
@@ -462,7 +560,8 @@ class RecipeMaker:
     async def _finish_pass(self):
         self._keep_result()
         # 참고 의견 => 결과물 글을 보내므로 사내 모델일 때만. 못 받아도 합격은 그대로
-        if self.retest_folder != "" or not self._is_inside():
+        # [bong][2026-12-31] 간단히 만들기는 사람이 문서를 바로 열어 보므로 의견을 기다리지 않음 (US7)
+        if self.retest_folder != "" or self.is_quick or not self._is_inside():
             return
         self.doing = "참고 의견을 받는 중"
         self._changed()
@@ -477,7 +576,7 @@ class RecipeMaker:
     def _keep_result(self):
         if self.retest_folder == "":
             return
-        save_plan(folder=self.retest_folder, name=self.draft.name, criteria=self.criteria, samples=self.samples)
+        save_plan(folder=self.retest_folder, name=self.draft.name, criteria=self.criteria, samples=self.samples, fills_made=self.is_untested_plan)
         save_result(folder=self.retest_folder, result=self._result(recipe_sha=self._recipe().sha))
 
     def _result(self, recipe_sha:str)->dict:
@@ -525,6 +624,12 @@ class RecipeMaker:
             raise RecipeError(f'양식 파일을 열 수 없습니다 ({e.strerror})') from None
 
     def can_save(self)->bool:
+        if self.is_quick:                               # [bong][2026-12-31] 시험하지 않아도 됨. 떨어진 글 그대로는 안 됨 (FR-057)
+            return self.stage in ["review", *DONE_STAGES] and self.draft.sha() != self.failed_sha
+        return self.is_tested()
+
+    # 지금 글이 시험에 합격한 글 그대로인지
+    def is_tested(self)->bool:
         is_done = self.stage == "passed" and self.retest_folder == ""
         return is_done and self.draft.sha() == self.passed_sha and criteria_sha(criteria=self.criteria, samples=self.samples) == self.passed_plan
 
@@ -533,15 +638,18 @@ class RecipeMaker:
     # -in : name = 저장할 이름, sha = 사용자가 보고 누른 글의 지문
     #------------------------------------------------------------------
     def save(self, name:str, sha:str)->str:
-        self._need("passed")
-        if sha != self.passed_sha or not self.can_save():
+        self._need(*(["review", *DONE_STAGES] if self.is_quick else ["passed"]))
+        if self.is_quick and self.draft.sha() == self.failed_sha:
+            raise WrongStage("만들어 본 문서가 기준에 맞지 않았습니다. 고칠 점을 적어 고친 뒤 저장해 주세요")
+        if sha != self.draft.sha() or not self.can_save():
             raise WrongStage("시험한 뒤 글이 바뀌었습니다. 다시 시험해 주세요")
-        if self._form_sha() != self.passed_form:
+        is_tested = self.is_tested()
+        if is_tested and self._form_sha() != self.passed_form:
             raise WrongStage("시험한 뒤 양식 파일이 바뀌었습니다. 다시 시험해 주세요")
-        named = Draft(name=check_recipe_name(name), description=self.draft.description, tools=self.draft.tools, steps=self.draft.steps)
+        named = Draft(name=check_recipe_name(name), description=self.draft.description, examples=list(self.draft.examples), tools=self.draft.tools, steps=self.draft.steps)
         check_draft(config=self.config, draft=named)
         form_path = self.outline.form_path if self.outline is not None and self.outline.kind == "form" else ""
-        self.saved_path = save_recipe(config=self.config, draft=named, criteria=self.criteria, samples=self.samples, result=self._result(recipe_sha=""),
+        self.saved_path = save_recipe(config=self.config, draft=named, criteria=self.criteria, samples=self.samples, result=self._result(recipe_sha="") if is_tested else None,
                                       form_path=form_path)
         self.draft = named
         self.stage, self.error = "saved", ""
@@ -565,8 +673,13 @@ class RecipeMaker:
         plan = load_plan(folder)
         self._reset()
         self.retest_folder = folder
-        self.draft = Draft(name=recipe.name, description=recipe.description, tools=recipe.allowed_tools, steps=recipe.steps)
-        if plan is not None:
+        self.draft = Draft(name=recipe.name, description=recipe.description, examples=list(recipe.examples), tools=recipe.allowed_tools, steps=recipe.steps)
+        if plan is not None and len(plan[1]) == 0:      # [bong][2026-12-31] 시험하지 않고 저장한 것 => 주제만 물음
+            self.criteria, self.is_untested_plan = plan[0], True
+            self.questions = [{"id": "topics", "text": "만들어 볼 실제 주제는? (회사 문서에 있는 것)", "value": ""},
+                              {"id": "absent", "text": "회사 문서에 없는 주제 하나는? (지어내지 않는지 보려고)", "value": SAFE_ABSENT_TOPIC}]
+            self.stage = "asking"
+        elif plan is not None:
             self.criteria, self.samples = plan
             self._check_ready()
             self.states = [SampleState(text=sample.text, role=sample.role) for sample in self.samples]
@@ -585,7 +698,9 @@ class RecipeMaker:
         headings = str(answers.get("headings", "")).strip()
         outline = outline_from_text(headings) if headings != "" else None
         samples = self._make_samples(topics=read_topics(str(answers.get("topics", ""))), absent=str(answers.get("absent", "")))
-        criteria = make_criteria(tools=self.draft.tools, outline=outline, extension="", said=said_values(self.draft.description))
+        criteria = self.criteria
+        if not self.is_untested_plan:
+            criteria = make_criteria(tools=self.draft.tools, outline=outline, extension="", said=said_values(self.draft.description))
         self.outline, self.samples, self.criteria = outline, samples, criteria
         self._check_ready()
         self.states = [SampleState(text=sample.text, role=sample.role) for sample in samples]
