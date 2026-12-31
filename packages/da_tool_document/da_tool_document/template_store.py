@@ -1,6 +1,6 @@
 #----------------------------------------------------------------------
 # 양식 목록과 칸 글 나누기 (DA-009 US4 · US5)
-# - 설정 [tools.create.templates."공문"] 에 등록한 한글 양식을 읽어 둔다
+# - 설정 [tools.create.templates."공문"] 에 등록한 한글(.hwpx) · 워드(.docx) 양식을 읽어 둔다
 # - 못 쓰는 양식은 그것만 끄고 까닭을 남긴다 (다른 양식과 저장은 그대로 됨)
 # - 모델은 칸마다 '## 칸이름' 줄을 쓰고 그 아래에 글을 쓴다
 #   => 승인 화면에서 사람이 그대로 읽을 수 있고, 저장 전 등급 검사(DA-015)도 같은 글을 본다 (JSON 은 줄바꿈이 \n 으로 보여 읽기 어려움)
@@ -17,16 +17,17 @@ from dataclasses import dataclass, field
 
 from da_core import ConfigError, is_hidden_character, nfc
 
+from .docx_template import DocxTemplate                              # [bong][2026-12-31] 워드 양식 (DA-044)
 from .hwpx_template import HwpxTemplate
 from .md_blocks import BOLD, HEADING, LIST_ITEM, MAX_LIST_LEVEL, Table, parse_markdown
 from .office_parts import LIST_BULLETS, ContentError
 
-__all__ = ["TemplateStore", "FilledTemplate"]
+__all__ = ["TemplateStore", "FilledTemplate", "TEMPLATE_KINDS", "open_template"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
-TEMPLATE_EXTENSION = ".hwpx"
+TEMPLATE_KINDS = {".hwpx": HwpxTemplate, ".docx": DocxTemplate}      # [bong][2026-12-31] 양식으로 쓸 수 있는 형식 → 읽는 것 (DA-044)
 SETTING_KEYS = ["file", "required"]                                 # 양식 하나에 적을 수 있는 값
 FIELD_HINT = "칸마다 '## 칸이름' 줄을 쓰고 그 아래에 그 칸의 글을 쓰세요."
 
@@ -38,7 +39,8 @@ PLACEHOLDER = re.compile(r"미지정|미기입|[(\[<][^()\[\]<>]*(기입|입력)
 # 양식 하나
 @dataclass
 class _Entry:
-    template:HwpxTemplate
+    template:HwpxTemplate | DocxTemplate
+    extension:str                                                   # [bong][2026-12-31] '.hwpx' | '.docx' => 채운 파일도 같은 형식 (DA-044)
     required:list = field(default_factory=list)                     # 꼭 채워야 하는 칸
 
 
@@ -162,6 +164,25 @@ def is_placeholder(name:str, value:str)->bool:
 #######################################################################################################
 # 양식 목록
 #######################################################################################################
+#----------------------------------------------------------------------
+# [bong][2026-12-31] 양식 파일 하나 열기 (DA-044)
+# -in : path = '/…/공문.hwpx' | '/…/보고서.docx'
+# -out: HwpxTemplate | DocxTemplate (둘 다 fields · fill(values) 가 있음. 못 쓰는 파일이면 ContentError)
+#----------------------------------------------------------------------
+def open_template(path:str):
+    kind = TEMPLATE_KINDS.get(os.path.splitext(path)[1].lower())
+    if kind is None:
+        raise ContentError(f'{" · ".join(TEMPLATE_KINDS)} 파일만 양식으로 쓸 수 있습니다: {nfc(os.path.basename(path))}')
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise ContentError(f'파일을 열 수 없습니다: {nfc(path)} ({e.strerror})') from e
+    if data == b"":
+        raise ContentError("파일이 비어 있습니다.")
+    return kind(data=data)
+
+
 class TemplateStore:
 
     #------------------------------------------------------------------
@@ -196,26 +217,27 @@ class TemplateStore:
 
         # 2) 파일 읽기
         path = os.path.expanduser(setting["file"].strip())
-        if os.path.splitext(path)[1].lower() != TEMPLATE_EXTENSION:
-            raise ContentError(f'{TEMPLATE_EXTENSION} 파일만 양식으로 쓸 수 있습니다: {nfc(os.path.basename(path))}')
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError as e:
-            raise ContentError(f'파일을 열 수 없습니다: {nfc(path)} ({e.strerror})') from e
-        if data == b"":
-            raise ContentError("파일이 비어 있습니다.")
-        template = HwpxTemplate(data=data)
+        template = open_template(path)
+        extension = os.path.splitext(path)[1].lower()
 
         # 3) 필수 칸이 양식에 있는지
         required = [nfc(item.strip()) for item in required]
         missing = [item for item in required if item not in template.fields]
         if len(missing) > 0:
             raise ContentError(f'required 의 칸이 양식에 없습니다: {", ".join(missing)} (양식의 칸: {", ".join(template.fields)})')
-        return _Entry(template=template, required=required)
+        return _Entry(template=template, extension=extension, required=required)
 
     def names(self)->list:
         return list(self.entries.keys())
+
+    # [bong][2026-12-31] 양식의 형식 -out: '.hwpx' | '.docx' (없는 양식이면 '', DA-044)
+    def extension(self, name:str)->str:
+        entry = self.entries.get(nfc(name.strip()))
+        return "" if entry is None else entry.extension
+
+    # [bong][2026-12-31] 등록된 양식들의 형식 -out: ['.hwpx', '.docx'] (겹치지 않게)
+    def extensions(self)->list:
+        return sorted({entry.extension for entry in self.entries.values()}, reverse=True)
 
     #------------------------------------------------------------------
     # 양식마다 한 줄 설명 => 도구 설명과 deepagent tools 가 함께 씀
@@ -230,7 +252,8 @@ class TemplateStore:
                     labels.append(f'{field_name}(필수)')
                 else:
                     labels.append(field_name)
-            lines.append(f'{name} — 칸: {", ".join(labels)}')
+            kind = " (워드 .docx)" if entry.extension == ".docx" else ""       # 한글 양식의 줄은 예전 그대로 => 도구 설명이 바뀌지 않게
+            lines.append(f'{name}{kind} — 칸: {", ".join(labels)}')
         return lines
 
     #------------------------------------------------------------------

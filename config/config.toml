@@ -93,8 +93,8 @@ stt_timeout_sec = 120                  # 소리 조각 하나(30초 안쪽)를 �
 extensions = [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".amr"]
 
 [parser]                   # 상대경로는 deepagent 폴더 기준
-lib_path = "../Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib"
-min_version = "0.7.0"
+lib_path = "../Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64/lib/libstruct_docparse.dylib"
+min_version = "0.8.0"
 
 [parser.chunk]
 tokenizer = "models/bge-m3-ko/tokenizer.json"
@@ -272,7 +272,7 @@ timeout_sec = 30           # 자르기 + 모델 시간 상한
 block = "da_tool_document:CreateToolBlock"
 output_dir = "~/Documents/deepagent"     # 저장할 폴더. 없으면 승인 뒤에 만듦
 extensions = [".md", ".txt", ".docx", ".hwpx", ".xlsx"]    # 저장할 수 있는 형식 (확장자를 빼면 첫 값) [bong][2026-12-21] 한글 · 엑셀 더함 (DA-009)
-# [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4) — 양식에 {{제목}} 처럼 적어 둔 자리만 채움. 회사 양식은 config.local.toml 에 등록
+# [bong][2026-12-25] 한글(.hwpx) · 워드(.docx, [bong][2026-12-31] DA-044) 양식의 칸 채우기 (DA-009 US4) — 양식에 {{제목}} 처럼 적어 둔 자리만 채움. 양식과 같은 형식으로 저장. 회사 양식은 config.local.toml 에 등록
 # [tools.create.templates."공문"]                  # 한글 이름은 따옴표로 감쌈
 # file = "~/Documents/양식/공문.hwpx"              # 상대경로는 이 저장소 폴더 기준. .hwp 는 한글에서 .hwpx 로 다시 저장
 # required = ["제목", "본문"]                      # 비면 저장하지 않는 칸 (없으면 모두 선택)
@@ -378,6 +378,17 @@ token = "env:DEEPAGENT_MCP_TOKEN"         # 24자 이상. 토큰을 이 파일�
 [recipes]
 dirs = ["config/recipes", "~/deepagent/레시피"]   # 같은 이름이면 뒤 폴더가 우선. /recipe save 는 마지막 폴더에 저장
 max_bytes = 16384                                 # 이보다 큰 파일은 읽지 않음
+
+# [bong][2026-12-31] 레시피 자동 만들기 · 시험 — deepagent recipe make · recipe test · 웹의 [레시피] 탭 (DA-044)
+# - 말로 시키면 AI 가 레시피를 쓰고, 임시 폴더에서 돌려 본 뒤 합격한 것만 저장을 물음. 합격은 코드가 정함
+[recipes.make]
+enabled = false                                   # 켜기 (기본 끔)
+max_trials = 3                                    # 시험 횟수 (처음 것 포함)
+max_samples = 5                                   # 시험 주제 수의 상한 (문서에 없는 주제 포함)
+time_limit_sec = 900                              # 만들기 하나의 시간 상한 (사람이 답하는 시간은 뺌)
+keep_days = 7                                     # 임시 시험 폴더(logs/recipe-test)를 두는 날수
+template_dir = "~/deepagent/템플릿"                # 내 문서 템플릿 폴더
+template_max_mb = 20                              # 올리는 문서의 크기 상한
 
 # [bong][2026-12-23] 사용자 지침 (DA-016) — deepagent memory edit 로 적은 용어 · 답 형식 · 폴더를 질문마다 읽음
 # - 사람만 쓰고 에이전트는 읽기만 한다. 파일이 없으면 아무 일도 하지 않음

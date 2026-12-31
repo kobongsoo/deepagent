@@ -660,7 +660,8 @@ recipeBox.addEventListener("change", function () {
 //----------------------------------------------------------------------
 // 질문 보내기 · 멈추기
 //----------------------------------------------------------------------
-async function sendQuestion() {
+// [bong][2026-12-31] -option : isPlain = '…레시피 만들어줘' 라는 말이어도 그냥 질문으로 보냄 (DA-044)
+async function sendQuestion(isPlain) {
   const question = questionBox.value.trim();
   const recipe = recipeBox.value;                      // [bong][2026-12-24] '' = 보통 질문 (DA-013)
   if ((question === "" && recipe === "") || isBusy || isStartingChat || sessionId === "") return;
@@ -674,12 +675,47 @@ async function sendQuestion() {
   questionBox.value = "";
   recipeBox.value = "";                                // 이번 한 번만 => 다음 질문은 보통 질문 (터미널 chat 과 같음)
   showRecipeHint();
-  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe });
+  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe, plain: isPlain === true });
+  if (response.status === 200 && response.data.suggest === "recipe") {      // [bong][2026-12-31] DA-044
+    suggestRecipe(question);
+    return;
+  }
   if (response.status !== 202) {
     currentTurn.body.appendChild(make("div", "answer error", response.data.error || "질문을 보내지 못했습니다"));
     currentTurn.summary.textContent = "보내지 못함";
     finishTurn();
   }
+}
+
+// [bong][2026-12-31] 레시피를 만들어 달라는 말로 보임 => [레시피] 탭으로 갈지 물음 (DA-044 FR-006)
+function suggestRecipe(question) {
+  const turn = currentTurn;
+  turn.summary.textContent = "묻기";
+  const card = make("div", "answer");
+  card.appendChild(make("p", "", "[레시피] 탭에서 만들고 시험해 볼까요?"));
+  const line = make("div", "suggest-buttons");
+  const go = make("button", "", "레시피 탭에서 만들기");
+  const plain = make("button", "secondary", "그냥 질문으로 보내기");
+  go.type = plain.type = "button";
+  go.addEventListener("click", function () {
+    $("maker-text").value = question;
+    showTab("recipe");
+  });
+  plain.addEventListener("click", function () {
+    if (isBusy) return;
+    line.remove();
+    const draft = questionBox.value;                    // 그사이 적던 글은 지우지 않음
+    questionBox.value = question;
+    recipeBox.value = "";
+    sendQuestion(true);
+    questionBox.value = draft;
+  });
+  line.appendChild(go);
+  line.appendChild(plain);
+  card.appendChild(line);
+  turn.body.appendChild(card);
+  finishTurn();
+  scrollDown();
 }
 
 form.addEventListener("submit", function (event) {

@@ -269,8 +269,10 @@ class App:
 
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
-    def load_blocks(self, without:list[str] | None=None, read_only:bool=False)->list:
-        tools_config = self.config["tools"]
+    # [bong][2026-12-31] -option : tools_config = 바꿔 쓸 [tools] 사본 (레시피의 양식을 더한 것, DA-044)
+    def load_blocks(self, without:list[str] | None=None, read_only:bool=False, tools_config:dict | None=None)->list:
+        if tools_config is None:
+            tools_config = self.config["tools"]
         if without:
             enabled:list = []
             for name in tools_config.get("enabled", []):
@@ -308,15 +310,19 @@ class App:
     #           => 기본은 끔 : 평가 스크립트가 이 함수를 부르므로, 재는 사람의 지침이 점수에 섞이지 않게. 사람이 쓰는 명령만 켬
     # [bong][2026-12-23] -option : recipe = Recipe (DA-013) => 그 레시피에 적힌 도구만 가진 에이전트
     def make_agent(self, approver=None, read_only:bool=False, without:list[str] | None=None, checkpointer=None,
-                   use_memory:bool=False, recipe=None, model_slots=None, shows_pictures:bool=False):
+                   use_memory:bool=False, recipe=None, model_slots=None, shows_pictures:bool=False, collect_tool_texts:bool=False):
         from da_agent import DocAgent, make_chat_model      # 불러오는 데 시간이 걸려 질문할 때만 import
         from da_agent.rag_answer import RAG_TOOLS
 
         llm = self.config["llm"]
         settings = dict(self.config.get("agent", {}))
-        settings["arg_constraints"] = arg_constraints(self.config)     # [bong][2026-12-29] 정책의 저장 인자 제약 (DA-034, 정책이 없으면 {})
+        tools_config = self._with_recipe_form(recipe)           # [bong][2026-12-31] 레시피 폴더의 양식을 더한 설정 사본 (DA-044 FR-045)
+        # [bong][2026-12-29] 정책의 저장 인자 제약 (DA-034, 정책이 없으면 {}) => 레시피의 양식도 실제 형식으로 검사하게 같은 사본을 봄
+        settings["arg_constraints"] = arg_constraints({**self.config, "tools": tools_config})
         if read_only:
             settings["read_only"] = True                        # [bong][2026-12-21] DA-011
+        if collect_tool_texts:
+            settings["collect_tool_texts"] = True              # [bong][2026-12-31] 레시피 시험 때만 : 읽기 도구가 돌려준 글을 결과에 담음 (DA-044)
         settings["shows_pictures"] = shows_pictures             # [bong][2026-12-29] 답 아래에 미리보기 그림을 붙이는 화면인지 (DA-024 FR-025)
         if recipe is not None:
             settings["recipe"] = {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools}
@@ -330,7 +336,7 @@ class App:
             for name, info in block_infos(self.config["tools"]).items():
                 if not any(spec.name in recipe.allowed_tools for spec in info.tools):
                     without.append(name)
-        blocks = self.load_blocks(without=without, read_only=read_only)
+        blocks = self.load_blocks(without=without, read_only=read_only, tools_config=tools_config)
         return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
                         checkpointer=checkpointer, grade_checker=self.grade_checker,
@@ -339,6 +345,21 @@ class App:
                         hooks=self.make_hook_gate(),                     # [bong][2026-12-30] DA-037
                         volume=self._make_volume_guard(),                # [bong][2026-12-29] DA-036
                         model_slots=model_slots)                # [bong][2026-12-24] 함께 쓸 동시 호출 자리 (DA-013 2단계)
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-31] 레시피의 양식을 더한 [tools] 사본 (DA-044 FR-045) => 사용자가 설정 파일을 고치지 않아도 되게
+    # => 양식을 쓰는 레시피에는 그 양식만 보임 (다른 등록 양식으로 새지 않게)
+    # => 만들기로 생긴 레시피는 고르지 않은 등록 양식을 아예 못 봄. 손으로 쓴 레시피는 설정 그대로
+    #------------------------------------------------------------------
+    def _with_recipe_form(self, recipe)->dict:
+        tools = self.config["tools"]
+        if recipe is None or "create" not in tools:
+            return tools
+        if recipe.form_path == "":
+            hides_registered = recipe.is_made and len(tools["create"].get("templates", {})) > 0
+            return {**tools, "create": {**tools["create"], "templates": {}}} if hides_registered else tools
+        templates = {"양식": {"file": recipe.form_path, "required": recipe.form_required}}
+        return {**tools, "create": {**tools["create"], "templates": templates}}
 
     # [bong][2026-12-30] 도구 호출 훅 만들기 (DA-037) => 꺼져 있거나 적힌 훅이 없으면 None (외부 명령을 하나도 돌리지 않음)
     def make_hook_gate(self):

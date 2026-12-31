@@ -17,6 +17,8 @@
       <button type="button" class="tab" data-tab="find" role="tab" aria-selected="false">찾기</button>
       <button type="button" class="tab" data-tab="index" role="tab" aria-selected="false">색인</button>
       <button type="button" class="tab" id="compare-tab" data-tab="compare" role="tab" aria-selected="false" hidden>비교</button>
+      <!-- [bong][2026-12-31] 레시피 (DA-044) -->
+      <button type="button" class="tab" id="recipe-tab" data-tab="recipe" role="tab" aria-selected="false" hidden>레시피</button>
     </nav>
     <span class="hint">이 컴퓨터에서만 열립니다 · 서버를 끄면 대화는 사라집니다</span>
     <button type="button" id="new-chat" class="new-chat" title="이 대화를 지우고 새로 시작합니다">새 대화</button>
@@ -120,10 +122,111 @@
       </div>
     </section>
 
+    <!-- [bong][2026-12-31] 레시피 (DA-044) — 말로 만들고, 시험하고, 저장. 꺼져 있으면 탭이 안 보임 -->
+    <section class="work" id="view-recipe" hidden>
+      <div id="maker-body">
+        <ol id="maker-steps" class="maker-steps"><li>① 말하기</li><li>② 초안 · 기준</li><li>③ 시험</li><li>④ 저장</li></ol>
+        <p id="maker-error" class="find-note" role="alert" hidden></p>
+        <p id="maker-problem" class="find-note" role="alert" hidden></p>
+        <p id="maker-note" class="find-note" hidden></p>
+        <div id="maker-saved" class="maker-box" hidden>
+          <b>'<span id="maker-saved-name"></span>' 레시피를 저장했습니다.</b>
+          <div class="file-row">
+            <button type="button" id="maker-use">채팅에서 쓰기</button>
+            <button type="button" id="maker-again" class="secondary">하나 더 만들기</button>
+          </div>
+        </div>
+
+        <!-- ① 말하기 -->
+        <div id="maker-start-box" class="maker-box">
+          <form id="maker-start-form">
+            <label class="maker-field"><span>어떤 일을 맡길까요?</span>
+              <textarea id="maker-text" rows="2" maxlength="2000" placeholder="예: 출장 결과보고 초안 쓰는 레시피 만들어줘"></textarea></label>
+            <fieldset class="maker-field template-ways">
+              <legend>문서 템플릿 (없어도 됩니다)</legend>
+              <label><input type="radio" name="template-way" value="none" checked> 없음</label>
+              <label><input type="radio" name="template-way" value="named"> 고르기</label>
+              <label><input type="radio" name="template-way" value="upload"> 파일 올리기</label>
+              <label><input type="radio" name="template-way" value="path"> 위치 적기</label>
+              <label><input type="radio" name="template-way" value="text"> 직접 적기</label>
+            </fieldset>
+          </form>
+          <div id="template-named" class="file-row" hidden></div>
+          <div id="template-upload" class="file-row" hidden>
+            <button type="button" id="template-pick" class="secondary">문서 고르기</button>
+            <input id="template-input" type="file" accept=".hwpx,.docx,.pdf,.hwp,.doc,.txt,.md" hidden>
+            <span class="muted">비슷한 문서를 끌어다 놓아도 됩니다. 옛 문서의 내용은 새 초안에 쓰지 않고, 올린 문서는 다 쓰면 지웁니다</span>
+          </div>
+          <form id="template-path" class="find-form" hidden>
+            <input id="template-path-text" type="text" maxlength="1000" autocomplete="off" aria-label="문서나 폴더 위치" placeholder="문서나 폴더 위치 (예: ~/Documents/문서/양식)">
+            <button type="submit" class="secondary">열기</button>
+          </form>
+          <div id="template-names" class="file-row"></div>
+          <form id="template-text" class="maker-field" hidden>
+            <textarea id="template-text-box" rows="4" maxlength="4000" aria-label="항목 적기" placeholder="한 줄에 하나씩. 표가 있으면 '일정 | 날짜 | 장소' 처럼"></textarea>
+            <div class="file-row"><button type="submit" class="secondary">구성 만들기</button></div>
+          </form>
+          <p id="template-reading" class="muted" aria-live="polite" hidden></p>
+          <div id="template-result" class="template-result" hidden></div>
+          <div class="file-row"><button type="submit" id="maker-make" form="maker-start-form">만들기</button></div>
+        </div>
+        <p id="maker-request-line" class="muted" hidden></p>
+
+        <!-- 물음 -->
+        <form id="maker-questions" class="maker-box" hidden>
+          <div id="maker-question-list"></div>
+          <div class="file-row"><button type="submit">다음</button></div>
+        </form>
+
+        <!-- ② 초안과 기준 -->
+        <div id="maker-draft" class="maker-box" hidden>
+          <label class="maker-field"><span>이름</span><input id="draft-name" type="text" maxlength="64"></label>
+          <p id="draft-description" class="muted"></p>
+          <div class="maker-field"><span>쓰는 도구</span><div id="draft-tools" class="tool-chips"></div></div>
+          <label class="maker-field"><span>단계</span><textarea id="draft-steps" rows="5" maxlength="8000" spellcheck="false"></textarea></label>
+          <div id="draft-items-field" class="maker-field"><span id="draft-items-title">초안 항목</span><div id="draft-items" class="item-rows"></div></div>
+          <div id="draft-topics-field">
+            <label class="maker-field"><span>시험 주제 (한 줄에 하나. 마지막 줄은 고칠 때 보지 않는 마지막 확인용)</span><textarea id="draft-topics" rows="2" maxlength="600"></textarea></label>
+            <label class="maker-field"><span>문서에 없는 주제 (지어내지 않는지 봄)</span><input id="draft-absent" type="text" maxlength="100"></label>
+          </div>
+          <div id="draft-criteria-field" class="maker-field"><span>합격 기준 (시험을 시작하면 바뀌지 않습니다)</span><ul id="draft-criteria" class="criteria"></ul></div>
+        </div>
+        <div id="maker-test-row" class="file-row" hidden><button type="button" id="maker-test">시험하기</button></div>
+
+        <!-- ③ 시험 -->
+        <div id="maker-tests" class="maker-box" hidden>
+          <h3 id="test-title"></h3>
+          <div id="test-rows"></div>
+          <div id="test-changes" class="step-changes" hidden></div>
+          <div id="try-rows"></div>
+        </div>
+        <div id="maker-doing-row" class="maker-doing" hidden>
+          <span id="maker-doing" aria-live="polite"></span>
+          <button type="button" id="maker-stop" class="secondary">멈춤</button>
+        </div>
+
+        <!-- ④ 결과 -->
+        <div id="maker-end" class="maker-box" hidden>
+          <p id="maker-verdict" class="verdict"></p>
+          <p id="maker-opinion" class="muted" hidden></p>
+          <p id="maker-edited" class="maker-hint" hidden>시험한 뒤 글이 바뀌었습니다. 다시 시험해야 저장할 수 있습니다</p>
+          <div class="file-row"><button type="button" id="maker-save" disabled>저장</button></div>
+        </div>
+        <form id="maker-try" class="find-form maker-try" hidden>
+          <input id="try-text" type="text" maxlength="100" autocomplete="off" aria-label="직접 해 볼 주제" placeholder="직접 해 볼 주제 (예: 세종 창고 실사)">
+          <button type="submit" class="secondary">돌려 보기</button>
+        </form>
+        <div class="file-row"><button type="button" id="maker-discard" class="secondary" hidden>버리기</button></div>
+
+        <h2>내 레시피</h2>
+        <div id="my-recipes"></div>
+      </div>
+    </section>
+
     <!-- 오른쪽: 근거 원문 -->
     <aside class="evidence" id="evidence">
       <div class="evidence-head">
-        <span>근거</span>
+        <span id="evidence-title">근거</span>
         <button type="button" id="evidence-close" class="link" hidden>닫기</button>
       </div>
       <div id="evidence-body" class="evidence-body">
@@ -135,5 +238,6 @@
   <script src="/static/app.js"></script>
   <script src="/static/find.js"></script>
   <script src="/static/compare.js"></script>
+  <script src="/static/recipe.js"></script>
 </body>
 </html>

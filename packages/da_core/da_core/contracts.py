@@ -442,6 +442,8 @@ class AgentResult(BaseModel):
     bookmark:dict[str, int] = {}                # [bong][2026-12-31] 접은 근거 {'folded': 3, 'folded_chars': 18200, 'loads': 1} (접지 않았으면 칸 없음, DA-041)
     branches:list[dict] = []                    # [bong][2026-12-31] 자료원별 조사 [{'name', 'status', 'calls', 'evidence_ids', 'adopted', 'reason', 'basis', 'summary'}] (비교하지 않았으면 칸 없음, DA-043)
 
+    tool_texts:list[str] = Field(default_factory=list, exclude=True, repr=False)        # [bong][2026-12-31] 읽기 도구가 돌려준 글 (레시피 시험 때만). 기록 · JSON 에는 나가지 않음 (DA-044)
+
     # 쓰지 않은 기능의 칸은 결과 · 기록에 만들지 않음
     @model_serializer(mode="wrap")
     def _hide_unused(self, handler):

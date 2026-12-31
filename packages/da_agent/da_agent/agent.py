@@ -473,6 +473,8 @@ class DocAgent:
         scope = RunScope(question=question if topic is None else topic, memory_text=memory.text)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
         scope.answer_stream = stream
         scope.session_id, scope.shows_tables = session_id, True             # [bong][2026-12-28] DA-031
+        if self.settings.get("collect_tool_texts", False):                  # [bong][2026-12-31] 레시피 시험 (DA-044)
+            scope.tool_texts = result.tool_texts
         scope_token = RUN_SCOPE.set(scope)
         start_time = time.monotonic()
         state:dict | None = None

@@ -17,9 +17,9 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
-from da_core import nfc
-
 from .office_parts import ContentError, xml_text
+# [bong][2026-12-31] 워드 양식과 함께 쓰는 부품은 옮김 (DA-044)
+from .template_parts import CHARACTER, MARKER, TAG, TAG_NAME, apply_edits, copy_info, field_name
 
 __all__ = ["HwpxTemplate"]
 
@@ -29,10 +29,6 @@ __all__ = ["HwpxTemplate"]
 MAX_SECTION_BYTES = 20 * 1024 * 1024                                # 본문 XML 하나의 크기 상한 (압축을 푼 뒤) => 잘못 고른 큰 파일로 멈추지 않게
 SECTION_NAME = re.compile(r"^Contents/section\d+\.xml$")            # 본문 파일 'Contents/section0.xml'
 PREVIEW_NAME = "Preview/PrvText.txt"                                # 탐색기 미리보기용 글 (없을 수도 있음)
-MARKER = re.compile(r"\{\{([^{}\n]{1,30})\}\}")                     # '{{제목}}' · '{{ 제목 }}'
-TAG = re.compile(r"""<(?:[^>"']|"[^"]*"|'[^']*')*>""")              # XML 표시 하나 (따옴표 안의 > 는 끝이 아님)
-TAG_NAME = re.compile(r"^</?((?:\w+:)?)(\w+)")                      # '<hp:run …' → ('hp:', 'run')
-CHARACTER = re.compile(r"&[^;\s]{1,10};|.", re.DOTALL)              # 글자 하나 ('&amp;' 는 한 글자)
 CHAR_PROPERTY = re.compile(r'charPrIDRef="([^"]*)"')                # 조각의 글자 모양 번호
 PAGE_BREAK = re.compile(r'\b(pageBreak|columnBreak)="1"')           # 문단 앞에서 쪽 · 단 나누기
 
@@ -184,7 +180,7 @@ def _paragraph_edits(paragraph:_Paragraph, values:dict)->list:
 
     edits:list = []
     for match in matches:
-        lines = values.get(_field_name(match), "").split("\n")
+        lines = values.get(field_name(match), "").split("\n")
         letters = paragraph.letters[match.start():match.end()]
         is_alone = text.strip() == match.group(0)                   # 문단에 이 칸만 있는지
 
@@ -207,23 +203,6 @@ def _paragraph_edits(paragraph:_Paragraph, values:dict)->list:
     for start, end in paragraph.layout_spans:
         edits.append((start, end, ""))
     return edits
-
-
-# '{{ 제목 }}' 찾은 것 → '제목'
-def _field_name(match)->str:
-    return nfc(match.group(1).strip())
-
-
-# 바꿀 자리들을 앞에서부터 한 번에 바꿈 => 넣은 글 속에 '{{…}}' 가 있어도 다시 채우지 않음
-def _apply_edits(xml:str, edits:list)->str:
-    parts:list = []
-    position:int = 0
-    for start, end, new_text in sorted(edits, key=lambda edit: (edit[0], edit[1])):
-        parts.append(xml[position:start])
-        parts.append(new_text)
-        position = end
-    parts.append(xml[position:])
-    return "".join(parts)
 
 
 #######################################################################################################
@@ -274,7 +253,7 @@ class HwpxTemplate:
             found:list = []                   # [(자리, 이름)] — 표 칸 안의 문단이 바깥 문단보다 먼저 끝나므로 자리로 다시 세움
             for paragraph in paragraphs:
                 for match in MARKER.finditer(paragraph.text()):
-                    found.append((paragraph.letters[match.start()].start, _field_name(match)))
+                    found.append((paragraph.letters[match.start()].start, field_name(match)))
             for start, name in sorted(found):
                 if name != "" and name not in fields:
                     fields.append(name)
@@ -295,16 +274,12 @@ class HwpxTemplate:
                     edits:list = []
                     for paragraph in paragraphs:
                         edits.extend(_paragraph_edits(paragraph=paragraph, values=values))
-                    new_content = _apply_edits(xml=xml, edits=edits).encode("utf-8")
+                    new_content = apply_edits(xml=xml, edits=edits).encode("utf-8")
                 elif info.filename == PREVIEW_NAME:
                     new_content = self._preview(content=content, values=values)
 
                 # 순서 · 날짜 · 압축 방법은 원본 그대로 (mimetype 은 맨 앞에 압축하지 않은 채 있어야 함)
-                new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
-                new_info.compress_type = info.compress_type
-                new_info.external_attr = info.external_attr
-                new_info.create_system = info.create_system
-                archive.writestr(new_info, new_content)
+                archive.writestr(copy_info(info), new_content)
         return buffer.getvalue()
 
     # 미리보기 글의 칸도 채움 => 탐색기 미리보기에 '{{제목}}' 이 남지 않게 (읽을 수 없는 모양이면 그대로 둠)
@@ -315,5 +290,5 @@ class HwpxTemplate:
             return content
 
         def fill_one(match)->str:
-            return values.get(_field_name(match), "").replace("\n", "\r\n")
+            return values.get(field_name(match), "").replace("\n", "\r\n")
         return MARKER.sub(fill_one, text).encode("utf-8")

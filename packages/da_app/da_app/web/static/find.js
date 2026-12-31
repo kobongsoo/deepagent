@@ -26,7 +26,8 @@ let previewUrls = [];                   // 만든 그림 주소 (다음 결과 �
 
 const $ = function (id) { return document.getElementById(id); };
 const tabButtons = Array.from(document.querySelectorAll(".tab"));
-const views = { chat: $("view-chat"), find: $("view-find"), index: $("view-index"), compare: $("view-compare") };      // [bong][2026-12-25] 비교 (DA-027)
+const views = { chat: $("view-chat"), find: $("view-find"), index: $("view-index"), compare: $("view-compare"),      // [bong][2026-12-25] 비교 (DA-027)
+                recipe: $("view-recipe") };                       // [bong][2026-12-31] 레시피 (DA-044)
 
 
 //----------------------------------------------------------------------
@@ -82,7 +83,9 @@ function showTab(name) {
   closeEvidence();
   $("evidence").hidden = name === "compare";              // [bong][2026-12-25] 비교는 근거 칸을 쓰지 않아 넓게 (DA-027)
   document.querySelector(".layout").classList.toggle("wide", name === "compare");
+  $("evidence-title").textContent = name === "recipe" ? "결과물" : "근거";       // [bong][2026-12-31] DA-044
   if (name === "chat") return;
+  if (name === "recipe") { openRecipeTab(); return; }    // [bong][2026-12-31] DA-044
   if (name === "compare") { loadCompare(); return; }
   evidenceBody.replaceChildren(make("p", "muted", "결과를 누르면 여기에 원문 조각이나 재생 화면이 보입니다."));
   loadStatus();

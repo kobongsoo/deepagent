@@ -28,6 +28,7 @@ from starlette.staticfiles import StaticFiles
 
 from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
 from .compare import compare_routes                    # [bong][2026-12-25] DA-027
+from .recipe_desk import recipe_routes                 # [bong][2026-12-31] DA-044
 from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
 from .session import WebHub
 
@@ -120,9 +121,10 @@ async def _forbidden(scope, receive, send, text:str):
 # -in : read_evidence = 근거 하나(dict) → 화면에 보일 값(dict) 을 돌려주는 코루틴 함수
 # [bong][2026-12-24] -option : desk = MediaDesk (찾기 · 색인 탭, DA-024). None 이면 그 길을 만들지 않음 => 화면은 탭을 숨김
 # [bong][2026-12-25] -option : compare_desk = CompareDesk (비교 탭, DA-027). None 이면 탭을 숨김
+# [bong][2026-12-31] -option : recipe_desk = RecipeDesk (레시피 탭, DA-044). None 이면 탭을 숨김
 # -out: ASGI 앱 (GuardMiddleware 로 감싼 Starlette)
 #----------------------------------------------------------------------
-def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None):
+def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None):
 
     #------------------------------------------------------------------
     # GET / — 화면
@@ -164,6 +166,10 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         recipe_name = body.get("recipe", "")
         if not isinstance(recipe_name, str):
             return JSONResponse({"error": "recipe 는 글이어야 합니다"}, status_code=400)
+        # [bong][2026-12-31] '…레시피 만들어줘' => 바로 답하지 않고 [레시피] 탭으로 갈지 물음 (DA-044). plain = 그냥 질문으로 보냄
+        is_asked = recipe_name == "" and body.get("plain") is not True
+        if is_asked and recipe_desk is not None and recipe_desk.is_make_request(question):
+            return JSONResponse({"suggest": "recipe"})
         run_id, error = hub.start_ask(tab=tab, question=question, recipe_name=recipe_name)
         if error:
             status_code = 409 if tab.is_busy() else 400   # 409 = 앞 질문에 답하는 중
@@ -282,6 +288,8 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         routes += media_routes(desk=desk, read_json=_read_json)
     if compare_desk is not None:                        # [bong][2026-12-25] DA-027
         routes += compare_routes(desk=compare_desk, read_json=_read_json)
+    if recipe_desk is not None:                         # [bong][2026-12-31] DA-044
+        routes += recipe_routes(desk=recipe_desk, read_json=_read_json)
     starlette_app = Starlette(routes=routes)
     return GuardMiddleware(app=starlette_app, token=token)
 

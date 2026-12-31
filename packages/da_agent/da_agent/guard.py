@@ -753,6 +753,9 @@ class RunGuard(AgentMiddleware):
             record.volume = scope.volume_notes.pop(approval_key(name=name, args=args), {})      # 물어서 허락받은 호출이면 그 판정
         record.extraction = scope.take_extraction()                 # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 개수 (DA-031)
         scope.tool_calls.append(record)
+        is_reading = spec is not None and spec.side_effect == "read"
+        if scope.tool_texts is not None and is_reading and is_ok and isinstance(result, ToolMessage):       # [bong][2026-12-31] 레시피 시험 (DA-044)
+            scope.tool_texts.append(str(result.content))
         for degraded_name in scope.take_new_degraded():      # [bong][2026-12-25] 검색 서버가 안 되면 답이 다 되기 전에 바로 알림
             self.notify(f'       {degraded_line(degraded_name)}')
         self.notify(f'       → {name} {"완료" if is_ok else "실패"} · {elapsed_sec:.1f}초')

@@ -21,10 +21,11 @@ from da_web_form import has_login_file, has_steps_file
 from ..memory_file import find_secret_lines
 from ..policy import is_tool_blocked
 from ..registry import block_infos
+from .recipe_files import find_form, is_made_recipe, needs_form, read_test_state              # [bong][2026-12-31] DA-044
 
 __all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "open_read_only_recipe",
            "parse_recipe",
-           "recipe_question", "recipe_settings", "write_tools", "WEB_FORM_TOOL", "APP_RECIPE_TOOL"]
+           "recipe_question", "maker_settings", "recipe_settings", "write_tools", "WEB_FORM_TOOL", "APP_RECIPE_TOOL"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -59,6 +60,11 @@ class Recipe:
     error:str = ""                      # 읽지 못한 까닭 ('' 이면 정상)
     is_web_form:bool = False            # [bong][2026-12-25] 화면단계.yaml 이 있거나 fill_web_form 을 적음 (DA-026)
     has_login:bool = False              # [bong][2026-12-25] 로그인.yaml 이 있음 (내용은 읽지 않음)
+    test_state:str = ""                 # [bong][2026-12-31] '시험 통과 (2026-12-31)' · '시험 안 함' … (DA-044)
+    form_path:str = ""                  # [bong][2026-12-31] 레시피 폴더의 양식 파일 ('' 이면 없음, DA-044)
+    form_required:list[str] = field(default_factory=list)          # 그 양식의 필수 칸
+    is_made:bool = False                # 만들기로 생긴 레시피 => 자기 양식만 보임 (설정에 등록된 양식은 안 보임)
+    is_form_missing:bool = False        # 양식을 쓰는 레시피인데 양식 파일이 없어짐
     is_app_recipe:bool = False          # [bong][2026-12-25] 프로그램단계.yaml 이 있거나 run_app_steps 를 적음 (DA-029)
 
 
@@ -70,6 +76,34 @@ def recipe_settings(config:dict)->dict:
     if type(section["max_bytes"]) is not int or section["max_bytes"] < 1:
         raise RecipeError(f'[recipes].max_bytes 는 1 이상의 정수여야 함:{section["max_bytes"]!r}')
     return section
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] 레시피 자동 만들기 · 시험 설정 (DA-044) -out: settings:dict (값의 모양이 틀리면 RecipeError)
+#----------------------------------------------------------------------
+MAKER_DEFAULTS = {"enabled": False, "max_trials": 3, "max_samples": 5, "time_limit_sec": 900, "keep_days": 7,
+                  "template_dir": "~/deepagent/템플릿", "template_max_mb": 20}
+MAKER_LIMITS = {"max_trials": (1, 5), "max_samples": (3, 8), "time_limit_sec": (60, 7200), "keep_days": (1, 365), "template_max_mb": (1, 100)}
+
+
+def maker_settings(config:dict)->dict:
+    section = config.get("recipes", {}).get("make", {})
+    if not isinstance(section, dict):
+        raise RecipeError("[recipes.make] 는 '이름 = 값' 모양이어야 함")
+    unknown = [name for name in section if name not in MAKER_DEFAULTS]
+    if len(unknown) > 0:
+        raise RecipeError(f'[recipes.make] 에 모르는 설정:{", ".join(unknown)}')
+    settings = {**MAKER_DEFAULTS, **section}
+    if type(settings["enabled"]) is not bool:
+        raise RecipeError(f'[recipes.make].enabled 는 true 나 false 여야 함:{settings["enabled"]!r}')
+    for name, (lowest, highest) in MAKER_LIMITS.items():
+        if type(settings[name]) is not int or not lowest <= settings[name] <= highest:
+            raise RecipeError(f'[recipes.make].{name} 는 {lowest} ~ {highest} 의 정수여야 함:{settings[name]!r}')
+    template_dir = settings["template_dir"]
+    if not isinstance(template_dir, str) or not os.path.isabs(os.path.expanduser(template_dir)):
+        raise RecipeError(f'[recipes.make].template_dir 는 절대경로나 ~ 로 적어야 함:{template_dir!r}')
+    settings["template_dir"] = os.path.normpath(os.path.expanduser(template_dir))
+    return settings
 
 
 #----------------------------------------------------------------------
@@ -159,6 +193,11 @@ def _read_recipe(name:str, path:str, max_bytes:int)->Recipe:
         recipe.is_app_recipe = has_app_steps_file(folder) or APP_RECIPE_TOOL in recipe.allowed_tools
         if recipe.is_app_recipe:
             recipe.is_web_form = False
+        # [bong][2026-12-31] 시험 상태와 레시피의 양식 (DA-044 FR-022 · FR-045)
+        recipe.test_state = read_test_state(folder=folder, sha=recipe.sha)
+        recipe.form_path, recipe.form_required = find_form(folder)
+        recipe.is_made = is_made_recipe(folder)
+        recipe.is_form_missing = recipe.form_path == "" and needs_form(folder)
         return recipe
     except RecipeError as e:
         return Recipe(name=name, path=path, error=str(e))
@@ -206,6 +245,8 @@ def check_tools(config:dict, recipe:Recipe):
     # [bong][2026-12-25] 화면 레시피는 에이전트가 돌리지 않음 => 모델 · 예약으로 가는 길은 모두 여기서 막힘 (DA-026 FR-026). 웹 화면은 web/web_form.py 로 따로
     if recipe.is_web_form:
         raise RecipeError(f'{recipe.name} 은(는) 화면 레시피라 사람이 직접 시작할 때만 됩니다 (웹 화면이나 터미널): deepagent recipe run {recipe.name} "하고 싶은 말"')
+    if recipe.is_form_missing:                          # [bong][2026-12-31] 양식 없이 비슷한 문서를 만들지 않게 (DA-044)
+        raise RecipeError(f'{recipe.name} 레시피의 양식 파일(양식.hwpx · 양식.docx)이 없습니다: {os.path.dirname(recipe.path)}')
     known = _tool_effects(config)
     for name in recipe.allowed_tools:
         if name in known:

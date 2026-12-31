@@ -101,6 +101,10 @@ class RunScope:
     branches:list = field(default_factory=list)
     adoption:object | None = None
 
+    # [bong][2026-12-31] 읽기 도구가 돌려준 글 (레시피 시험 때만 모음, None 이면 모으지 않음, DA-044)
+    # => hits 에는 파일에서 바로 연 글(read_document)이 없어, 결과물의 값이 근거에 있는지 볼 수 없음
+    tool_texts:list[str] | None = None
+
     # 추출 도구가 남긴 개수 (없으면 {}, 한 번 꺼내면 지움)
     def take_extraction(self)->dict:
         note = self.extraction_note

@@ -376,8 +376,71 @@ button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top
 .compare-table .edited { color: var(--accent); font-weight: 600; }
 .work .compare-table input[type="text"] { width: 100px; padding: 3px 6px; font-size: 13px; }
 
+/* [bong][2026-12-31] 레시피 탭 (DA-044) */
+.maker-steps { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13.5px; color: var(--muted); }
+.maker-steps .now { color: var(--accent); font-weight: 600; }
+.maker-box { margin: 0 0 14px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.maker-field { display: block; margin: 0 0 12px; padding: 0; border: none; font-size: 13.5px; }
+.maker-field > span:first-child, .maker-field > legend { display: block; margin-bottom: 5px; padding: 0; font-weight: 600; }
+.maker-box textarea, .maker-field input[type="text"] {
+  width: 100%; padding: 9px 12px; font: inherit; font-size: 14px; color: var(--text); background: #fff; border: 1px solid var(--line); border-radius: 8px; resize: vertical;
+}
+.maker-box textarea:read-only, .maker-box textarea:disabled, .maker-box input:disabled { color: var(--text); background: var(--bg); opacity: 1; }
+.template-ways label { margin-right: 16px; white-space: nowrap; }
+.template-result { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
+.maker-hint { margin: 6px 0; font-size: 13px; color: var(--warn); }
+.plan-rows { max-height: 420px; margin: 8px 0 12px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+.plan-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; font-size: 13.5px; border-top: 1px solid var(--line); }
+.plan-row:first-child { border-top: none; }
+.plan-row.blank { background: var(--accent-soft); }
+.plan-row.heading .plan-text { font-weight: 600; }
+.plan-state { min-width: 72px; font-size: 12.5px; color: var(--muted); }
+.plan-row.blank .plan-state { color: var(--accent); font-weight: 600; }
+.plan-text { flex: 1 1 240px; min-width: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.plan-text del { color: var(--muted); }
+.plan-place { margin-right: 8px; padding: 1px 7px; font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.work .plan-row input[type="text"] { flex: 0 1 150px; width: auto; padding: 5px 9px; font-size: 13.5px; }
+.plan-warning { flex-basis: 100%; padding-left: 82px; font-size: 12.5px; color: var(--warn); }
+.item-rows { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.item-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
+.work .item-row input[type="text"] { flex: 0 1 280px; width: auto; padding: 6px 10px; }
+.item-required { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; }
+.item-columns { font-size: 13px; }
+.work button.small:not(.hit):not(.look) { padding: 3px 9px; font-size: 13px; }
+.tool-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.work button.chip-remove:not(.hit):not(.look) { padding: 0 3px; color: var(--muted); background: none; border: none; }
+.criteria { margin: 0; padding-left: 20px; }
+.maker-doing { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; padding: 10px 14px; font-size: 14px; background: var(--accent-soft); border-radius: 8px; }
+.maker-doing span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.maker-box h3 { margin: 0 0 8px; }
+.sample-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.sample-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.sample-state { min-width: 62px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.sample-row.pass .sample-state { color: var(--ok); }
+.sample-row.fail .sample-state { color: var(--bad); }
+.sample-row.run .sample-state { color: var(--accent); }
+.sample-row.unknown .sample-state { color: var(--warn); }
+.sample-text { overflow-wrap: anywhere; }
+.sample-reason { margin: 3px 0 0 72px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.step-changes, #try-rows:not(:empty) { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.line-added { color: var(--ok); overflow-wrap: anywhere; }
+.line-removed { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
+.verdict { margin: 0 0 8px; font-weight: 600; }
+.verdict.passed { color: var(--ok); }
+.verdict.failed { color: var(--bad); }
+.verdict.unknown { color: var(--warn); }
+#maker-test-row { margin: 0 0 14px; }
+.maker-try { margin: 12px 0 10px; }
+.suggest-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
 @media (max-width: 900px) {
   .hint { display: none; }
+  /* [bong][2026-12-31] 탭이 다섯 개로 늘어 좁은 창에서 글자가 쪼개지지 않게 (DA-044) */
+  .top { gap: 8px; }
+  .tabs { min-width: 0; overflow-x: auto; }
+  .tab { padding-left: 9px; padding-right: 9px; white-space: nowrap; }
+  .link-state { white-space: nowrap; }
   .layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
   .evidence { border-left: none; border-top: 1px solid var(--line); max-height: 40vh; }
 }

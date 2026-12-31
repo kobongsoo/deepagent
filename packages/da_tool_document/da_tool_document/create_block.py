@@ -12,7 +12,7 @@ from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock, ToolSpec, i
 
 # [bong][2026-12-21] 확장자로 변환기를 고르는 함수 (한글 · 엑셀 추가, DA-009)
 from .office_writer import WRITABLE_EXTENSIONS, ContentError, write_file
-from .template_store import TEMPLATE_EXTENSION, TemplateStore         # [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4)
+from .template_store import TemplateStore         # [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4)
 from .write_file import clean_file_name, resolve_output_dir, save_new_file
 
 __all__ = ["CreateToolBlock"]
@@ -26,7 +26,7 @@ KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑�
 # => 양식을 쓰지 않는 설치에서는 도구 설명 · 인자가 예전과 똑같다 (모델의 도구 고르기가 흔들리지 않게)
 TEMPLATE_GUIDE = """
     template: 정해진 양식으로 쓸 때만 넣는 양식 이름. 사용자가 아래 양식의 문서를 파일로 달라고 하면 그 양식을 쓰고, 아니면 비워 둔다.
-        양식을 쓰면 파일은 .hwpx 이고, content 는 칸마다 '## 칸이름' 줄을 쓰고 그 아래에 그 칸에 들어갈 글만 쓴다.
+        양식을 쓰면 파일은 {extension} 이고, content 는 칸마다 '## 칸이름' 줄을 쓰고 그 아래에 그 칸에 들어갈 글만 쓴다.
         칸 안의 소제목은 '###', 표는 넣을 수 없다.
         사용자가 알려 주지 않은 이름 · 기관 · 담당자 · 붙임 칸은 '## 칸이름' 줄까지 통째로 뺀다. 빠진 칸은 양식에 빈칸으로 남는다.
         쓸 수 있는 양식:
@@ -69,8 +69,11 @@ class CreateToolBlock(ToolBlock):
         name, data, error, note = "", b"", "", ""
         is_template = template.strip() != ""
         extensions = self.extensions
-        if is_template:                             # 양식은 한글 파일뿐 => 확장자를 빼면 .hwpx, 다른 확장자는 거부
-            extensions = [TEMPLATE_EXTENSION]
+        if is_template:                             # 확장자를 빼면 양식의 형식, 다른 확장자는 거부
+            extension = self.templates.extension(template)         # [bong][2026-12-31] 양식과 같은 형식으로만 (DA-044)
+            if extension == "":
+                return "", b"", f"'{nfc(template.strip())}' 양식이 없습니다. 쓸 수 있는 양식: {', '.join(self.templates.names())}", ""
+            extensions = [extension]
         name, error = clean_file_name(file_name=file_name, extensions=extensions)
         if error != "":
             return "", b"", error, ""
@@ -129,8 +132,9 @@ class CreateToolBlock(ToolBlock):
         # [bong][2026-12-25] 등록한 한글 양식 읽기 => 못 쓰는 양식은 그것만 끄고 알림 (DA-009 US4)
         self.templates = TemplateStore(settings=context.settings.get("templates", {}))
         has_templates = len(self.templates.names()) > 0
-        if has_templates and TEMPLATE_EXTENSION not in self.extensions:
-            raise ConfigError(f'[tools.create].templates 를 쓰려면 extensions 에 {TEMPLATE_EXTENSION} 가 있어야 함')
+        for extension in self.templates.extensions():
+            if extension not in self.extensions:
+                raise ConfigError(f'[tools.create].templates 를 쓰려면 extensions 에 {extension} 가 있어야 함')
         for problem in self.templates.problems:
             context.notify(f'[주의] {problem}')
 
@@ -165,7 +169,10 @@ class CreateToolBlock(ToolBlock):
         #==============================================================
         # [bong][2026-12-25] 양식이 있을 때 => 같은 이름의 도구에 template 인자를 더함 (DA-009 US4)
         #==============================================================
-        description = create_document.description + TEMPLATE_GUIDE
+        extension_text = " · ".join(self.templates.extensions())      # 한글 양식만 있으면 예전과 똑같은 글
+        if len(self.templates.extensions()) > 1:
+            extension_text = f'양식과 같은 형식({extension_text})'
+        description = create_document.description + TEMPLATE_GUIDE.replace("{extension}", extension_text)
         for line in self.templates.lines():
             description += f'        - {line}\n'
 

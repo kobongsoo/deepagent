@@ -95,6 +95,12 @@ def _make_parser()->argparse.ArgumentParser:
     recipe_commands.add_parser("list", parents=[common], help="레시피 목록")
     recipe_show_parser = recipe_commands.add_parser("show", parents=[common], help="레시피 파일 보기")
     recipe_show_parser.add_argument("name", help="레시피 이름")
+    # [bong][2026-12-31] 레시피 만들기 · 시험 (DA-044)
+    recipe_make_parser = recipe_commands.add_parser("make", parents=[common], help="말로 레시피 만들기 → 시험 → 등록 ([recipes.make].enabled)")
+    recipe_make_parser.add_argument("text", help='하고 싶은 일 (예: "출장 결과보고 초안 쓰는 레시피 만들어줘")')
+    recipe_make_parser.add_argument("--template", default="", help="문서 템플릿: 등록된 양식 · 내 템플릿 이름이나 문서 경로")
+    recipe_test_parser = recipe_commands.add_parser("test", parents=[common], help="있는 레시피가 맞게 도는지 시험 (고치지 않음)")
+    recipe_test_parser.add_argument("name", help="레시피 이름")
     recipe_run_parser = recipe_commands.add_parser("run", parents=[common], help="레시피 실행")
     recipe_run_parser.add_argument("name", help="레시피 이름")
     recipe_run_parser.add_argument("extra", nargs="?", default="", help='덧붙일 말 (예: "건강지원")')
@@ -145,7 +151,8 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--volume", action="store_true", help="대량 열람 · 근무 시간 밖 열람을 확인한 실행만")      # [bong][2026-12-29] DA-036
     history_parser.add_argument("--hook", action="store_true", help="관리자가 정한 검사(훅)가 거부 · 물어봄 · 실패를 낸 실행만")      # [bong][2026-12-30] DA-037
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
-    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse", "acl_check"],
+    history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse", "acl_check",
+                                                                  "recipe_make", "recipe_test"],         # [bong][2026-12-31] DA-044
                                 help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029), parse 면 파싱 보기만 (DA-032), acl_check 면 권한 진단만 (DA-033)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
@@ -595,13 +602,34 @@ class Commands:
                     run_web_recipe(config=self.config, recipe=recipe, text=extra, recorder=self._make_recorder(), notify=self.notify)
                     return None, ""
                 return self._open_recipe(name), extra
+            elif action == "make" and name != "":       # [bong][2026-12-31] DA-044
+                self._make_recipe(text=f'{name} {extra}'.strip())
+            elif action == "test" and name != "" and extra == "":
+                from .recipe_make_cli import run_test
+                run_test(config=self.config, name=name, recorder=self._make_recorder(), run_async=self._run)
             elif action == "save" and name != "" and extra == "":
                 save_last_as_recipe(config=self.config, name=name, last=last, read_yes=_read_yes)
             else:
-                print("이렇게 쓰세요: /recipe list · /recipe run 이름 [덧붙일 말] · /recipe save 이름 (이름에 빈칸은 안 됨)", file=sys.stderr)
+                print("이렇게 쓰세요: /recipe list · /recipe run 이름 [덧붙일 말] · /recipe save 이름 · /recipe make 하고 싶은 일 · /recipe test 이름 (이름에 빈칸은 안 됨)", file=sys.stderr)
         except RecipeError as e:
             print(f'[error]{e}', file=sys.stderr)
         return None, ""
+
+    # [bong][2026-12-31] chat 안에서 레시피 만들기 (DA-044) => 안 되면 까닭만 알리고 대화는 이어감
+    def _make_recipe(self, text:str):
+        from .recipe_make_cli import run_make
+        try:
+            run_make(config=self.config, text=text, template="", recorder=self._make_recorder(), run_async=self._run)
+        except (RecipeError, PortError, ConfigError) as e:
+            print(f'[error]{e}', file=sys.stderr)
+
+    # [bong][2026-12-31] '…레시피 만들어줘' 라고 하면 만들지 먼저 물음 (FR-006). 꺼져 있거나 아니라고 하면 False => 보통 질문으로
+    def _wants_new_recipe(self, question:str)->bool:
+        from .recipe_make_cli import looks_like_make_request
+        from .recipes.store import maker_settings
+        if not maker_settings(self.config)["enabled"] or not sys.stdin.isatty() or not looks_like_make_request(question):
+            return False
+        return _read_yes("레시피를 만들어 시험해 볼까요? 아니면 보통 질문으로 답합니다 [y/N] ")
 
     def chat(self)->int:
         # [bong][2026-12-23] 윈도우 파이썬에는 readline 이 없음 (윈도우 콘솔은 화살표 · 지난 입력을 스스로 처리)
@@ -650,6 +678,9 @@ class Commands:
             elif question.startswith("/"):              # [bong][2026-12-19] 명령은 모델에 보내지 않는다 (DA-005)
                 if self._run_slash_command(question):
                     continue
+            elif self._wants_new_recipe(question):      # [bong][2026-12-31] DA-044
+                self._make_recipe(text=question)
+                continue
 
             # 문서중앙화 글을 읽은 연결이 끝났거나 바뀌었으면, 그 글이 남은 대화를 버리고 새로 시작 (DA-006 2.5)
             # => 명령으로 끊었든, 커넥터 화면에서 끊었든, 시간이 다 됐든 모두 걸리게 질문하기 바로 앞에서 본다
@@ -1030,11 +1061,13 @@ class Commands:
 
         from .app import view_groups
         from .compare_setup import compare_settings
-        from .web import CompareDesk, MediaDesk, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
+        from .recipes.store import maker_settings
+        from .web import CompareDesk, MediaDesk, RecipeDesk, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
         compare_settings(self.config)                   # [bong][2026-12-25] 틀린 값이면 서버를 띄우기 전에 알림 (DA-027)
+        maker_settings(self.config)                     # [bong][2026-12-31] 위와 같음 (DA-044)
         if self.args.port is not None:
             refuse_locked_argument(config=self.config, full_key="web.port", argument="--port")       # [bong][2026-12-23] DA-014
         host = settings["host"]
@@ -1060,7 +1093,9 @@ class Commands:
             hub.recipes = WebRecipes(config=self.config, make_agent=make_recipe_agent)
             read_evidence = make_evidence_reader(doc_search=self.app.retriever, groups=groups)
             compare_desk = CompareDesk(config=self.config, recorder=hub.recorder)       # [bong][2026-12-25] 비교 탭 (DA-027)
-            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk)
+            recipe_desk = RecipeDesk(config=self.config, recorder=hub.recorder, parser=self.app.parser, model_slots=hub.agent.model_slots)     # [bong][2026-12-31] 레시피 탭 (DA-044)
+            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk,
+                                    recipe_desk=recipe_desk)
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
                                            lifespan="off", timeout_graceful_shutdown=2)
             # Ctrl+C 를 받으면 화면 연결부터 닫게 (열린 SSE 를 기다리다 오류 글이 남지 않게)
@@ -1086,6 +1121,7 @@ class Commands:
                 webbrowser.open(url)
             await task
             await compare_desk.aclose()
+            await recipe_desk.aclose()                  # [bong][2026-12-31] 돌던 시험을 멈추고 올린 문서를 지움 (DA-044)
             if desk.is_indexing():                      # [bong][2026-12-24] DA-024
                 print("색인하던 파일까지만 끝내고 닫습니다…", file=sys.stderr, flush=True)
             await desk.aclose()
@@ -1271,6 +1307,12 @@ def _main(args)->int:
         if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
             return _schedule_admin(config=config, args=args)
         tracing_before = _disable_tracing(config)
+        if args.command == "recipe" and args.recipe_command == "make":     # [bong][2026-12-31] DA-044
+            from .recipe_make_cli import run_make
+            return run_make(config=config, text=args.text, template=args.template, recorder=_make_recorder(config))
+        if args.command == "recipe" and args.recipe_command == "test":     # [bong][2026-12-31] DA-044
+            from .recipe_make_cli import run_test
+            return run_test(config=config, name=args.name, recorder=_make_recorder(config), as_json=args.json)
         if args.command == "recipe" and args.recipe_command != "run":      # [bong][2026-12-23] 파일만 봄 (DA-013)
             return run_recipe_files(config=config, args=args)
         if args.command == "recipe":                    # [bong][2026-12-25] 화면 레시피는 문서 DB · 에이전트 없이 따로 돎 (DA-026)

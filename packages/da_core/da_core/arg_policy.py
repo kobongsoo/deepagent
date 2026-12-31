@@ -28,7 +28,7 @@ CONSTRAINED_TOOLS = {"create_document": ["mode", "extensions", "max_chars"],
 VIOLATION_NAMES = {"extensions": "확장자", "max_chars": "글자 수", "folder_prefix": "폴더"}      # 어긴 제약 → 화면 글
 POLICY_LINE_START = "[정책] "
 EXTENSION = re.compile(r"\.[a-z0-9]{1,5}")
-TEMPLATE_EXTENSION = ".hwpx"                            # 양식으로 만드는 파일은 늘 한글 파일
+TEMPLATE_EXTENSION = ".hwpx"                            # 양식마다의 형식을 넘겨받지 못했을 때 (예전 부르는 쪽)
 DEFAULT_FOLDER = "내 폴더"                               # mpower_save 의 folder 를 빼면 쓰는 값
 # mpower_save 가 저장하기 전에 빼는 근거 번호 (da_tool_mpower/save_block.py 의 것과 같은지 시험이 확인)
 SOURCE_NUMBER = re.compile(r"[ \t]*\[m_[0-9a-f]{16}\]")
@@ -42,6 +42,8 @@ class ArgConstraint:
     extensions:list[str] | None = None                  # ['.hwpx', '.docx']
     max_chars:int | None = None                         # 20000
     folder_prefix:list[str] | None = None               # ['내 폴더/보고서'] (mpower_save 만)
+    # [bong][2026-12-31] 양식 이름 → 형식 {'공문': '.hwpx', '보고서': '.docx'} (에이전트를 만들 때 채움, DA-044)
+    template_extensions:dict[str, str] | None = None
     default_extension:str = ""                          # 이름에 확장자가 없을 때 도구가 붙이는 값 (에이전트를 만들 때 채움)
 
 
@@ -149,8 +151,11 @@ def saved_extension(constraint:ArgConstraint, args:dict)->str:
         return constraint.default_extension if extension == "" else extension
     if EXTENSION.fullmatch(extension) is not None:
         return extension
-    if constraint.tool == "create_document" and str(args.get("template") or "").strip() != "":
-        return TEMPLATE_EXTENSION
+    template = nfc(str(args.get("template") or "").strip())
+    if constraint.tool == "create_document" and template != "":
+        if constraint.template_extensions is None:
+            return TEMPLATE_EXTENSION
+        return constraint.template_extensions.get(template, "")         # 모르는 양식이면 '' => 확장자 제약이 있으면 거부됨
     return constraint.default_extension
 
 

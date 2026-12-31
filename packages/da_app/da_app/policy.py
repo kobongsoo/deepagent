@@ -17,7 +17,7 @@ import sys
 import tomllib
 from dataclasses import asdict, dataclass, field, replace
 
-from da_core import CONSTRAINED_TOOLS, ConfigError, canonical_path, constraint_text, is_same_or_under, parse_constraints
+from da_core import CONSTRAINED_TOOLS, ConfigError, canonical_path, constraint_text, is_same_or_under, nfc, parse_constraints
 
 __all__ = ["POLICY_KEY", "STANDARD_BLOCKS", "PolicyReport", "PolicyFile", "default_policy_path", "read_policy", "known_values",
            "apply_policy", "policy_report", "locked_mark", "check_output_dir", "is_tool_blocked", "refuse_locked_argument",
@@ -530,9 +530,17 @@ def arg_constraints(config:dict)->dict:
         is_create = name in enabled and "create" in _effective_names(name=name, tool_config=tool_config)
         if is_create and _is_text_list(extensions) and len(extensions) > 0:
             default_extensions["create_document"] = extensions[0].lower()
+    template_extensions:dict = {}                           # [bong][2026-12-31] 양식마다의 형식 (DA-044)
+    for name, tool_config in _tool_sections(config):
+        templates = tool_config.get("templates")
+        if name not in enabled or not isinstance(templates, dict):
+            continue
+        for template_name, setting in templates.items():
+            if isinstance(setting, dict) and isinstance(setting.get("file"), str):
+                template_extensions[nfc(template_name.strip())] = os.path.splitext(setting["file"].strip())[1].lower()
     result:dict = {}
     for tool, constraint in report.arg_constraints.items():
-        result[tool] = replace(constraint, default_extension=default_extensions[tool])
+        result[tool] = replace(constraint, default_extension=default_extensions[tool], template_extensions=template_extensions)
     return result
 
 

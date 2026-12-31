@@ -218,6 +218,10 @@ class FileFinder:
         written = nfc(os.path.normpath(path_text)).casefold()
         return any(is_same_or_under(path=written, parent=nfc(os.path.normpath(root)).casefold()) for root in self.read_roots)
 
+    # [bong][2026-12-31] 읽어도 되는 폴더인지 => 레시피 템플릿을 폴더 위치로 고를 때 (DA-044 FR-042). 링크를 푼 실제 자리로 봄
+    def is_allowed_folder(self, path:str)->bool:
+        return self._is_allowed(canonical_path(path)) and os.path.isdir(path)
+
     def _is_allowed(self, canonical:str)->bool:
         return any(is_same_or_under(path=canonical, parent=root) for root in self.canonical_roots)
 

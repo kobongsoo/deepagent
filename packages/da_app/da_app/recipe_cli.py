@@ -36,6 +36,8 @@ def format_recipes(config:dict)->str:
         if recipe.is_app_recipe:                        # [bong][2026-12-25] DA-029
             write_text = " · 컴퓨터 프로그램을 다룸 (보내지 않음, 사람이 터미널에서 시작할 때만)"
         lines.append(f'{recipe.name}  {recipe.description}\n    도구: {", ".join(recipe.allowed_tools)}{write_text}')
+        if not recipe.is_web_form and not recipe.is_app_recipe:       # [bong][2026-12-31] 시험 상태 (DA-044 FR-022)
+            lines.append(f'    시험: {recipe.test_state}')
         for notice in recipe.notices:
             lines.append(f'    주의: {notice}')
         if recipe.has_login:                            # [bong][2026-12-25] DA-026
@@ -58,7 +60,7 @@ def run_recipe_files(config:dict, args)->int:
         if args.recipe_command == "list":
             if args.json:
                 rows = [{"name": recipe.name, "description": recipe.description, "allowed_tools": recipe.allowed_tools, "path": recipe.path,
-                         "sha": recipe.sha, "error": recipe.error} for recipe in list_recipes(config)]
+                         "sha": recipe.sha, "error": recipe.error, "test": recipe.test_state} for recipe in list_recipes(config)]
                 print(json.dumps(rows, ensure_ascii=False, indent=2))
             else:
                 print(format_recipes(config))
