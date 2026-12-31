@@ -435,6 +435,8 @@ class AgentResult(BaseModel):
     # [bong][2027-01-01] 화면에만 보이는 값 (답을 흘려 보낼 때만, 기록 · JSON 에는 넣지 않음, DA-019 FR-011)
     first_text_sec:float | None = Field(default=None, exclude=True)      # 최종 답의 첫 글자가 보이기까지 (TTFS, 검색 시간 포함)
     tokens_per_sec:float | None = Field(default=None, exclude=True)      # 최종 답을 쓴 속도 (TPS)
+    cited_pieces:list[dict] = Field(default=[], exclude=True)            # [bong][2027-01-01] 답이 본 조각들 => 웹의 근거 칸 (DA-010 FR-024)
+    saved_files:list[dict] = Field(default=[], exclude=True)             # [bong][2027-01-01] 이 질문에서 저장한 파일들 => 웹의 [열기] · [미리보기] (DA-010 FR-026)
     model:str = Field(default="", exclude=True)                          # 최종 답을 쓴 모델 (서버가 알려 준 이름)
     revised:bool = False                        # [bong][2026-12-21] 근거로 답을 고쳐 썼는지 (DA-001 T020b)
     draft_answer:str = ""                       # [bong][2026-12-21] 고치기 전 초안 (고쳐 쓰지 않았으면 '')

@@ -9,7 +9,7 @@ import re
 
 from langchain_core.tools import tool      # pip install langchain-core
 
-from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock, ToolSpec, is_hidden_character, nfc
+from da_core import BlockContext, BlockInfo, ConfigError, ToolBlock, ToolSpec, current_scope, is_hidden_character, nfc
 
 # [bong][2026-12-21] 확장자로 변환기를 고르는 함수 (한글 · 엑셀 추가, DA-009)
 from .office_writer import WRITABLE_EXTENSIONS, ContentError, write_file
@@ -212,6 +212,9 @@ class CreateToolBlock(ToolBlock):
                 return f'오류: 저장하지 못했습니다. {e.strerror} — 저장했다고 말하지 마세요.'
             # [bong][2026-12-19] 모델이 경로를 틀리게 말한 일이 있어, 실제 경로는 프로그램이 직접 보여 줌
             context.notify(f'[저장] {nfc(path)}')
+            # [bong][2027-01-01] 웹 답 아래의 [열기] · [미리보기] (DA-010 FR-026) => 양식을 채운 파일은 글과 모양이 달라 글을 넘기지 않음
+            saved_text = strip_citations(content)[0] if self.strips_citations else content
+            current_scope().add_saved_file(path=path, text="" if template.strip() != "" else saved_text)
             return f'저장했습니다: {nfc(path)} — 색인은 하지 않았습니다. 사용자에게 저장한 경로를 알려 주세요.'
 
         @tool

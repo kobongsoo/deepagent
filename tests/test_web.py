@@ -6,6 +6,8 @@
 #----------------------------------------------------------------------
 import asyncio
 import json
+import glob
+import hashlib
 import os
 import re
 import socket
@@ -17,11 +19,11 @@ from langchain_core.messages import AIMessage
 
 from da_agent import DocAgent
 from da_app.registry import load_blocks
-from da_app.web import (STATIC_DIR, WebHub, build_web_app, find_free_port, is_allowed_host, make_evidence_reader,
+from da_app.web import (STATIC_DIR, SavedFileError, SavedFiles, WebHub, build_web_app, find_free_port, is_allowed_host, make_evidence_reader,
                         make_routed_notify, progress_kind, section_snippet, web_settings)
 from da_app.web.recipes import WebRecipes                # [bong][2026-12-24] DA-013 2단계
 from da_app.web.session import CURRENT_TAB
-from da_core import AgentResult, ConfigError, Evidence, canonical_path
+from da_core import AgentResult, ConfigError, Evidence, FileText, PortError, canonical_path, file_stamp
 from da_index import Indexer
 from da_retrieve import Retriever
 from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, WriteToolBlock, call, scripted
@@ -347,6 +349,40 @@ async def test_evidence_kinds(setup):
     assert shown["text"] == "" and "열 수 없습니다" in shown["note"]
 
 
+# [bong][2027-01-01] 같은 문서의 여러 조각 중 답이 본 것을, 누른 답마다 (FR-024)
+async def test_evidence_shows_pieces_the_answer_used(setup):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    doc_id = list(setup.store.documents)[0]
+    read_evidence = make_evidence_reader(doc_search=setup.retriever, groups=["all"])
+    known = {"doc_id": doc_id, "title": "규정", "section_path": "부 칙"}
+    piece = {"doc_id": doc_id, "section_path": "2. 지원기준", "page": None, "text": "| 조부모 사망 | 3 |"}
+    shown = await read_evidence({**known, "pieces": [piece]})
+    assert shown["pieces"] == [{"section_path": "2. 지원기준", "page": None, "text": "| 조부모 사망 | 3 |"}] and shown["section_path"] == ""
+    # 권한이 없어졌으면 들고 있던 조각도 안 보임
+    other_groups = make_evidence_reader(doc_search=setup.retriever, groups=["인사팀"])
+    shown = await other_groups({**known, "pieces": [piece]})
+    assert "pieces" not in shown and shown["text"] == ""
+
+    hub = setup.hub()
+    answers = [AgentResult(session_id="s1", run_id="x", answer=f'답 [{doc_id}]', evidence=[Evidence(doc_id=doc_id)], cited_pieces=[{**piece, "text": text}])
+               for text in ("첫 조각", "둘째 조각")]
+
+    async def ask(**options):
+        return answers.pop(0)
+    hub.agent.ask = ask
+    async with RunningServer(hub, read_evidence=read_evidence) as running, httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN}) as client:
+        tab = hub.new_tab()
+        runs = []
+        for _ in range(2):
+            runs.append(hub.start_ask(tab=tab, question="질문")[0])
+            data = (await collect(tab, until="answer"))[-1]["data"]
+            assert "cited_pieces" not in data
+        for run, text in zip(runs, ("첫 조각", "둘째 조각")):
+            shown = (await client.get(f'/api/sessions/{tab.tab_id}/evidence/{doc_id}?run={run}')).json()
+            assert [one["text"] for one in shown["pieces"]] == [text]
+        assert "pieces" not in (await client.get(f'/api/sessions/{tab.tab_id}/evidence/{doc_id}?run=없음')).json()
+
+
 def test_section_snippet_finds_section():
     text = "머리말\n" + "가" * 300 + "\n## 3. 숙박비\n숙박비는 7만원\n" + "나" * 3000
     snippet = section_snippet(text=text, section_path="출장비 > 3. 숙박비")
@@ -526,6 +562,70 @@ async def test_http_evidence_only_from_this_tab(setup):
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-01] 저장한 문서 열기 · 미리보기 (FR-026)
+#----------------------------------------------------------------------
+# 실제 저장 도구로 저장 → 승인 → 답에 파일 번호 → 미리보기 · 열기
+async def test_saved_file_open_and_preview(setup, tmp_path):
+    folder = f'{setup.root}/저장'
+    config = {"enabled": ["create"], "create": {"block": "da_tool_document:CreateToolBlock", "output_dir": folder}}
+    hub = setup.hub()
+    blocks = load_blocks(tools_config=config, ports={}, groups=["all"], index_groups=["all"], notify=setup.notify)
+    model = scripted(call("create_document", file_name="안내.docx", content="# 안내\n\n| 가 | 나 |\n|---|---|\n| 1 | 2 |"), AIMessage(content="저장했습니다"))
+    hub.agent = DocAgent(model=model, blocks=blocks, settings=SETTINGS, notify=setup.notify, approver=hub.approve)
+    opened:list = []
+
+    class Parser:
+        async def read_text(self, path, timeout_sec, max_ocr_pages):
+            return FileText(text="# 고친 글", warnings=[])
+    hub.saved_files = SavedFiles(parser=Parser(), opener=opened.append)
+    async with RunningServer(hub) as running, httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN}) as client:
+        tab, other = hub.new_tab(), hub.new_tab()
+        hub.start_ask(tab=tab, question="안내.docx 로 저장해줘")
+        approval = (await collect(tab, until="approval"))[-1]["data"]["id"]
+        assert (await client.post(f'/api/approvals/{approval}', json={"decision": "approve"})).status_code == 204
+        data = (await collect(tab, until="answer"))[-1]["data"]
+        assert data["saved_files"] == [{"number": 1, "name": "안내.docx", "folder": folder}]
+
+        base = f'/api/sessions/{tab.tab_id}/files'
+        shown = (await client.get(f'{base}/1')).json()
+        assert shown["name"] == "안내.docx" and "| 1 | 2 |" in shown["text"] and shown["is_cut"] is False
+        assert (await client.post(f'{base}/1/open')).status_code == 204 and opened == [f'{folder}/안내.docx']
+        # 이 대화에서 저장하지 않은 번호 · 다른 대화 · 토큰 없음 => 열리지 않음
+        for path in [f'{base}/0', f'{base}/2', f'/api/sessions/{other.tab_id}/files/1']:
+            assert (await client.get(path)).status_code == 404 and (await client.post(f'{path}/open')).status_code == 404
+        assert (await client.post(f'{base}/1/open', headers={"X-DA-Token": "틀림".encode().hex()})).status_code == 403
+        # 저장한 뒤 고친 파일 => 지금 파일을 읽음
+        path = f'{folder}/안내.docx'
+        with open(path, "ab") as f:
+            f.write(b" ")
+        assert (await client.get(f'{base}/1')).json()["text"] == "# 고친 글"
+        # 지운 파일 · 바로가기로 바뀐 파일 => 까닭을 알림
+        os.remove(path)
+        response = await client.post(f'{base}/1/open')
+        assert response.status_code == 409 and "파일이 없습니다" in response.json()["error"]
+        os.symlink(f'{setup.root}/규정/출장비.md', path)
+        assert (await client.get(f'{base}/1')).status_code == 409 and (await client.post(f'{base}/1/open')).status_code == 409
+        assert len(opened) == 1
+
+
+async def test_saved_file_with_template_is_read_from_file(tmp_path):
+    path = tmp_path / "공문.docx"
+    path.write_bytes(b"x")
+
+    class Parser:
+        async def read_text(self, path, timeout_sec, max_ocr_pages):
+            raise PortError("parser", "못 읽음")
+    file = {"path": str(path), "text": "", "stamp": file_stamp(str(path))}
+    with pytest.raises(SavedFileError, match="읽지 못했습니다"):
+        await SavedFiles(parser=Parser()).preview(file)
+
+    def fail(path):
+        raise OSError("없음")
+    with pytest.raises(SavedFileError, match="프로그램을 찾지 못했습니다"):
+        await SavedFiles(opener=fail).open(file)
+
+
+#----------------------------------------------------------------------
 # 화면 파일 (FR-007 · 008)
 #----------------------------------------------------------------------
 def _static_texts()->dict:
@@ -537,7 +637,7 @@ def _static_texts()->dict:
 
 
 def test_static_never_parses_html():
-    script = _static_texts()["app.js"]
+    script = _static_texts()["app.js"] + _static_texts()["doc_preview.js"]
     for dangerous in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
                       "setTimeout(\"", "DOMParser", "createContextualFragment"]:
         assert dangerous not in script, dangerous
@@ -547,6 +647,23 @@ def test_static_never_parses_html():
 def test_answer_table_is_drawn():
     script = _static_texts()["app.js"]
     assert 'make("table", "answer-table")' in script and "TABLE_RULE_PATTERN.test" in script
+
+
+# [bong][2027-01-01] 저장할 글은 문서 모양으로 (FR-025). 문서 글을 받는 도구가 늘면 화면 목록도 늘려야 함. 그 밖의 도구 글은 원문 그대로
+def test_document_preview_covers_document_tools():
+    texts = _static_texts()
+    names = re.search(r"DOCUMENT_TOOLS = \[(.*?)\]", texts["doc_preview.js"]).group(1)
+    in_screen = set(re.findall(r'"(\w+)"', names))
+    in_code:set = set()
+    packages = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packages")
+    for path in glob.glob(f'{packages}/da_tool_*/da_tool_*/*.py'):
+        with open(path, encoding="utf-8") as f:
+            in_code.update(re.findall(r'ToolSpec\(name="(\w+)"(?:(?!ToolSpec\()[\s\S])*?review_arg="content"', f.read()))
+    assert in_screen == in_code == {"create_document", "mpower_save"}
+    # 줄 나누는 규칙이 바뀌면 여기서 멈춤 => doc_preview.js 의 parseDocument 도 맞춘 뒤 이 값을 고칠 것 (승인할 때 본 모양 = 저장된 파일)
+    with open(f'{packages}/da_tool_document/da_tool_document/md_blocks.py', "rb") as f:
+        assert hashlib.md5(f.read().replace(b"\r\n", b"\n")).hexdigest() == "7e28272d65884869c3dc22a0599e43bc"
+    assert texts["index.html"].index("doc_preview.js") < texts["index.html"].index("/app.js")
 
 
 def test_static_calls_no_external_address():

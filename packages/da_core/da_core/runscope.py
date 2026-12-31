@@ -5,6 +5,7 @@
 #----------------------------------------------------------------------
 import asyncio
 import json
+import os
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from typing import Callable
 from .contracts import Evidence, GradeNote, ProvenanceNote, SearchHit, ToolCallRecord
 from .hooks import HookResult
 
-__all__ = ["ACTIVE_AGENT", "RunScope", "RUN_SCOPE", "current_scope", "approval_key", "VOLUME_LINE_START"]
+__all__ = ["ACTIVE_AGENT", "RunScope", "RUN_SCOPE", "current_scope", "file_stamp", "approval_key", "VOLUME_LINE_START"]
 
 VOLUME_LINE_START = "[열람 확인] "              # [bong][2026-12-29] 문서를 많이 열 때 묻는 카드 · 알림의 머리말 (DA-036)
 
@@ -54,9 +55,13 @@ class RunScope:
 
     # [bong][2026-12-25] 답 전용 단계가 실제로 본 근거 (같은 절로 넓힌 글) => 그 답을 썼을 때만 채움. 비어 있으면 hits 가 답의 근거 (DA-022)
     answer_hits:list[SearchHit] = field(default_factory=list)
+    cited_hits:list[SearchHit] = field(default_factory=list)      # [bong][2027-01-01] 답 전용 단계의 표지가 가리킨 조각들 (DA-010 FR-024)
 
     # [bong][2026-12-22] 쓰다가 끊은 답을 마저 쓰는 함수 (DA-001 T020j) => None 이면 끊은 답이 없음
     finish_draft:Callable | None = None
+
+    # [bong][2027-01-01] 이 질문에서 저장한 파일 [{'path', 'text', 'stamp'}] => 웹 답 아래의 [열기] · [미리보기] (DA-010 FR-026)
+    saved_files:list[dict] = field(default_factory=list)
 
     # [bong][2026-12-23] 이 질문에 넣을 사용자 지침 (없으면 '', DA-016)
     memory_text:str = ""
@@ -179,11 +184,25 @@ class RunScope:
                 self.degraded.append(name)
 
 
+    # [bong][2027-01-01] 저장한 파일 적기 (DA-010 FR-026) -in : text = 저장한 글 (양식을 채운 파일이라 글과 모양이 다르면 '')
+    def add_saved_file(self, path:str, text:str):
+        try:
+            stamp = file_stamp(path)
+        except OSError:                             # 저장하자마자 사라짐 => 열 수 없으므로 적지 않음
+            return
+        self.saved_files.append({"path": path, "text": text, "stamp": stamp})
+
     # [bong][2026-12-25] 아직 알리지 않은 빠진 기능 (꺼내면 알린 것으로 침)
     def take_new_degraded(self)->list[str]:
         names = self.degraded[self.degraded_told:]
         self.degraded_told = len(self.degraded)
         return names
+
+
+# [bong][2027-01-01] 파일이 저장한 뒤 바뀌었는지 볼 값 (DA-010 FR-026) -out: [고친 시각(ns), 크기]
+def file_stamp(path:str)->list[int]:
+    state = os.stat(path)
+    return [state.st_mtime_ns, state.st_size]
 
 
 # [bong][2026-12-21] 도구 이름 + 인자 → 열쇠 글 (DA-008)

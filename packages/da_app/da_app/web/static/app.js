@@ -139,7 +139,7 @@ const HEADING_PATTERN = /^#{1,6}\s+/;           // '## 제목'
 const BULLET_PATTERN = /^(\s*)[*-]\s+/;          // '* 항목' · '- 항목' (앞 빈칸은 들여쓰기)
 const TABLE_ROW_PATTERN = /^\s*\|.*\|\s*$/;                    // '| 가 | 나 |'
 const TABLE_RULE_PATTERN = /^\s*\|(\s*:?-+:?\s*\|)+\s*$/;     // '| --- | :-: |'
-const BOLD_PATTERN = /\*\*([^*\n]+)\*\*/g;       // '**굵게**'
+const BOLD_PATTERN = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;       // '**굵게**' · [bong][2027-01-01] '`경로`'
 
 // 한 줄 안의 근거 번호 → 버튼, 그 밖은 글
 function appendCites(container, text) {
@@ -171,8 +171,9 @@ function appendInline(container, text) {
   let match = BOLD_PATTERN.exec(text);
   while (match !== null) {
     appendCites(container, text.slice(last, match.index));
-    const strong = make("strong");
-    appendCites(strong, match[1]);
+    const isCode = match[2] !== undefined;           // [bong][2027-01-01] `경로` 는 기호 없이 글자 모양만 다르게
+    const strong = make(isCode ? "code" : "strong");
+    appendCites(strong, isCode ? match[2] : match[1]);
     container.appendChild(strong);
     last = match.index + match[0].length;
     match = BOLD_PATTERN.exec(text);
@@ -283,6 +284,7 @@ function dropLiveAnswer() {
 function showAnswer(data, isError) {
   const turn = ensureTurn();
   dropLiveAnswer();
+  turn.element.dataset.run = data.run || "";          // [bong][2027-01-01] 근거를 누르면 이 답이 본 조각을 보임 (DA-010 FR-024)
   const answer = make("div", isError ? "answer error" : "answer");
   if (isError) {
     answer.textContent = data.is_connection_error ? "생성 모델 서버에 연결할 수 없습니다. 모델 서버가 켜져 있는지 확인해 주세요.\n" + data.error
@@ -291,6 +293,7 @@ function showAnswer(data, isError) {
     renderAnswerText(answer, data.answer || "");
   }
   turn.body.appendChild(answer);
+  showSavedFiles(turn.body, data.saved_files || []);   // [bong][2027-01-01] 저장한 문서의 [열기] · [미리보기] (DA-010 FR-026)
   // [bong][2026-12-29] 근거로 쓴 도면 · 사진의 미리보기 (DA-024 FR-025)
   if (data.picture_docs && data.picture_docs.length > 0) {
     const pictures = make("div", "answer-pictures");
@@ -340,7 +343,7 @@ function showAnswer(data, isError) {
 
 
 //----------------------------------------------------------------------
-// 승인 카드 (도구 · 이유 · 인자 — 긴 글은 줄바꿈 그대로 <pre>)
+// 승인 카드 (도구 · 이유 · 인자 — 저장할 문서는 문서 모양, 그 밖의 긴 글은 줄바꿈 그대로 <pre>)
 //----------------------------------------------------------------------
 function showApproval(data) {
   const turn = ensureTurn();
@@ -355,7 +358,8 @@ function showApproval(data) {
   const longTexts = [];
   for (const name of Object.keys(data.args || {})) {
     const value = data.args[name];
-    if (typeof value === "string" && value.includes("\n")) {
+    const isDocument = name === "content" && DOCUMENT_TOOLS.includes(data.tool);      // [bong][2027-01-01] 한 줄짜리 문서도 미리보기로 (FR-025)
+    if (typeof value === "string" && (value.includes("\n") || isDocument)) {
       longTexts.push([name, value]);
     } else {
       shortArgs[name] = value;
@@ -366,6 +370,10 @@ function showApproval(data) {
     card.appendChild(make("pre", "", JSON.stringify(shortArgs, null, 1)));
   }
   for (const [name, text] of longTexts) {
+    if (name === "content" && DOCUMENT_TOOLS.includes(data.tool)) {                    // [bong][2027-01-01] FR-025
+      card.appendChild(makeDocumentPreview(text, String(data.args.file_name || "")));
+      continue;
+    }
     card.appendChild(make("div", "approval-arg-name", name + " (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
     card.appendChild(make("pre", "", text));
   }
@@ -401,7 +409,7 @@ function showApproval(data) {
 }
 
 async function sendDecision(approvalId, decision, card) {
-  for (const button of card.querySelectorAll("button")) button.disabled = true;
+  for (const button of card.querySelectorAll(".approval-buttons button")) button.disabled = true;      // [bong][2027-01-01] 원문 보기 단추는 그대로 둠
   const response = await api("POST", "/api/approvals/" + encodeURIComponent(approvalId), { decision: decision });
   if (response.status === 410) {
     closeApproval({ id: approvalId, decision: "reject", text: "이미 끝난 승인 요청입니다" });
@@ -412,7 +420,7 @@ function closeApproval(data) {
   const card = document.getElementById("approval-" + data.id);
   if (!card) return;
   card.classList.add("closed");
-  for (const button of card.querySelectorAll("button")) button.disabled = true;
+  for (const button of card.querySelectorAll(".approval-buttons button")) button.disabled = true;
   const result = card.querySelector(".approval-result");
   let text = data.text || "";
   if (text === "") {
@@ -506,7 +514,9 @@ async function showEvidence(docId, button) {
   evidenceBody.replaceChildren(make("p", "muted", "여는 중…"));
   evidenceClose.hidden = false;
 
-  const response = await api("GET", "/api/sessions/" + encodeURIComponent(sessionId) + "/evidence/" + encodeURIComponent(docId));
+  const turnBox = button.closest(".turn");
+  const run = turnBox ? turnBox.dataset.run || "" : "";
+  const response = await api("GET", "/api/sessions/" + encodeURIComponent(sessionId) + "/evidence/" + encodeURIComponent(docId) + "?run=" + encodeURIComponent(run));
   evidenceBody.replaceChildren();
   if (response.status !== 200) {
     evidenceBody.appendChild(make("p", "ev-note", response.data.error || "근거를 열 수 없습니다"));
@@ -527,7 +537,15 @@ async function showEvidence(docId, button) {
     evidenceBody.appendChild(pictures);
     showPictures(pictures, [shown.doc_id], false, { [shown.doc_id]: shown.found_ms }, shown);
   }
-  if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
+  if (shown.pieces) {                                  // [bong][2027-01-01] 답이 본 조각들, 표는 표로 (FR-024)
+    for (const piece of shown.pieces) {
+      const piecePlace = ((piece.page ? piece.page + "쪽 " : "") + piece.section_path).trim();
+      if (piecePlace) evidenceBody.appendChild(make("div", "ev-place ev-piece-place", piecePlace));
+      const pieceText = make("div", "ev-text");
+      renderAnswerText(pieceText, piece.text);
+      evidenceBody.appendChild(pieceText);
+    }
+  } else if (shown.text) evidenceBody.appendChild(make("div", "ev-text", shown.text));
   if (shown.looked_ms) showLooked({ kind: "video", doc_id: shown.doc_id, title: shown.title, text: shown.text, looked_ms: shown.looked_ms });      // [bong][2026-12-27] DA-030
 }
 

@@ -34,6 +34,7 @@ from .uploads import UploadError
 from .run_template import run_template_routes           # [bong][2026-12-31] DA-044 US8
 from .recipe_desk import recipe_routes                 # [bong][2026-12-31] DA-044
 from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
+from .saved_files import saved_file_routes        # [bong][2027-01-01] DA-010 FR-026
 from .session import WebHub
 from .voice import voice_routes                       # [bong][2027-01-01] DA-010 US5
 
@@ -298,7 +299,8 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         return Response(status_code=204)
 
     #------------------------------------------------------------------
-    # GET /api/sessions/{s}/evidence/{doc_id} — 근거 보기 (이 탭의 답에 나온 근거만, FR-006)
+    # GET /api/sessions/{s}/evidence/{doc_id}?run=… — 근거 보기 (이 탭의 답에 나온 근거만, FR-006)
+    # [bong][2027-01-01] run = 누른 답의 번호 => 그 답이 본 조각을 보임 (FR-024)
     #------------------------------------------------------------------
     async def evidence(request:Request):
         tab = hub.tabs.get(request.path_params["session"])
@@ -308,7 +310,8 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         known = tab.evidence.get(doc_id)
         if known is None:
             return JSONResponse({"error": "이 대화의 답에 나온 근거가 아닙니다"}, status_code=404)
-        shown = await read_evidence(known)
+        pieces = tab.pieces.get((request.query_params.get("run", ""), doc_id), [])
+        shown = await read_evidence({**known, "pieces": pieces} if len(pieces) > 0 else known)
         if doc_id in tab.attached:                      # [bong][2026-12-31] 이 대화에 붙인 파일 (DA-010 US4)
             shown.update(text="\n".join(tab.attached[doc_id].pieces[:2]), note="이 대화에 붙인 파일입니다. 앞부분만 보입니다.")
         return JSONResponse(shown)
@@ -326,6 +329,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         Route("/api/approvals/{approval}", decide, methods=["POST"]),
         Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
     ]
+    routes += saved_file_routes(hub=hub)                # [bong][2027-01-01] DA-010 FR-026
     if desk is not None:                                # [bong][2026-12-24] DA-024
         routes += media_routes(desk=desk, read_json=_read_json)
     if compare_desk is not None:                        # [bong][2026-12-25] DA-027

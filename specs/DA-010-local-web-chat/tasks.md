@@ -43,3 +43,6 @@
 - [ ] T023 (남음 — 사용자 몫) 비개발자 3명 사용성 확인(SC-004) — report/
 - [x] T024 사용설명서 "웹 화면" 절 — report/CLI_사용설명서_*.md
 - [x] T025 spec 머리말 상태, wiki 카드 확인 — specs/DA-010-local-web-chat/spec.md · specs/wiki/DA-010-local-web-chat.md
+- [x] T026 (2027-01-01) 근거를 누르면 답이 본 조각 보이기 (FR-024) — da_agent/cited_pieces.py · rag_answer.py · agent.py, web/session.py · server.py · evidence.py · static/app.js, 시험 tests/test_web.py · test_rag_answer.py
+- [x] T027 (2027-01-01) 승인 카드의 저장할 글을 문서 모양으로 (FR-025) — web/static/doc_preview.js · app.js · app.css · index.html, 시험 tests/test_web.py. 저장 변환기와 줄 나누기 비교: 섞은 글 600개 모두 같음
+- [x] T028 (2027-01-01) 저장한 문서 [열기] · [미리보기] (FR-026) — web/saved_files.py · session.py · server.py · static/doc_preview.js, da_tool_document/create_block.py · da_core/runscope.py, 시험 tests/test_web.py

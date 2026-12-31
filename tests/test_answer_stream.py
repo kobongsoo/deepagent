@@ -147,6 +147,16 @@ async def test_same_result_with_and_without_stream(setup):
         assert results[0] == results[1], script
 
 
+# [bong][2027-01-01] 다시 쓸 거절은 화면에 나왔다 사라지지 않음 (DA-001 T020k)
+async def test_half_refusal_never_shows(setup):
+    await _indexed(setup)
+    half = "문서에서 찾지 못했습니다. [E1] " + "표에는 서울과 그 밖의 지역만 있습니다. " * 12
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content=LONG), AIMessage(content=half),
+                        AIMessage(content="뜻: 숙박비\n근거 줄: 7만원 [E1]\n답: 7만원입니다. [E1]"), rag_answer=True)
+    result, screen = await ask(agent, "모텔비 한도는?")
+    assert result.answer.startswith("7만원입니다.") and "찾지 못했" not in screen.all_text() and screen.resets() == 0
+
+
 async def test_uncited_writer_answer_never_shows(setup):
     doc_id = await _indexed(setup)
     full = LONG + f'[{doc_id}]'

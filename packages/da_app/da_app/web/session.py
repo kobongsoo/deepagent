@@ -32,6 +32,7 @@ from ..app import is_mpower_connection_changed, next_read_connection
 from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
 from da_tool_document.pptx_extras import TURN_PICTURES      # [bong][2026-12-31] DA-009 US8
 from ..recipes import RecipeError, recipe_question
+from .saved_files import SavedFiles               # [bong][2027-01-01] DA-010 FR-026
 from .web_form import WebFormTurn                  # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
 
 __all__ = ["CURRENT_TAB", "MAX_QUESTION_CHARS", "Approval", "WebHub", "WebTab", "answer_data", "make_routed_notify", "progress_kind"]
@@ -171,6 +172,8 @@ class WebTab:
         self.events:asyncio.Queue = asyncio.Queue()     # 화면으로 보낼 이벤트 줄
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
         self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
+        self.pieces:dict[tuple, list] = {}              # [bong][2027-01-01] (답 번호, doc_id) → 그 답이 본 조각들 (FR-024)
+        self.saved:list[dict] = []                      # [bong][2027-01-01] 이 탭에서 저장한 파일들 => 화면은 차례 번호로만 부름 (FR-026)
         self.evidence:dict[str, dict] = {}              # 이 탭의 답에 나온 근거 (doc_id → 값) => 근거 보기는 이 안에서만
         self.attached:dict = {}                         # [bong][2026-12-31] 이 대화에 붙인 파일들 (f_… → Attachment, DA-010 US4)
         self.last_docs:list[str] = []                   # [bong][2026-12-29] 바로 앞 답이 근거로 쓴 색인 문서들 (DA-024 FR-025)
@@ -208,6 +211,7 @@ class WebHub:
         self.agent = None                               # DocAgent — approver=self.approve 로 만든 뒤 넣는다
         self.find_named = None                          # [bong][2026-12-29] 답 글 → 이름이 적힌 도면 · 동영상들 (MediaDesk.named_in, DA-024 FR-027). None 이면 안 찾음
         self.recipes = None                             # [bong][2026-12-24] WebRecipes — agent 를 만든 뒤 넣는다 (None 이면 레시피 없음, DA-013)
+        self.saved_files = SavedFiles()                 # [bong][2027-01-01] 저장한 문서 열기 · 미리보기 (FR-026). 파서는 만든 뒤 넣는다
         self.tabs:dict[str, WebTab] = {}
         self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
         self.forms:list[WebFormTurn] = []               # [bong][2026-12-25] 돌고 있거나 크롬 창이 아직 열린 화면 레시피 (DA-026)
@@ -282,6 +286,7 @@ class WebHub:
             tab.agent_session_id = ""
             tab.read_connection = ""
             tab.evidence.clear()
+            tab.pieces.clear()
             tab.last_docs = []
             tab.push(kind="progress", data={"text": "문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다."})
 
@@ -324,6 +329,8 @@ class WebHub:
         tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                    tool_names=tool_names)
         # [bong][2026-12-27] 같은 동영상을 찾기도 하고 보기도 하므로, 이번 답의 근거에서 본 시간을 모두 모음 (DA-030)
+        for piece in result.cited_pieces:               # [bong][2027-01-01] 같은 문서라도 답마다 본 조각이 다름 (FR-024)
+            tab.pieces.setdefault((run_id, piece["doc_id"]), []).append(piece)
         looked_by_doc:dict = {}
         for evidence in result.evidence:
             before = tab.evidence.get(evidence.doc_id, {})
@@ -340,6 +347,7 @@ class WebHub:
             tab.push(kind="progress", data={"text": f'[주의] 실행 기록을 남기지 못했습니다: {e}'})
         data = answer_data(result)
         data["run"] = run_id
+        data["saved_files"] = self.saved_files.remember(tab=tab, saved=result.saved_files)      # [bong][2027-01-01] FR-026
         # [bong][2026-12-29] 답 아래에 붙일 미리보기 (DA-024 FR-025 · FR-027)
         named:list = []
         if self.find_named is not None and result.status != "error":

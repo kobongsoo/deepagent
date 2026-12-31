@@ -10,6 +10,7 @@ from .media_settings import *   # [bong][2026-12-24] DA-024
 from .attachments import *      # [bong][2026-12-31] 채팅에 붙인 파일 (DA-010 US4)
 from .run_template import *     # [bong][2026-12-31] 레시피를 쓸 때 붙이는 템플릿 (DA-044 US8)
 from .recipes import *          # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
+from .saved_files import *      # [bong][2027-01-01] 저장한 문서 열기 · 미리보기 (DA-010 FR-026)
 from .server import *
 from .session import *
 from .settings import *

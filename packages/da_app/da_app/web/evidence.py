@@ -56,7 +56,12 @@ def make_evidence_reader(doc_search, groups:list[str])->Callable[[dict], Awaitab
         if document.state != "ok":
             shown["note"] = f'원문을 열 수 없습니다: {document.error}'
             return shown
-        if page is not None:
+        pieces = evidence.get("pieces", [])             # [bong][2027-01-01] 답이 본 조각 => 위에서 볼 수 있는 문서인지 확인한 뒤에만 (FR-024)
+        if len(pieces) > 0:
+            shown["pieces"] = [{"section_path": piece["section_path"], "page": piece["page"], "text": piece["text"]} for piece in pieces]
+            shown["text"] = "\n\n".join(piece["text"] for piece in pieces)
+            shown["section_path"], shown["page"] = "", None                # 조각마다 따로 보임
+        elif page is not None:
             shown["text"] = document.text
         else:
             shown["text"] = section_snippet(text=document.text, section_path=shown["section_path"])

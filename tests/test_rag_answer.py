@@ -7,8 +7,9 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
 
+from da_agent.cited_pieces import cited_pieces
 from da_agent.chat_model import CuttableChatOpenAI, is_draft_cut
-from da_agent.rag_answer import UNGROUNDED_NOTE, _restore_citations, is_rag_only, write_rag_answer
+from da_agent.rag_answer import UNGROUNDED_NOTE, _restore_citations, is_half_refusal, is_rag_only, write_rag_answer
 from da_agent.revise import history_text
 from da_core import BlockContext, RunScope, SearchHit, SearchResult
 from da_tool_rag import RagToolBlock
@@ -314,3 +315,68 @@ async def test_content_check_failure_keeps_answer(setup, monkeypatch):
     monkeypatch.setattr(agent_module, "check_citation_content", broken)
     result = await setup.agent(call("search_docs", query="숙박비"), AIMessage(content=f'7만원 [{doc_id}]')).ask("숙박비는?")
     assert (result.status, result.answer, result.citation_content) == ("ok", f'7만원 [{doc_id}]', None)
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-01] '찾지 못했습니다' 로 시작해 놓고 내용을 늘어놓은 답을 다시 쓰기 (T020k)
+#----------------------------------------------------------------------
+HALF = "문서에서 찾지 못했습니다.\n\n숙박비 한도 표에는 서울 · 그 밖의 지역만 있고 '모텔비' 항목은 없습니다. [E1]"
+
+
+async def test_half_refusal_is_rewritten_once(setup):
+    doc_id = await _indexed(setup)
+    second = AIMessage(content="뜻: 모텔비 = 숙박비\n근거 줄: 한도=7만원 [E1]\n답: 7만원입니다. [E1]")
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content="초안"), AIMessage(content=HALF), second, rag_answer=True)
+    result = await agent.ask("모텔비 한도는?")
+    assert (result.answer, result.route, result.model_calls) == (f'7만원입니다. [{doc_id}]', "rag", 4)
+    assert "# 쓰는 순서" in setup.model.seen[-1]["messages"][0].content
+
+
+@pytest.mark.parametrize("second", ["뜻: 모텔\n근거 줄: 없음\n답: 문서에서 찾지 못했습니다. [E1]", "7만원입니다. [E1]", "답: 7만원입니다.",
+                                    "근거 줄: 없음\n답: 문서에서 모텔비 기준은 찾지 못했습니다. [E1]"])
+async def test_half_refusal_stays_when_still_missing(setup, second):
+    await _indexed(setup)
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content="초안"), AIMessage(content=HALF), AIMessage(content=second),
+                        rag_answer=True)
+    result = await agent.ask("모텔비 한도는?")
+    assert result.answer.startswith("문서에서 찾지 못했습니다.\n\n숙박비 한도 표에는")
+
+
+def test_half_refusal_rule():
+    assert is_half_refusal(HALF) and is_half_refusal(f'## 답\n\n{HALF}')
+    assert not is_half_refusal("문서에서 찾지 못했습니다. [d_1]")               # 거절뿐
+    assert not is_half_refusal("숙박비는 7만원입니다. 다만 식비 한도는 문서에서 찾지 못했습니다. 담당 부서에 물어보세요. [d_1]")
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 답이 본 조각 (DA-010 FR-024)
+#----------------------------------------------------------------------
+def _leave_hits()->list[SearchHit]:
+    texts = ["[규정 > 부 칙]\n# 부 칙\n2012년부터 시행한다.", "[규정 > 2. 기준]\n| 조부모 사망 | 3 |", "[규정 > 3. 서류]\n휴가원 1부"]
+    return [SearchHit(chunk_id=f"d_1:{index}", doc_id="d_1", title="규정", path=[f"절{index}"], text=text) for index, text in enumerate(texts)]
+
+
+async def test_marks_tell_which_piece():
+    hits = _leave_hits()
+    for first, second, expected in (("3일이다 [E2]. 휴가원을 낸다 [E3] [E2]", None, ["d_1:1", "d_1:2"]),
+                                    ("문서에서 찾지 못했습니다. " + "긴 이유 " * 12 + "[E1]", "뜻: x\n근거 줄: 3 [E2]\n답: 3일 [E2]", ["d_1:1"])):
+        replies = [AIMessage(content=first)] + ([AIMessage(content=second)] if second else [])
+        _, usage = await write_rag_answer(model=scripted(*replies), question="며칠?", hits=hits, messages=[HumanMessage(content="며칠?")])
+        assert [hit.chunk_id for hit in usage["cited"]] == expected
+
+
+def test_cited_pieces():
+    hits = _leave_hits()
+    pieces = cited_pieces(answer="3일 [d_1]", marked=[hits[1]], found=hits)
+    assert pieces == [{"doc_id": "d_1", "section_path": "절1", "page": None, "text": "| 조부모 사망 | 3 |"}]        # 머리 줄은 뺌
+    # 표지가 없으면 문장과 가장 많이 겹치는 조각
+    pieces = cited_pieces(answer="조부모 사망은 3일입니다 [d_1].\n휴가원을 1부 냅니다 [d_1].", marked=[], found=hits)
+    assert [piece["section_path"] for piece in pieces] == ["절1", "절2"]
+    assert cited_pieces(answer="[m_0123456789abcdef] [d_2]", marked=[], found=hits) == []
+
+
+async def test_result_carries_pieces_but_record_does_not(setup):
+    await _indexed(setup)
+    agent = setup.agent(call("search_docs", query="숙박비"), AIMessage(content="초안"), AIMessage(content="7만원입니다 [E1]."), rag_answer=True)
+    result = await agent.ask("숙박비 한도는?")
+    assert "7만원" in result.cited_pieces[0]["text"] and "cited_pieces" not in result.model_dump()

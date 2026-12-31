@@ -38,6 +38,7 @@ from .branches import BRANCH_AGENT_PREFIX, BRANCH_RULE, COMPARE_SPEC, COMPARE_TO
 from .attachment import Attachment, attached_query, attachment_message, goes_to_writer, pick_hits      # [bong][2026-12-31] 질문에 붙인 파일 (DA-010 US4)
 from .bookmark import LOAD_SPEC, LOAD_TOOL, BookmarkMiddleware, bookmark_settings, make_load_evidence_tool      # [bong][2026-12-31] 근거 책갈피 (DA-041)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
+from .cited_pieces import cited_pieces                  # [bong][2027-01-01] DA-010 FR-024
 from .citation import CITATION_PATTERN, check_citation_content, check_citations
 from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
@@ -747,7 +748,7 @@ class DocAgent:
     async def _route_and_write(self, messages:list, question:str, session_id:str, result:AgentResult,
                                scope:RunScope, start_time:float)->bool:
         def count(usage:dict):                  # 모델 호출 한 번을 장부에 더함
-            scope.model_calls += 1
+            scope.model_calls += usage.get("calls", 1)      # [bong][2027-01-01] 다시 썼으면 2번 (T020k)
             scope.tokens_in += usage["input"]
             scope.tokens_out += usage["output"]
 
@@ -807,6 +808,7 @@ class DocAgent:
         answer, usage = await write_rag_answer(model=self.model, question=question, hits=hits, messages=messages,
                                                memory_text=scope.memory_text, recipe_steps=recipe_steps, stream=stream)
         count(usage)
+        cited_hits = usage.get("cited", [])         # [bong][2027-01-01] DA-010 FR-024
 
         def drop_unless_final(answer:str, answer_ok:bool | None):      # 최종 답이 되지 못할 글이 보였으면 버림 (DA-019)
             is_final = answer_ok is True and not is_not_found(answer)
@@ -831,6 +833,7 @@ class DocAgent:
             answer, usage = await write_rag_answer(model=self.model, question=question, hits=hits, messages=messages,
                                                    recipe_steps=recipe_steps, stream=stream)
             count(usage)
+            cited_hits = usage.get("cited", [])
             _, _, answer_ok = check_citations(answer=answer, known=known)
             drop_unless_final(answer=answer, answer_ok=answer_ok)
 
@@ -854,6 +857,7 @@ class DocAgent:
 
         await self._replace_answer(answer=answer, messages=messages, session_id=session_id, result=result)
         result.route = route
+        scope.cited_hits = cited_hits           # [bong][2027-01-01] DA-010 FR-024
         scope.answer_hits = hits                # [bong][2026-12-25] 이 답이 본 근거로 값을 견주게 (DA-022)
         return True
 
@@ -959,6 +963,8 @@ class DocAgent:
             if evidence not in known:
                 known.append(evidence)
         result.evidence, result.bad_citations, result.citation_ok = check_citations(answer=result.answer, known=known)
+        result.saved_files = list(scope.saved_files)                      # [bong][2027-01-01] DA-010 FR-026
+        result.cited_pieces = cited_pieces(answer=result.answer, marked=scope.cited_hits, found=scope.attached_hits + scope.hits)      # [bong][2027-01-01] DA-010 FR-024
         result.evidence_seen = len(set(evidence.doc_id for evidence in scope.evidence))     # [bong][2026-12-22] DA-012
         result.run_id = scope.run_id
         if scope.bookmarks is not None:                 # [bong][2026-12-31] DA-041
