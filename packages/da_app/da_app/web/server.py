@@ -35,6 +35,7 @@ from .run_template import run_template_routes           # [bong][2026-12-31] DA-
 from .recipe_desk import recipe_routes                 # [bong][2026-12-31] DA-044
 from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
 from .session import WebHub
+from .voice import voice_routes                       # [bong][2027-01-01] DA-010 US5
 
 __all__ = ["STATIC_DIR", "TOKEN_HEADER", "GuardMiddleware", "build_web_app", "is_allowed_host"]
 
@@ -128,9 +129,10 @@ async def _forbidden(scope, receive, send, text:str):
 # [bong][2026-12-31] -option : recipe_desk = RecipeDesk (레시피 탭, DA-044). None 이면 탭을 숨김
 # [bong][2026-12-31] -option : run_templates = RunTemplates (레시피를 쓸 때 붙이는 템플릿, US8)
 # [bong][2026-12-31] -option : attachments = Attachments (채팅에 붙인 파일, DA-010 US4)
+# [bong][2027-01-01] -option : voice = Voice (말로 입력하기, DA-010 US5). None 이면 마이크 버튼을 숨김
 # -out: ASGI 앱 (GuardMiddleware 로 감싼 Starlette)
 #----------------------------------------------------------------------
-def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None, run_templates=None, attachments=None):
+def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None, run_templates=None, attachments=None, voice=None):
 
     #------------------------------------------------------------------
     # GET / — 화면
@@ -334,6 +336,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         routes += attachment_routes(desk=attachments)
     if run_templates is not None:                       # [bong][2026-12-31] DA-044 US8
         routes += run_template_routes(desk=run_templates, read_json=_read_json)
+    routes += voice_routes(desk=voice)                  # [bong][2027-01-01] DA-010 US5
     starlette_app = Starlette(routes=routes)
     return GuardMiddleware(app=starlette_app, token=token)
 

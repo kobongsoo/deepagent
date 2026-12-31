@@ -254,6 +254,59 @@ async def test_model_passes_growing_text(monkeypatch):
     assert _is_cut_tool_call(message)                       # 끊긴 도구 호출임을 알아봄 => 반만 쓴 문서를 저장하지 않게
 
 
+# [bong][2027-01-01] 글을 쓴 시간 · 서버가 알려 준 모델 이름을 답에 붙임. 도구 호출에는 안 붙임 (FR-011)
+async def test_model_notes_speed_and_name(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("da_agent.chat_model.time.monotonic", lambda: clock[0])
+    calls = [[]]
+
+    async def stream(self, messages, stop=None, **kwargs):
+        clock[0] += 5                                       # 근거를 읽는 시간 => 속도에 들지 않음
+        yield ChatGenerationChunk(message=AIMessageChunk(content=""), generation_info={"model_name": "/모델/qwen4"})
+        for _ in range(21):
+            yield ChatGenerationChunk(message=AIMessageChunk(content="가"))
+            clock[0] += 0.1
+        yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=calls[0]))
+        clock[0] += 5
+        yield ChatGenerationChunk(message=AIMessageChunk(content="", usage_metadata={"input_tokens": 5, "output_tokens": 21, "total_tokens": 26}))
+    monkeypatch.setattr(CuttableChatOpenAI, "_astream", stream)
+    model = CuttableChatOpenAI(base_url="http://fake/v1", model="m", api_key="x")
+    message = await model.ainvoke([HumanMessage(content="질문")], on_text=lambda text, has_call: None)
+    noted = AnswerStream(emit=lambda kind, text: None)
+    noted.note(message)
+    assert (noted.model, noted.tokens_per_sec) == ("/모델/qwen4", 10.0)
+    calls[0] = [{"name": "f", "args": "{}", "id": "c", "index": 0}]
+    message = await model.ainvoke([HumanMessage(content="질문")], on_text=lambda text, has_call: None)
+    noted = AnswerStream(emit=lambda kind, text: None)
+    noted.note(message)
+    assert (noted.model, noted.tokens_per_sec) == ("", None)
+
+
+# 짧은 답은 이름만, 조각으로 받지 않은 답은 아무것도
+def test_note_skips_what_it_cannot_measure():
+    noted = AnswerStream(emit=lambda kind, text: None)
+    noted.note(AIMessage(content="네"))
+    assert (noted.model, noted.tokens_per_sec) == ("", None)
+    usage = {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
+    noted.note(AIMessage(content="네", response_metadata={"writing": {"model": "m", "sec": 0.1}}, usage_metadata=usage))
+    assert (noted.model, noted.tokens_per_sec) == ("m", None)
+
+
+# 첫 글자 시간은 버린 글이 아니라 남은 답의 것
+def test_first_text_time_follows_final_answer(monkeypatch):
+    clock = [1.0]
+    monkeypatch.setattr("da_agent.answer_stream.time.monotonic", lambda: clock[0])
+    stream = AnswerStream(emit=lambda kind, text: None)
+    stream.show("찾아보겠습니다")
+    clock[0] = 2.0
+    stream.drop()
+    assert stream.first_at is None
+    stream.show("답")
+    clock[0] = 3.0
+    stream.show("답입니다")
+    assert stream.first_at == 2.0
+
+
 #----------------------------------------------------------------------
 # 4. 터미널
 #----------------------------------------------------------------------
@@ -333,6 +386,10 @@ async def test_web_sends_growing_answer(web_setup):
     grown = "".join(event["data"]["text"] for event in events if event["kind"] == "answer_delta")
     assert kinds(events).count("answer_delta") > 5 and grown == events[-1]["data"]["answer"]
     assert web_setup.recorder.rows[0][1].answer == grown    # 화면 = 기록
+    # [bong][2027-01-01] 첫 글자 시간은 화면에만, 기록에는 안 남음 (FR-011)
+    shown = events[-1]["data"]
+    assert 0 <= shown["first_text_sec"] <= shown["elapsed_sec"] and shown["model"] == "" and shown["tokens_per_sec"] is None
+    assert "first_text_sec" not in web_setup.recorder.rows[0][1].model_dump()
     # 이어 묻기 : 앞 질문이 모델에 함께 감
     hub.start_ask(tab=tab, question="둘")
     await collect(tab, until="answer")
@@ -340,7 +397,8 @@ async def test_web_sends_growing_answer(web_setup):
     # 끄면 끝난 답만
     hub.stream_answer = False
     hub.start_ask(tab=tab, question="셋")
-    assert "answer_delta" not in kinds(await collect(tab, until="answer"))
+    events = await collect(tab, until="answer")
+    assert "answer_delta" not in kinds(events) and events[-1]["data"]["first_text_sec"] is None
 
 
 async def test_web_new_chat_forgets_old_one(web_setup):

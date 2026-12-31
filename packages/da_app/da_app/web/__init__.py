@@ -14,3 +14,4 @@ from .server import *
 from .session import *
 from .settings import *
 from .uploads import *          # [bong][2026-12-24] DA-024
+from .voice import *            # [bong][2027-01-01] 말로 입력하기 (DA-010 US5)

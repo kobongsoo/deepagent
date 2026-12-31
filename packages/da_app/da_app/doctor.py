@@ -91,6 +91,21 @@ async def _check_av(app:App)->str:
         return "꺼짐"
     if not os.access(av["ffmpeg"], os.X_OK):
         raise PortError("ffmpeg", f'실행할 수 없음: {av["ffmpeg"]}')
+    return await _try_stt(url=av["stt_url"], model=av["stt_model"], language=av.get("language", ""))
+
+
+# [bong][2027-01-01] 말로 입력하기 (DA-010 US5)
+async def _check_voice(app:App)->str:
+    from .web import voice_settings
+
+    voice = voice_settings(app.config)
+    if voice is None:
+        return "꺼짐"
+    return await _try_stt(url=voice["url"], model=voice["model"], language=voice["language"])
+
+
+# 조용한 소리 1초를 받아쓰기 서버에 보내 봄 -out: 모델 이름
+async def _try_stt(url:str, model:str, language:str)->str:
     sound = io.BytesIO()
     with wave.open(sound, "wb") as f:
         f.setnchannels(1)
@@ -98,11 +113,11 @@ async def _check_av(app:App)->str:
         f.setframerate(16000)
         f.writeframes(b"\0" * 16000)
     async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-        response = await client.post(av["stt_url"], data={"model": av["stt_model"], "language": av.get("language", ""), "response_format": "verbose_json"},
+        response = await client.post(url, data={"model": model, "language": language, "response_format": "verbose_json"},
                                      files={"file": ("audio.wav", sound.getvalue(), "audio/wav")})
     if response.status_code != 200:
         raise PortError("stt", f'응답 {response.status_code}: {response.text[:200]}')
-    return av["stt_model"]
+    return model
 
 
 # [bong][2026-12-27] 동영상 장면 보기 (DA-030) — ffmpeg 를 쓸 수 있고 모델이 그림을 받는지 (사용자의 동영상은 보내지 않음)
@@ -391,7 +406,7 @@ async def _check_guide_elements(app:App)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("말로 입력하기", _check_voice), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
     checks.append(("프로그램 레시피", _check_app_recipe))       # [bong][2026-12-25] DA-029

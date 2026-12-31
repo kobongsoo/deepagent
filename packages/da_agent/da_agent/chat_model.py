@@ -11,14 +11,19 @@
 # 호출 예시 (guard.py)
 # request = request.override(model_settings={**request.model_settings, 'cut_text_chars': 60})
 #--------------------------------------------------------------------------------
+import time
+
 from langchain_core.messages import AIMessage
 from langchain_core.messages.utils import message_chunk_to_message
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
 
-__all__ = ["CuttableChatOpenAI", "DRAFT_CUT", "is_draft_cut"]
+__all__ = ["CuttableChatOpenAI", "DRAFT_CUT", "WRITING", "is_draft_cut"]
 
 DRAFT_CUT = "draft_cut"             # 일부러 끊은 답의 finish_reason
+
+
+WRITING = "writing"                 # [bong][2027-01-01] 조각으로 받은 답에 붙이는 칸 {'model': 서버가 알려 준 이름, 'sec': 첫 글자부터 마지막 글자까지} (DA-019 FR-011)
 
 
 # 일부러 끊은 답인지
@@ -40,12 +45,18 @@ class CuttableChatOpenAI(ChatOpenAI):
 
         whole = None                                            # 지금까지 받은 조각을 이은 것
         finish_reason:str = ""                                  # 모델이 끝낸 까닭 ('stop' · 'tool_calls' · 'length')
+        model_name:str = ""                                     # [bong][2027-01-01] 서버가 알려 준 모델 이름 (DA-019 FR-011)
+        first_at = last_at = None                               # 첫 글자 · 마지막 글자를 받은 때
         chunks = self._astream(messages, stop=stop, stream_usage=True, **kwargs)
         try:
             async for chunk in chunks:
                 whole = chunk.message if whole is None else whole + chunk.message
                 if (chunk.generation_info or {}).get("finish_reason"):
                     finish_reason = chunk.generation_info["finish_reason"]
+                model_name = (chunk.generation_info or {}).get("model_name") or model_name
+                if chunk.message.content:
+                    last_at = time.monotonic()
+                    first_at = last_at if first_at is None else first_at
                 has_tool_call = len(whole.tool_call_chunks) > 0
                 if on_text is not None:                         # [bong][2026-12-23] DA-019
                     on_text(str(whole.content), has_tool_call)
@@ -64,4 +75,6 @@ class CuttableChatOpenAI(ChatOpenAI):
         # => 없으면 길이 상한에서 끊긴 도구 호출을 guard 가 알아보지 못해, 반만 쓴 문서가 저장됨
         if finish_reason != "":
             message.response_metadata = {**message.response_metadata, "finish_reason": finish_reason}
+        if first_at is not None and len(message.tool_calls) == 0:           # 도구 호출은 서버가 모아 보내 속도를 잴 수 없음
+            message.response_metadata = {**message.response_metadata, WRITING: {"model": model_name or self.model_name, "sec": last_at - first_at}}
         return ChatResult(generations=[ChatGeneration(message=message)])

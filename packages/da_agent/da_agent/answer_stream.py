@@ -11,13 +11,17 @@
 # result = await agent.ask(question='숙박비 한도는?', stream=stream)
 # assert stream.shown == result.answer                                 # 오류로 끝났으면 ''
 #--------------------------------------------------------------------------------
+import time
 from typing import Callable
+
+from .chat_model import WRITING                       # [bong][2027-01-01] DA-019 FR-011
 
 __all__ = ["AgentText", "AnswerStream", "HOLD_CHARS", "pick_mode"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
+MIN_SPEED_TOKENS = 10                               # [bong][2027-01-01] 이보다 짧은 답은 초당 토큰 수가 들쭉날쭉해 재지 않음
 HOLD_CHARS = 60                                     # 이만큼 넘게 쓸 때까지는 '도구를 부르기 전의 말' 일 수 있어 붙잡아 둠
 CALL_MARKS = ["<tool_call>", "<function="]          # 서버가 도구 호출을 글로 흘릴 때의 앞글자 => 여기서부터는 보이지 않음
 
@@ -32,6 +36,10 @@ class AnswerStream:
         assert emit is not None, f'emit is empty'
         self.emit = emit
         self.shown:str = ""                         # 지금 화면에 보이는 글
+        # [bong][2027-01-01] 답 아래에 보일 값 (DA-019 FR-011)
+        self.first_at:float | None = None           # 지금 보이는 글의 첫 글자를 보낸 때 (time.monotonic)
+        self.model:str = ""                         # 마지막으로 답을 쓴 모델
+        self.tokens_per_sec:float | None = None     # 그 답을 쓴 속도
 
     # 지금까지의 글로 맞추기 -in : text = 처음부터 지금까지의 글 전체
     def show(self, text:str):
@@ -42,6 +50,8 @@ class AnswerStream:
         added_text = text[len(self.shown):]
         self.shown = text
         if added_text != "":
+            if self.first_at is None:
+                self.first_at = time.monotonic()
             self.emit("delta", added_text)
 
     # 보인 글 버리기 (보인 것이 없으면 아무것도 안 함)
@@ -49,7 +59,23 @@ class AnswerStream:
         if self.shown == "":
             return
         self.shown = ""
+        self.first_at = None
         self.emit("reset", "")
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 답을 다 쓴 모델 호출의 이름 · 속도 적어 두기 (DA-019 FR-011) => 마지막 것이 최종 답을 쓴 호출
+    # => 첫 글자부터 재므로 첫 토큰은 뺌. 근거를 읽는 시간은 속도에 들지 않음
+    # -in : message = 모델의 답 (조각으로 받은 글이 아니면 아무것도 안 함)
+    #------------------------------------------------------------------
+    def note(self, message):
+        writing = (getattr(message, "response_metadata", None) or {}).get(WRITING)
+        if writing is None:
+            return
+        tokens = (getattr(message, "usage_metadata", None) or {}).get("output_tokens", 0)
+        self.model = writing["model"]
+        self.tokens_per_sec = None
+        if tokens >= MIN_SPEED_TOKENS and writing["sec"] > 0:
+            self.tokens_per_sec = round((tokens - 1) / writing["sec"], 1)
 
 
 #----------------------------------------------------------------------

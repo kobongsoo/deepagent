@@ -300,7 +300,20 @@ function showAnswer(data, isError) {
 
   // 상태 · 걸린 시간
   const statusName = STATUS_NAMES[data.status] || data.status;
-  turn.body.appendChild(make("div", "answer-meta", statusName + " · " + data.elapsed_sec + "초 · 도구 " + (data.tool_calls || []).length + "번"));
+  const meta = make("div", "answer-meta");
+  function addMeta(text, title) {                      // [bong][2027-01-01] 마우스를 올리면 뜻이 보임 (DA-019 FR-011)
+    if (meta.childNodes.length > 0) meta.appendChild(document.createTextNode(" · "));
+    const part = make("span", "", text);
+    if (title) part.title = title;
+    meta.appendChild(part);
+  }
+  addMeta(statusName);
+  addMeta(data.elapsed_sec + "초", "질문부터 답이 끝날 때까지");
+  if (typeof data.first_text_sec === "number") addMeta("TTFS " + data.first_text_sec + "초", "질문부터 답의 첫 글자가 보일 때까지 (문서를 찾는 시간 포함)");
+  if (typeof data.tokens_per_sec === "number") addMeta("TPS 약 " + Math.round(data.tokens_per_sec), "답을 쓰는 동안 1초에 만든 토큰 수");
+  addMeta("도구 " + (data.tool_calls || []).length + "번");
+  if (data.model) addMeta(data.model, "이 답을 쓴 생성 모델");
+  turn.body.appendChild(meta);
 
   // 알릴 것들 (CLI 와 같은 내용)
   if (data.bad_citations && data.bad_citations.length > 0) {
@@ -669,6 +682,7 @@ recipeBox.addEventListener("change", function () {
 //----------------------------------------------------------------------
 // [bong][2026-12-31] -option : isPlain = '…레시피 만들어줘' 라는 말이어도 그냥 질문으로 보냄 (DA-044)
 async function sendQuestion(isPlain) {
+  if (!canSendVoice()) return;                         // [bong][2027-01-01] 말하는 중이면 먼저 글로 (DA-010 US5)
   const question = questionBox.value.trim();
   let templateLine = "";
   let recipe = recipeBox.value;                        // [bong][2026-12-24] '' = 보통 질문 (DA-013)
@@ -792,6 +806,7 @@ async function start() {
   sessionId = response.data.session;
   listen();
   loadRecipes();                                       // [bong][2026-12-24] DA-013
+  loadVoice();                                         // [bong][2027-01-01] 마이크 버튼 (DA-010 US5)
   questionBox.focus();
 }
 
@@ -814,6 +829,7 @@ async function startNewChat() {
   currentTurn = null;
   formTurn = null;
   clearAttachment();                                   // [bong][2026-12-31] DA-010 US4
+  dropVoice();                                         // [bong][2027-01-01] DA-010 US5
   declinedRecipes.clear();                             // [bong][2026-12-31] DA-044 US11
   logBox.replaceChildren(welcomeBox);
   closeEvidence();

@@ -60,7 +60,7 @@ description: deepagent 스펙의 목록과 찾는 법. 먼저 이 파일을 읽�
 | 파일 바로 읽기, 초안 · 워드 파일 저장 | [DA-004](<wiki/DA-004-document-tools.md>) |
 | 실행 기록 다시 보기, 승인 · 거절 기록, 감사 로그 | [DA-008](<wiki/DA-008-run-history.md>) |
 | 한글(HWPX) · 엑셀(XLSX) · 파워포인트(PPTX) · 발표자료 저장(내 PC · 문서중앙화), 파워포인트의 차트 · 그림 · 회사 양식, 공문 양식, 양식에 맞춘 초안 | [DA-009](<wiki/DA-009-hwpx-create.md>) |
-| 브라우저 화면, 웹에서 승인 | [DA-010](<wiki/DA-010-local-web-chat.md>) |
+| 브라우저 화면, 웹에서 승인, 채팅에 파일 붙이기, 말로 입력하기(음성 인식 · 마이크) | [DA-010](<wiki/DA-010-local-web-chat.md>) |
 | 예약 · 반복 실행, 주간 요약 자동화 | [DA-011](<wiki/DA-011-scheduled-ask.md>) |
 | 모델 교체 전후 평가, 도구 선택 점수 비교, 회귀 확인 | [DA-012](<wiki/DA-012-eval-command.md>) |
 | 반복 업무 레시피, 허용 도구 제한, 스킬 파일 | [DA-013](<wiki/DA-013-work-recipes.md>) |

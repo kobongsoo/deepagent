@@ -18,6 +18,7 @@
 import asyncio
 import contextvars
 import json
+import os
 import secrets
 import shutil
 import time
@@ -126,6 +127,8 @@ def answer_data(result:AgentResult)->dict:
             "status": result.status, "error": result.error or "",
             "is_connection_error": result.is_connection_error, "degraded": [degraded_text(name) for name in result.degraded],      # [bong][2026-12-25] 이름 대신 글로
            
+            # [bong][2027-01-01] DA-019 FR-011. 모델 이름이 폴더 경로면 마지막 이름만
+            "first_text_sec": result.first_text_sec, "tokens_per_sec": result.tokens_per_sec, "model": os.path.basename(result.model.rstrip("/")),
             "elapsed_sec": result.elapsed_sec, "run_id": result.run_id, "tool_calls": tool_rows}
 
 

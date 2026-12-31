@@ -432,6 +432,10 @@ class AgentResult(BaseModel):
     model_calls:int = 0
     tokens:dict[str, int] = Field(default_factory=lambda: {"input": 0, "output": 0})
     elapsed_sec:float = 0.0
+    # [bong][2027-01-01] 화면에만 보이는 값 (답을 흘려 보낼 때만, 기록 · JSON 에는 넣지 않음, DA-019 FR-011)
+    first_text_sec:float | None = Field(default=None, exclude=True)      # 최종 답의 첫 글자가 보이기까지 (TTFS, 검색 시간 포함)
+    tokens_per_sec:float | None = Field(default=None, exclude=True)      # 최종 답을 쓴 속도 (TPS)
+    model:str = Field(default="", exclude=True)                          # 최종 답을 쓴 모델 (서버가 알려 준 이름)
     revised:bool = False                        # [bong][2026-12-21] 근거로 답을 고쳐 썼는지 (DA-001 T020b)
     draft_answer:str = ""                       # [bong][2026-12-21] 고치기 전 초안 (고쳐 쓰지 않았으면 '')
     route:Literal["agent", "rag", "rag_after_check"] = "agent"  # [bong][2026-12-22] 답을 쓴 곳 : 에이전트 | 답 전용 단계 | 도구 없이 답하려던 것을 찾아본 뒤 답 전용 단계 (DA-001 T020h)

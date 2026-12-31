@@ -64,10 +64,22 @@
             <span id="picture-chips"></span>
             <span id="picture-hint" class="recipe-hint" aria-live="polite"></span>
           </div>
+          <!-- [bong][2027-01-01] 말로 입력하기 (DA-010 US5) -->
+          <div id="voice-row" class="recipe-row" hidden>
+            <meter id="voice-level" min="0" max="1" value="0" aria-label="소리 크기" hidden></meter>
+            <span id="voice-hint" class="recipe-hint"></span>
+          </div>
+          <p id="voice-preview" class="voice-preview" hidden></p>
           <div class="ask-line">
             <button type="button" id="attach" class="secondary" aria-label="파일 첨부" title="파일 첨부">+</button>
             <input id="attach-input" type="file" accept=".pdf,.hwp,.hwpx,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.html,.png,.jpg,.jpeg" multiple hidden>
             <textarea id="question" rows="2" placeholder="질문을 적고 Enter (줄바꿈은 Shift+Enter)" maxlength="4000"></textarea>
+            <button type="button" id="voice" class="secondary" aria-label="말로 입력하기" aria-pressed="false" title="말로 입력하기" hidden>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                <path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path>
+              </svg>
+            </button>
           </div>
         </div>
         <div class="ask-buttons">
@@ -295,6 +307,7 @@
 
   <script src="/static/run_template.js"></script>
   <script src="/static/attach.js"></script>
+  <script src="/static/voice.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/find.js"></script>
   <script src="/static/compare.js"></script>

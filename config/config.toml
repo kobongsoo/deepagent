@@ -339,6 +339,16 @@ url_private_nets = []         # 위 서버가 사내 주소(10.x · 192.168.x �
 url_max_mb = 2048
 url_timeout_sec = 1800        # 받는 시간 상한
 
+# [bong][2027-01-01] 말로 입력하기 (DA-010 US5) — 웹 화면 입력창에 마이크 버튼이 생김. 말한 글은 입력창에만 들어가고 저절로 보내지 않음
+# - 켜기 전에 받아쓰기 서버를 띄움 : ../UNI-INDEX/server/stt_server.py (녹음 · 동영상 색인과 같은 서버)
+[web.voice]
+enabled = false
+url = "http://127.0.0.1:8092/v1/audio/transcriptions"    # 이 컴퓨터나 사내 주소만 됨 (목소리를 회사 밖으로 보내지 않음)
+model = "whisper-large-v3-turbo"   # 서버의 --name 과 같아야 함
+language = "ko"                # 비우면 말할 때마다 알아냄
+max_sec = 120                  # 한 번에 말할 수 있는 시간. 넘으면 저절로 끝내고 글로 바꿈
+timeout_sec = 60               # 글로 바꾸기를 기다리는 시간 상한
+
 # [bong][2026-12-22] 모델 평가 묶음 (DA-012) — deepagent eval · eval compare · eval list
 [eval]
 out_dir = "report/eval"       # 결과 폴더 (점수 · 표 · 답 앞부분. 답 파일은 git 에 올리지 않음)

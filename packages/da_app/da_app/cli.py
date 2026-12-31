@@ -1062,12 +1062,13 @@ class Commands:
         from .app import view_groups
         from .compare_setup import compare_settings
         from .recipes.store import maker_settings
-        from .web import Attachments, CompareDesk, MediaDesk, RecipeDesk, RunTemplates, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, web_settings
+        from .web import Attachments, CompareDesk, MediaDesk, RecipeDesk, RunTemplates, Voice, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, voice_settings, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
         compare_settings(self.config)                   # [bong][2026-12-25] 틀린 값이면 서버를 띄우기 전에 알림 (DA-027)
         maker_settings(self.config)                     # [bong][2026-12-31] 위와 같음 (DA-044)
+        voice = voice_settings(self.config)             # [bong][2027-01-01] 말로 입력하기 (DA-010 US5). 꺼져 있으면 None
         if self.args.port is not None:
             refuse_locked_argument(config=self.config, full_key="web.port", argument="--port")       # [bong][2026-12-23] DA-014
         host = settings["host"]
@@ -1097,7 +1098,7 @@ class Commands:
             run_templates = RunTemplates(config=self.config, parser=self.app.parser, store=self.app.store, groups=groups, model_slots=hub.agent.model_slots, embedder=self.app.embedder)     # [bong][2026-12-31] DA-044 US8
             attachments = Attachments(config=self.config, parser=self.app.parser, scanner=self.app.scanner_for("web"))       # [bong][2026-12-31] 채팅에 붙인 파일 (DA-010 US4)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk,
-                                    recipe_desk=recipe_desk, run_templates=run_templates, attachments=attachments)
+                                    recipe_desk=recipe_desk, run_templates=run_templates, attachments=attachments, voice=None if voice is None else Voice(voice))
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
                                            lifespan="off", timeout_graceful_shutdown=2)
             # Ctrl+C 를 받으면 화면 연결부터 닫게 (열린 SSE 를 기다리다 오류 글이 남지 않게)

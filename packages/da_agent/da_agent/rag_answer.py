@@ -248,6 +248,8 @@ async def write_rag_answer(model, question:str, hits:list[SearchHit], messages:l
         options["on_text"] = on_text
     reply = await model.ainvoke([SystemMessage(content=writer_prompt(nonce) + attached_rule + recipe_rule + memory_section(memory_text)),
                                  HumanMessage(content="\n\n".join(request_parts))], **options)
+    if stream is not None:                                  # [bong][2027-01-01] DA-019 FR-011
+        stream.note(reply)
     usage = _usage(reply)
     if (reply.response_metadata or {}).get("finish_reason") == "length":
         return "", usage

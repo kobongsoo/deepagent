@@ -528,7 +528,13 @@ class DocAgent:
         self._fill_result(result=result, scope=scope)
         await self._append_tables(state=state, session_id=session_id, result=result, scope=scope)      # [bong][2026-12-28] DA-031
         if stream is not None:                              # [bong][2026-12-23] 화면의 글을 결과와 같게 (DA-019 FR-004)
+            first_at = stream.first_at                      # [bong][2027-01-01] 끝에 글을 맞추며 다시 보내도 처음 보인 때를 씀 (DA-019 FR-011)
             stream.show(result.answer if result.status != "error" else "")
+            first_at = stream.first_at if first_at is None else first_at
+            if result.status != "error" and first_at is not None:
+                result.first_text_sec = round(first_at - start_time, 1)
+                result.tokens_per_sec = stream.tokens_per_sec
+                result.model = stream.model
         result.elapsed_sec = round(time.monotonic() - start_time, 1)
         return result
 

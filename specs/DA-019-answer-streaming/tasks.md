@@ -27,3 +27,6 @@
 - [x] T013 실제 모델: 켠 때 · 끈 때 첫 글자 · 전체 시간 — tests/eval/measure_stream.py
 - [x] T014 터미널 · 브라우저 실제 화면 확인
 - [x] T015 평가 보고서 · 사용설명서
+
+## 덧붙임 (2027-01-01)
+- [x] 답 아래에 TTFS · TPS · 생성 모델 이름 (FR-011) — chat_model.py · answer_stream.py · agent.py · web/session.py · static/app.js, 시험 tests/test_answer_stream.py

@@ -450,6 +450,8 @@ class RunGuard(AgentMiddleware):
             has_call = any(len(getattr(message, "tool_calls", [])) > 0 for message in response.result)
             if has_call:                                # 도구를 부르기 전의 말이었음
                 scope.answer_stream.drop()
+            else:                                       # [bong][2027-01-01] DA-019 FR-011
+                scope.answer_stream.note(response.result[-1])
         if not is_last_call and self._is_answer_without_tool(response=response, scope=scope):
             response = await self._ask_for_tool(first_response=response, request=request, handler=handler, scope=scope)
         if any(is_draft_cut(message) for message in response.result):
@@ -584,6 +586,8 @@ class RunGuard(AgentMiddleware):
                 async with self.model_slots:
                     response = await handler(one_request)
                 message = response.result[-1]
+                if stream is not None:                  # [bong][2027-01-01] DA-019 FR-011
+                    stream.note(message)
                 usage = getattr(message, "usage_metadata", None) or {}
                 scope.tokens_in += usage.get("input_tokens", 0)
                 scope.tokens_out += usage.get("output_tokens", 0)
