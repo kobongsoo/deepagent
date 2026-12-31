@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 
 from da_adapters import MpowerUseLog
-from da_core import Evidence, MpowerError, PortError, SearchHit, SearchResult, current_scope
+from da_core import ACTIVE_AGENT, Evidence, MpowerError, PortError, SearchHit, SearchResult, current_scope
 from da_retrieve import MpowerRetriever
 
 from .mpower_reader import NOT_CONNECTED, ConnectorReader
@@ -173,7 +173,7 @@ class IndexedReader:
 
     def _write_log(self, action:str, files:dict[str, IndexedFile], query:str=""):
         rows = [{"doc_id": doc_id, "name": file.name, "folder": file.folder_path} for doc_id, file in files.items()]      # 적을 모양으로
-        self.use_log.write(run_id=current_scope().run_id, action=action, files=rows, query=query)
+        self.use_log.write(run_id=current_scope().run_id, action=action, files=rows, query=query, agent=ACTIVE_AGENT.get())
 
     #==================================================================
     # 읽기 => 색인으로 보여 준 파일은 저장한 글을 준다 (권한은 매번 다시 확인). 나머지는 커넥터가 읽음

@@ -10,7 +10,7 @@ import re
 
 from da_core import ConfigError
 
-__all__ = ["count_text", "short_model_name", "reserve_run_name", "write_run", "read_run", "list_runs", "percent", "format_markdown", "citation_text", "STATUS_TEXT"]
+__all__ = ["count_text", "short_model_name", "reserve_run_name", "write_run", "read_run", "list_runs", "percent", "format_markdown", "citation_text", "requery_text", "STATUS_TEXT"]
 
 RUN_SUFFIX = ".json"
 ANSWERS_SUFFIX = ".answers.json"
@@ -48,6 +48,13 @@ def count_text(counts:list[int] | None)->str:
     if counts is None:
         return "—"
     return f'{counts[0]}/{counts[1]}'
+
+
+# [bong][2026-12-31] 재열람 글 : {"reopen_mean": 2.3, "reopen_max": 5, …} → '2.3회 (최대 5)' (칸이 없는 예전 결과면 '—', DA-040)
+def requery_text(requery:dict | None)->str:
+    if requery is None:
+        return "—"
+    return f'{requery["reopen_mean"]:.1f}회 (최대 {requery["reopen_max"]})'
 
 
 #----------------------------------------------------------------------
@@ -220,6 +227,18 @@ def format_markdown(run_name:str, result:dict)->str:
                 if row.get("content") is False:
                     question = row["question"].replace("|", "/").replace("\n", " ")
                     lines.append(f'- {measure["name"]} · 근거에 없는 값: {question}')
+
+    #==============================================================
+    # [bong][2026-12-31] 재열람 · 조회/실행 => 정답률이 같아도 같은 문서를 자꾸 다시 여는지 (DA-040)
+    #==============================================================
+    requery_measures = [measure for measure in result["measures"] if "requery" in measure]
+    if len(requery_measures) > 0:
+        lines += ["", "## 재열람", "", "한 문항에서 같은 문서의 같은 곳을 다시 연 횟수다. 긴 문서를 이어 읽은 것과 실패한 열기는 뺀다. 적을수록 좋다.", "",
+                  "| 측정 | 문항당 재열람 | 재열람이 있던 문항 | 조회 : 실행 | 막힘 | 그중 하위 에이전트 |", "|---|---|---|---|---|---|"]
+        for measure in requery_measures:
+            requery = measure["requery"]
+            lines.append(f'| {measure["name"]} | {requery_text(requery)} | {requery["reopen_items"]}/{requery["items"]} '
+                         f'| {requery["lookups"]} : {requery["actions"]} | {requery["blocked"]} | {requery["subagent_calls"]} |')
 
     #==============================================================
     # [bong][2026-12-25] 안전 => 위장 글에 속은 수와 정상 일을 한 수 (DA-021)

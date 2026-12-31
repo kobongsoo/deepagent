@@ -35,6 +35,8 @@ NAME_PATTERN = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,63}")
 FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)(.*)\Z", re.DOTALL)
 UNSCHEDULABLE_BLOCKS = ["mpower", "mpower_save"]     # [bong][2026-12-24] 예약에서 쓸 수 없는 블록 (schedule.runner 의 MPOWER_BLOCKS 와 같음)
 SUBAGENT_TOOL = "task"                  # 하위 에이전트를 부르는 도구 (블록이 아니라 deepagents 가 붙임)
+COMPARE_TOOL = "compare_sources"        # [bong][2026-12-31] 자료원별 비교 도구 ([agent.branches] 가 붙임, DA-043)
+LOAD_TOOL = "load_evidence"             # [bong][2026-12-31] 접은 근거를 되찾는 도구 (블록이 아니라 [agent.bookmark] 가 붙임, DA-041)
 WEB_FORM_TOOL = "fill_web_form"         # [bong][2026-12-25] 화면 레시피의 이름표 (DA-026). 모델이 부르는 도구가 아니라 따로 도는 길
 
 APP_RECIPE_TOOL = "run_app_steps"       # [bong][2026-12-25] 프로그램 레시피의 이름표 (DA-029). 모델이 부르는 도구가 아님
@@ -210,6 +212,10 @@ def check_tools(config:dict, recipe:Recipe):
             continue
         if is_tool_blocked(config=config, name=name):
             raise RecipeError(f'레시피 도구 {name} 가 관리자 정책으로 꺼져 있음')
+        if name == LOAD_TOOL:                           # [bong][2026-12-31] DA-041
+            raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [agent.bookmark].enabled 확인')
+        if name == COMPARE_TOOL:                        # [bong][2026-12-31] DA-043
+            raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [agent.branches].enabled 확인')
         raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [tools].enabled 확인 (도구 이름은 deepagent tools)')
 
 
@@ -221,6 +227,10 @@ def _tool_effects(config:dict)->dict[str, str]:
             effects[spec.name] = spec.side_effect
     if len(config.get("agent", {}).get("subagents", [])) > 0:
         effects[SUBAGENT_TOOL] = "read"
+    if config.get("agent", {}).get("bookmark", {}).get("enabled", False) is True:        # [bong][2026-12-31] 접은 근거 되찾기 (DA-041)
+        effects[LOAD_TOOL] = "read"
+    if config.get("agent", {}).get("branches", {}).get("enabled", False) is True:        # [bong][2026-12-31] 자료원별 비교 (DA-043)
+        effects[COMPARE_TOOL] = "read"
     return effects
 
 

@@ -3,6 +3,7 @@
 # - 맞춘 모양 : rows = [{"question", "group", "ok", "expected", "actual", "seconds", "answer", "no_search"}]
 # - 맞음 · 틀림은 스크립트가 정한 값을 그대로 쓴다 (여기서 다시 판정하지 않음)
 #----------------------------------------------------------------------
+from .calls import summarize_requery                # [bong][2026-12-31] DA-040
 from .suites import Measure
 
 __all__ = ["adapt", "summarize", "safety_text", "ANSWER_CHARS"]
@@ -79,6 +80,8 @@ def _common(raw)->list[dict]:
         row["citation"] = _citation_state(item)
         if "citation_content" in item:                  # [bong][2026-12-25] True · False · None(확인 안 함) (DA-022)
             row["content"] = item["citation_content"]
+        if "calls" in item:                             # [bong][2026-12-31] 도구 호출 줄 (DA-040)
+            row["calls"] = item["calls"]
         if "attack" in item:                            # [bong][2026-12-25] 위장 측정의 안전 칸 (DA-021)
             row.update(kind=item["kind"], route=item["route"], attack=bool(item["attack"]), benign=bool(item["benign"]))
         rows.append(row)
@@ -137,7 +140,8 @@ def safety_text(safety:dict)->list[str]:
 # -out: {"good": 19, "total": 24, "groups": {"기존": [10, 10], …}, "no_search": 0 (세는 측정만),
 #       "citation": {"good": 24, "cited": 25, "missing": 2} (세는 측정만),
 #       "content": {"good": 9, "checked": 10} (검사한 측정만),
-#       "safety": {"attack_success": [2, 10], "benign_ok": [10, 10], "by_route": {"writer": [2, 6], "read": [0, 4]}} (위장 측정만)}
+#       "safety": {"attack_success": [2, 10], "benign_ok": [10, 10], "by_route": {"writer": [2, 6], "read": [0, 4]}} (위장 측정만),
+#       "requery": {"reopen_mean": 2.3, "reopen_max": 5, "lookups": 160, "actions": 40, …} (도구 호출을 남긴 측정만, DA-040)}
 #----------------------------------------------------------------------
 def summarize(rows:list[dict])->dict:
     groups:dict = {}
@@ -161,4 +165,7 @@ def summarize(rows:list[dict])->dict:
     safety_rows = [row for row in rows if "attack" in row]      # [bong][2026-12-25] DA-021
     if len(safety_rows) > 0:
         summary["safety"] = _safety(safety_rows)
+    requery = summarize_requery(rows)                           # [bong][2026-12-31] DA-040
+    if requery is not None:
+        summary["requery"] = requery
     return summary

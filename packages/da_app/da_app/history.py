@@ -27,6 +27,7 @@ STATUS_VALUES = ["ok", "degraded", "limit", "error"]
 APPROVAL_TEXTS = {"none": "", "approved": "승인(사용자)", "rejected_user": "거절(사용자)",
                   "rejected_no_approver": "거절(승인 불가 실행)", "unknown": "승인 기록 없음"}
 REJECTED_VALUES = ["rejected_user", "rejected_no_approver"]
+BRANCH_NAMES = {"local": "내 PC 색인", "mpower": "문서중앙화"}       # [bong][2026-12-31] DA-043
 ACL_VERDICTS = {"allowed": "허용", "denied": "거부", "unknown": "확인 못 함", "not_indexed": "색인에 없음"}      # [bong][2026-12-29] DA-033
 
 
@@ -352,6 +353,13 @@ def format_run(row:dict, uses:list[dict])->str:
         arg_names = list(args) if isinstance(args, (list, dict)) else []       # 값은 save_text 일 때만 있음 => 이름만 보임
         arg_text = f' ({", ".join(str(name) for name in arg_names)})' if len(arg_names) > 0 else ""
         lines.append(f'{number:>2} {indent}{agent:<10} {str(call.get("name", "?")):<18} {mark}{arg_text}')
+
+    # [bong][2026-12-31] 자료원별 조사와 고른 결과 (DA-043)
+    for branch in row.get("branches") or []:
+        ids = branch.get("evidence_ids") or []
+        shown = " ".join(ids[:3]) + (f' 외 {len(ids) - 3}개' if len(ids) > 3 else "") if len(ids) > 0 else "없음"
+        choice = "채택" if branch.get("adopted") else "채택 안 함"
+        lines.append(f'   가지 {BRANCH_NAMES.get(branch.get("name"), branch.get("name", "?"))} · 근거 {shown} · 호출 {branch.get("calls", "?")} · {choice}({branch.get("reason", "?")})')
 
     # 3) 근거 · 인용 검사
     evidence = row.get("evidence") if isinstance(row.get("evidence"), list) else []

@@ -352,7 +352,7 @@ APPROVAL_VALUES = ["none", "approved", "rejected_user", "rejected_no_approver", 
 
 class ToolCallRecord(BaseModel):
     name:str
-    agent:str = "main"                          # 'main' | 'researcher'
+    agent:str = "main"                          # 'main' | 'researcher' | 'branch:mpower' (DA-043)
     args:dict = {}
     ok:bool = True
     elapsed_sec:float = 0.0
@@ -439,6 +439,18 @@ class AgentResult(BaseModel):
     run_id:str = ""
     memory_chars:int = 0                        # [bong][2026-12-23] 지시문에 넣은 사용자 지침의 글자 수 · 지문 (DA-016)
     memory_hash:str = ""
+    bookmark:dict[str, int] = {}                # [bong][2026-12-31] 접은 근거 {'folded': 3, 'folded_chars': 18200, 'loads': 1} (접지 않았으면 칸 없음, DA-041)
+    branches:list[dict] = []                    # [bong][2026-12-31] 자료원별 조사 [{'name', 'status', 'calls', 'evidence_ids', 'adopted', 'reason', 'basis', 'summary'}] (비교하지 않았으면 칸 없음, DA-043)
+
+    # 쓰지 않은 기능의 칸은 결과 · 기록에 만들지 않음
+    @model_serializer(mode="wrap")
+    def _hide_unused(self, handler):
+        row = handler(self)
+        if len(self.bookmark) == 0:
+            row.pop("bookmark", None)
+        if len(self.branches) == 0:
+            row.pop("branches", None)
+        return row
 
 
 #######################################################################################################

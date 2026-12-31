@@ -64,6 +64,8 @@ class JsonlRecorder:
         else:
             del row["answer"]
             del row["content_mismatches"]                           # [bong][2026-12-25] 어긋난 값도 답의 글 => 결과와 개수만 (DA-022)
+            for branch in row.get("branches", []):                  # [bong][2026-12-31] 가지가 쓴 글 (DA-043)
+                branch.pop("summary", None)
             for tool_call in row["tool_calls"]:
                 tool_call["args"] = sorted(tool_call["args"])       # 값은 빼고 인자 이름만
                 for hook in tool_call.get("hooks", []):              # [bong][2026-12-30] 훅이 준 까닭에도 문서 글 조각이 섞일 수 있음 (DA-037)
@@ -210,9 +212,12 @@ class MpowerUseLog:
     # 한 줄 적기 => 적지 못하면 OSError 를 그대로 올린다 (기록 없이 글을 쓰지 않게)
     # -in : run_id = 질문 번호, action = '찾기' | '읽기', files = [{'doc_id', 'name', 'folder'}]
     #------------------------------------------------------------------
-    def write(self, run_id:str, action:str, files:list[dict], query:str=""):
+    # [bong][2026-12-31] -option : agent = 자료원별 조사의 가지가 찾았으면 그 이름 'branch:mpower' (주 에이전트면 칸 없음, DA-043 FR-010)
+    def write(self, run_id:str, action:str, files:list[dict], query:str="", agent:str="main"):
         now = datetime.now().astimezone()
         row = {"time": now.isoformat(timespec="seconds"), "run_id": run_id, "action": action, "files": files}
+        if agent != "main":
+            row["agent"] = agent
         if self.save_text and query != "":
             row["query"] = query
         os.makedirs(self.folder, exist_ok=True)

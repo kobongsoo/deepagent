@@ -13,7 +13,7 @@ from typing import Callable
 from .contracts import Evidence, GradeNote, ProvenanceNote, SearchHit, ToolCallRecord
 from .hooks import HookResult
 
-__all__ = ["RunScope", "RUN_SCOPE", "current_scope", "approval_key", "VOLUME_LINE_START"]
+__all__ = ["ACTIVE_AGENT", "RunScope", "RUN_SCOPE", "current_scope", "approval_key", "VOLUME_LINE_START"]
 
 VOLUME_LINE_START = "[열람 확인] "              # [bong][2026-12-29] 문서를 많이 열 때 묻는 카드 · 알림의 머리말 (DA-036)
 
@@ -93,6 +93,13 @@ class RunScope:
     #==============================================================
     hook_results:dict[str, HookResult] = field(default_factory=dict)        # 호출 번호 + 도구 이름 + 인자 → 판정
     hook_asks:dict[str, HookResult] = field(default_factory=dict)           # 도구 이름 + 인자 → 물어보라고 한 판정 (승인을 물을 때 까닭을 꺼냄)
+
+    # [bong][2026-12-31] 접어 둔 근거의 원문 보관소 (da_agent 의 BookmarkStore, 접은 것이 없으면 None, DA-041) => 질문이 끝나면 함께 사라짐
+    bookmarks:object | None = None
+
+    # [bong][2026-12-31] 자료원별 조사 (da_agent 의 Branch 목록 · Adoption, 비교하지 않았으면 [] · None, DA-043)
+    branches:list = field(default_factory=list)
+    adoption:object | None = None
 
     # 추출 도구가 남긴 개수 (없으면 {}, 한 번 꺼내면 지움)
     def take_extraction(self)->dict:
@@ -177,6 +184,8 @@ def approval_key(name:str, args:dict)->str:
 
 
 RUN_SCOPE:ContextVar[RunScope | None] = ContextVar("deepagent_run_scope", default=None)
+# [bong][2026-12-31] 지금 도구를 부르는 쪽 'main' | 'branch:mpower' => 함께 도는 가지마다 값이 다름. 문서중앙화 열람 기록에 적음 (DA-043 FR-010)
+ACTIVE_AGENT:ContextVar[str] = ContextVar("active_agent", default="main")
 
 
 # 지금 질문의 장부 (질문 밖에서 부르면 버려지는 새 장부)

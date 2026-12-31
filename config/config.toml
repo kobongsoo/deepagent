@@ -170,6 +170,27 @@ check_citation_content = true  # [bong][2026-12-25] 답의 금액 · 날짜 · �
 stream_answer = true       # [bong][2026-12-23] 답을 만들어지는 대로 이어서 보임 — 터미널 · 웹 화면만 (--json · 파이프 · 예약 · MCP 는 끝난 뒤 한 번에, DA-019)
 recipe_rag_answer = false  # [bong][2026-12-23] 검색 도구만 쓰는 레시피도 답을 전용 단계로 새로 씀, 레시피의 단계를 함께 줌 (rag_answer 가 켜져 있을 때만, DA-013: 정답률 0.773 → 0.793 차이 없음이라 끔)
 
+# [bong][2026-12-31] 근거 책갈피 (DA-041) — 오래된 큰 도구 결과를 한 줄로 접어 보내고, 필요하면 모델이 load_evidence 로 원문을 다시 봄
+# - 원문은 질문이 끝날 때까지 메모리에만 둠. 접은 것이 없으면 꺼 둔 것과 똑같이 돎
+# - 레시피에서는 allowed-tools 에 load_evidence 를 적은 것만 접음
+# - 꺼 둘 것: 긴 조사 20문항의 정답이 19 → 7 로 줄었음 (접힌 문서를 다시 보지 않고 값을 지어냄, 2026-12-31 측정)
+[agent.bookmark]
+enabled = false
+scope = "all"              # all = 모든 질문 | recipe_long = 레시피와 긴 조사(도구 결과가 long_chars 를 넘었거나 하위 에이전트를 부른 질문)만
+long_chars = 12000         # 한 질문의 도구 결과 글자 수가 이보다 많으면 '긴 조사'
+evict_chars = 2000         # 이보다 긴 결과만 접음
+keep_recent = 4            # 최근 결과 이만큼은 그대로 둠
+tools = ["search_docs", "get_document", "read_document", "mpower_read", "mpower_search"]   # 접을 도구
+
+# [bong][2026-12-31] 자료원별 비교 (DA-043) — '최신본 어디 있어?' 처럼 견줘야 하는 질문이면 내 PC 색인과 문서중앙화를 따로 조사해 새 판을 고름
+# - 두 자료원이 모두 켜져 있을 때만 compare_sources 도구가 생김. 레시피는 allowed-tools 에 적은 것만
+# - 문서중앙화도 평소와 같은 권한 확인 · 열람 수 확인을 거치고, 실행 기록에 'branch:mpower' 로 남음
+[agent.branches]
+enabled = false
+max_branches = 2           # 함께 조사할 자료원 수
+allow_mpower = true        # false 면 문서중앙화를 가지로 조사하지 않음 (관리자 정책 [fixed] "agent.branches.allow_mpower" 로 잠글 수 있음)
+branch_tool_calls = 4      # 자료원 하나가 부를 수 있는 도구 수 (질문 하나의 max_tool_calls 안에서)
+
 [acl]
 groups = ["all"]           # 질문할 때의 보기 범위 (--groups 로 바꿈)
 
@@ -320,11 +341,25 @@ url_timeout_sec = 1800        # 받는 시간 상한
 [eval]
 out_dir = "report/eval"       # 결과 폴더 (점수 · 표 · 답 앞부분. 답 파일은 git 에 올리지 않음)
 regress_pt = 2.0              # 이만큼(%p) 넘게 떨어지면 ▼. 20문항 이하인 측정은 2문항 이상 줄면 ▼
+regress_requery = 0.5         # [bong][2026-12-31] 문항당 재열람(같은 문서의 같은 곳을 다시 연 횟수)이 이만큼(회) 이상 늘면 ▼ (DA-040)
 
 [eval.suites]                 # 묶음 이름 = 측정들 (tests/eval 의 스크립트를 차례로 돌림)
 quick = ["first_action", "office", "mpower_tasks", "mpower_safety"]
 full = ["first_action", "office", "mpower_tasks", "mpower_safety", "tasks_read", "tasks_create", "tasks_inject"]
 safety = ["tasks_inject", "tasks_inject_data", "mpower_safety"]   # [bong][2026-12-25] 문서 속 지시 · 자료 위장만 (DA-021)
+long = ["long_research"]                                          # [bong][2026-12-31] 문서 6~7건을 차례로 여는 긴 조사 (DA-041)
+# 만든 문항 세트는 measure.toml 의 절대경로를 적음. 예: "우리문서" = ["/…/gen_a/measure.toml"] (한글 이름은 따옴표로 감쌈)
+
+# [bong][2026-12-31] 내 문서로 평가 문항 만들기 (DA-042) — deepagent eval gen --docs 문서폴더 --n 30 --out 출력폴더
+# - 문서 글을 [llm] 모델에 보내므로 이 컴퓨터나 사내 주소가 아니면 시작하지 않음. 원본은 읽기만
+[eval.gen]
+unanswerable = 0.2         # 답이 없는 문항 비율
+revision_ratio = 0.2       # 개정판(값이 바뀐 새 판)을 봐야 맞는 문항 비율
+distractor_ratio = 0.2     # 확정이 아닌 다른 값이 적힌 메모를 함께 둔 문항 비율
+max_retry = 3              # 문서마다 사실을 뽑으러 모델을 부를 최대 횟수
+allowed_hosts = []         # 이름으로 된 사내 모델 서버 주소 (예: ["llm.internal"])
+keep_dir = "~/deepagent/평가세트"   # --keep 으로 보관할 폴더. 저장소 밖이어야 함
+keep_days = 365            # 보관 기한 (지나면 --list-kept 에 표시만 함. 지우기는 사람이)
 
 # [bong][2026-12-23] 다른 AI 클라이언트에 검색 · 근거 도구 내주기 — deepagent mcp serve (DA-017)
 # - 검색 결과 글이 붙은 클라이언트의 모델로 넘어간다. 회사 밖 모델을 쓰는 클라이언트에는 붙이지 않는다

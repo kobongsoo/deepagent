@@ -1,5 +1,5 @@
 #----------------------------------------------------------------------
-# deepagent eval · eval compare · eval list (DA-012)
+# deepagent eval · eval compare · eval list (DA-012) · eval gen (DA-042)
 # - 측정 전에 모델 이름 · 서버 · DB 를 확인하고, 하나라도 안 되면 시작하지 않는다
 #   => 임베딩 서버가 꺼진 채 재면 모델이 나빠진 것처럼 보이기 때문
 # - 종료 코드 : 0 정상 · 1 측정 오류 또는 회귀 · 2 시작 못 함 · 130 사용자가 중단
@@ -15,7 +15,7 @@ import httpx
 from da_core import ConfigError
 
 from .config import DEFAULT_CONFIG_PATH, LOCAL_CONFIG_NAME, PROJECT_ROOT
-from .eval import (DEFAULT_REGRESS_PT, DEFAULT_SUITE, compare_runs, files_fingerprint, format_compare, git_state, list_runs, percent,
+from .eval import (DEFAULT_REGRESS_PT, DEFAULT_REGRESS_REQUERY, DEFAULT_SUITE, compare_runs, files_fingerprint, format_compare, git_state, list_runs, percent,
                    pick_measures, read_run, reserve_run_name, run_measures, script_path, short_model_name)
 from .memory_file import memory_settings, read_memory_file
 from .mpower_setup import is_internal_address
@@ -167,7 +167,8 @@ def _compare(config:dict, args)->int:
     out_dir = _out_dir(eval_config)
     name_a, before = read_run(out_dir=out_dir, name=args.names[0])
     name_b, after = read_run(out_dir=out_dir, name=args.names[1])
-    compared = compare_runs(before=before, after=after, regress_pt=float(eval_config.get("regress_pt", DEFAULT_REGRESS_PT)))
+    compared = compare_runs(before=before, after=after, regress_pt=float(eval_config.get("regress_pt", DEFAULT_REGRESS_PT)),
+                            regress_requery=float(eval_config.get("regress_requery", DEFAULT_REGRESS_REQUERY)))      # [bong][2026-12-31] DA-040
     if args.json:
         print(json.dumps(compared, ensure_ascii=False, indent=2))
     else:
@@ -207,8 +208,15 @@ def _list(config:dict, args)->int:
 def run_eval(config:dict, args, notify)->int:
     if args.action == "compare":
         return _compare(config=config, args=args)
+    if args.action != "gen":                        # [bong][2026-12-31] 문항 만들기에만 쓰는 인자를 다른 일에 붙였으면 (DA-042)
+        if args.keep or args.list_kept or args.docs or args.out:
+            raise ConfigError("--docs · --out · --keep · --list-kept 는 deepagent eval gen 에만 씁니다")
     if len(args.names) > 0:
         raise ConfigError(f'모르는 인자: {" ".join(args.names)}')
+    if args.action == "gen":                        # [bong][2026-12-31] 내 문서로 평가 문항 만들기 (DA-042)
+        from .eval.gen import run_gen
+
+        return run_gen(config=config, args=args, notify=notify)
     if args.action == "list":
         return _list(config=config, args=args)
     return _measure(config=config, args=args, notify=notify)

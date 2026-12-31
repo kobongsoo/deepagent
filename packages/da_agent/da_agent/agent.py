@@ -34,8 +34,10 @@ from openai import APIConnectionError      # langchain-openai 가 함께 설치�
 from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
 from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
+from .branches import BRANCH_AGENT_PREFIX, BRANCH_RULE, COMPARE_SPEC, COMPARE_TOOL, adoption_check, branch_settings, make_compare_sources_tool, usable_sources      # [bong][2026-12-31] 자료원별 비교 (DA-043)
+from .bookmark import LOAD_SPEC, LOAD_TOOL, BookmarkMiddleware, bookmark_settings, make_load_evidence_tool      # [bong][2026-12-31] 근거 책갈피 (DA-041)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
-from .citation import check_citation_content, check_citations
+from .citation import CITATION_PATTERN, check_citation_content, check_citations
 from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
@@ -56,6 +58,7 @@ __all__ = ["DocAgent", "make_chat_model"]
 HIDDEN_TOOLS = frozenset({"ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"})
 UNFINISHED_ANSWER = "(답을 끝까지 쓰지 못했습니다.)"      # [bong][2026-12-22] 끊은 답을 마저 못 썼을 때 대화 기록에 남길 글 (T020j)
 RECURSION_LIMIT = 200               # LangGraph 단계 상한 — RunGuard 상한이 먼저 걸리고, 이것은 마지막 안전망
+BRANCH_TIME_RATIO = 0.5             # [bong][2026-12-31] 가지 하나가 쓸 수 있는 시간 = 질문 시간 상한 × 이 값 (DA-043) => 나머지는 주 에이전트가 고르고 답할 몫
 RESERVED_MODEL_CALLS = 2            # 하위 에이전트가 주 에이전트 몫으로 남겨 둘 모델 호출 수
 
 BASE_PROMPT = """너는 회사 업무를 돕는 에이전트다.
@@ -251,6 +254,18 @@ class DocAgent:
             if loaded.block.prompt_rules() and not has_no_tool:
                 rules.append(loaded.block.prompt_rules())
 
+        #==============================================================
+        # [bong][2026-12-31] 근거 책갈피 (DA-041) => 꺼져 있거나, 레시피가 load_evidence 를 적지 않았으면 도구도 미들웨어도 넣지 않음 (FR-008)
+        #==============================================================
+        bookmark = bookmark_settings(self.settings.get("bookmark", {}))
+        uses_bookmark = bookmark["enabled"] and (allowed is None or LOAD_TOOL in allowed)
+        if uses_bookmark:
+            load_tool = make_load_evidence_tool()
+            specs[LOAD_TOOL] = LOAD_SPEC
+            tools.append(load_tool)
+            if len(subagent_tools) > 0:
+                subagent_tools.append(load_tool)
+
         # 2) 내장 도구 숨기기 · 범용 하위 에이전트 끄기 (이 모델에만 적용)
         ls_params = model._get_ls_params()
         profile_key = f'{ls_params.get("ls_provider")}:{getattr(model, "model_name", "")}'
@@ -263,22 +278,44 @@ class DocAgent:
         max_model_calls = int(self.settings.get("max_model_calls", 12))
         max_tool_calls = int(self.settings.get("max_tool_calls", 10))
 
-        def make_middleware(agent_name:str, reserve:int)->list:
+        # [bong][2026-12-31] -option : branch_tool_calls = 자료원별 조사의 가지면 그 상한 (DA-043)
+        def make_guard(agent_name:str, reserve:int, branch_tool_calls:int=0)->RunGuard:
             # [bong][2026-12-22] 버려질 첫 답 끊기 => 답 전용 단계가 켜져 있고, 사용자에게 답하는 주 에이전트일 때만 (T020j)
             cut_draft = agent_name == "main" and self.settings.get("rag_answer", False) and self.settings.get("cut_draft", False)
-            guard = RunGuard(agent_name=agent_name, max_model_calls=max_model_calls, max_tool_calls=max_tool_calls,
+            return RunGuard(agent_name=agent_name, max_model_calls=max_model_calls, max_tool_calls=max_tool_calls,
                              specs=specs, notify=self.notify, model_slots=self.model_slots, reserve=reserve,
                              cut_draft=cut_draft, grade_checker=self.grade_checker, allowed=allowed,
                              recipe_name=recipe["name"] if recipe is not None else "",
                              settings=self.settings, check_provenance=self.check_provenance,      # [bong][2026-12-25] DA-023
                              hooks=self.hooks,                                                    # [bong][2026-12-30] DA-037
                              volume=self.volume, read_blocks=self.read_blocks,                    # [bong][2026-12-29] DA-036
-                             recipe_steps=recipe["steps"] if recipe is not None else "")
+                             recipe_steps=recipe["steps"] if recipe is not None else "", branch_tool_calls=branch_tool_calls)
+
+        def make_middleware(agent_name:str, reserve:int)->list:
+            guard = make_guard(agent_name=agent_name, reserve=reserve)
             summarizer = SummarizationMiddleware(
                 model=model, backend=backend,
                 trigger=("tokens", int(self.settings.get("summarize_at_tokens", 24000))),
                 keep=("messages", int(self.settings.get("keep_messages", 8))))
-            return [guard, summarizer]
+            if not uses_bookmark:
+                return [guard, summarizer]
+            # [bong][2026-12-31] 요약보다 먼저 접음. 레시피와 하위 에이전트는 '긴 조사' 로 봄 (DA-041)
+            is_always = recipe is not None or agent_name != "main"
+            return [guard, BookmarkMiddleware(settings=bookmark, always=is_always), summarizer]
+
+        #==============================================================
+        # [bong][2026-12-31] 자료원별 비교 (DA-043) => 켰고, 지금 쓸 수 있는 자료원이 둘 이상이고, 레시피면 적혀 있을 때만
+        # => 아니면 도구도 규칙도 넣지 않음 (꺼 둔 것과 같음, FR-009)
+        #==============================================================
+        branches = branch_settings(self.settings.get("branches", {}))
+        sources = usable_sources(tools=tools, settings=branches) if branches["enabled"] else {}
+        if len(sources) >= 2 and (allowed is None or COMPARE_TOOL in allowed):
+            specs[COMPARE_TOOL] = COMPARE_SPEC
+            time_limit_sec = float(self.settings.get("time_budget_sec", 180)) * BRANCH_TIME_RATIO
+            tools.append(make_compare_sources_tool(
+                model=model, sources=sources, time_limit_sec=time_limit_sec,
+                make_guard=lambda source: make_guard(agent_name=BRANCH_AGENT_PREFIX + source, reserve=RESERVED_MODEL_CALLS, branch_tool_calls=branches["branch_tool_calls"])))
+            rules.append(BRANCH_RULE)
 
         # 4) 하위 에이전트
         subagents:list = []
@@ -900,6 +937,12 @@ class DocAgent:
         result.evidence, result.bad_citations, result.citation_ok = check_citations(answer=result.answer, known=known)
         result.evidence_seen = len(set(evidence.doc_id for evidence in scope.evidence))     # [bong][2026-12-22] DA-012
         result.run_id = scope.run_id
+        if scope.bookmarks is not None:                 # [bong][2026-12-31] DA-041
+            result.bookmark = scope.bookmarks.summary()
+        if scope.adoption is not None:                  # [bong][2026-12-31] DA-043
+            result.branches, wrong_ids = adoption_check(scope=scope, cited_ids=CITATION_PATTERN.findall(result.answer))
+            if len(wrong_ids) > 0:
+                self.notify(f'[주의] 고르지 않은 자료원의 근거를 인용했습니다: {", ".join(wrong_ids)}')
         result.degraded = scope.degraded
         result.tool_calls = scope.tool_calls
         result.model_calls = scope.model_calls

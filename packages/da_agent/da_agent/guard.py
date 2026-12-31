@@ -28,6 +28,7 @@ __all__ = ["RunGuard", "review_grade"]
 
 DRAFT_CUT_CHARS = 60                 # 도구 호출 없이 글이 이보다 길면 답을 쓰는 중으로 봄 (도구를 부르기 전 한마디보다 길게)
 MAIN_AGENT = "main"
+BRANCH_VOLUME_TEXT = "문서를 더 열려면 사용자의 열람 확인이 필요함 (꼭 필요하면 주 에이전트가 직접 열 것)"      # [bong][2026-12-31] DA-043
 SUBAGENT_TOOL = "task"              # deepagents 가 하위 에이전트를 부르는 도구 이름
 # [bong][2026-12-23] 레시피로 돌 때 도구 결과 뒤에 붙이는 안내 (DA-013) => '그만 찾기' · '5문장 이내' 안내는 레시피의 단계와 부딪혀 붙이지 않음
 RECIPE_NOTICE = ("(시스템 안내: 레시피의 남은 단계를 이어서 하라. 남은 단계가 없으면 답하라. "
@@ -353,15 +354,20 @@ class RunGuard(AgentMiddleware):
     # -option : allowed = [bong][2026-12-23] 레시피로 돌 때 쓸 수 있는 도구 이름들 (None 이면 제한 없음), recipe_name = 그 이름 (DA-013)
     # -option : settings = [bong][2026-12-23] [agent] 설정 => 만들어지는 글을 보여도 되는지 고름 (DA-019)
     # -option : check_provenance = [bong][2026-12-25] True 면 승인을 여기서 묻지 않는 저장(문서중앙화)의 이름 · 폴더 출처를 봄, recipe_steps = 레시피의 단계 (사용자 말로 봄, DA-023)
+    # -option : branch_tool_calls = [bong][2026-12-31] 자료원별 조사의 가지면 이 가지만의 도구 호출 상한 (0 이면 가지가 아님, DA-043)
+    #           => 가지가 상한에 걸리거나 열람 확인이 필요하면 이 가지만 멈춤 (limit_reason). 질문 전체를 '상한' 으로 만들거나 열람을 거절하지 않음
     # -option : reserve = 남겨 둘 모델 호출 수 (default=0) => 하위 에이전트는 주 에이전트가 답할 몫을 남긴다
     #------------------------------------------------------------------
     def __init__(self, agent_name:str, max_model_calls:int, max_tool_calls:int, specs:dict[str, ToolSpec],
                  notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
                  cut_draft:bool=False, grade_checker=None, allowed:set[str] | None=None, recipe_name:str="",
                  settings:dict | None=None, check_provenance:bool=False, recipe_steps:str="",
-                 volume=None, read_blocks:dict | None=None, hooks=None):
+                 volume=None, read_blocks:dict | None=None, hooks=None, branch_tool_calls:int=0):
         super().__init__()
         self.agent_name = agent_name
+        self.branch_tool_calls = branch_tool_calls      # [bong][2026-12-31] DA-043
+        self.own_tool_calls:int = 0
+        self.limit_reason:str = ""
         self.max_model_calls = max_model_calls - reserve
         self.max_tool_calls = max_tool_calls
         self.specs = specs
@@ -378,13 +384,20 @@ class RunGuard(AgentMiddleware):
         self.read_blocks = read_blocks if read_blocks is not None else {}
         self.hooks = hooks                              # [bong][2026-12-30] HookGate (꺼져 있으면 None, DA-037)
 
+    # [bong][2026-12-31] 상한에 걸림 => 가지면 그 가지만, 아니면 질문 전체에 적음 (DA-043)
+    def _note_limit(self, scope:RunScope, reason:str):
+        if self.branch_tool_calls > 0:
+            self.limit_reason = reason
+        else:
+            scope.limit_reason = reason
+
     #------------------------------------------------------------------
     # 모델 호출마다 => 마지막 한 번은 도구를 빼고 불러, 빈손으로 끝나지 않고 답하게 한다
     #------------------------------------------------------------------
     async def awrap_model_call(self, request, handler):
         scope = current_scope()
         if scope.model_calls >= self.max_model_calls:
-            scope.limit_reason = f'모델 호출 상한 {self.max_model_calls}회'
+            self._note_limit(scope=scope, reason=f'모델 호출 상한 {self.max_model_calls}회')
             return AIMessage(content="호출 상한에 걸려 여기서 멈췄습니다.")
 
         #==============================================================
@@ -398,7 +411,7 @@ class RunGuard(AgentMiddleware):
         scope.model_calls += 1
         is_last_call = scope.model_calls >= self.max_model_calls
         if is_last_call:
-            scope.limit_reason = f'모델 호출 상한 {self.max_model_calls}회'
+            self._note_limit(scope=scope, reason=f'모델 호출 상한 {self.max_model_calls}회')
             messages = list(request.messages) + [HumanMessage(content=LAST_CALL_NOTICE)]
             request = request.override(tools=[], messages=messages)
         elif len(request.tools) > 0:
@@ -591,9 +604,14 @@ class RunGuard(AgentMiddleware):
         # 1) 호출 수 상한 (하위 에이전트를 부르는 것 자체는 세지 않고, 그 안의 호출을 센다)
         if not is_subagent_call:
             if scope.tool_call_count >= self.max_tool_calls:
-                scope.limit_reason = f'도구 호출 상한 {self.max_tool_calls}회'
+                self._note_limit(scope=scope, reason=f'도구 호출 상한 {self.max_tool_calls}회')
                 return ToolMessage(content="오류: 도구 호출 상한에 걸렸습니다. 지금까지 얻은 내용으로 답하세요.",
                                    name=name, tool_call_id=tool_call["id"], status="error")
+            if self.branch_tool_calls > 0 and self.own_tool_calls >= self.branch_tool_calls:       # [bong][2026-12-31] DA-043
+                self.limit_reason = f'자료원별 도구 호출 상한 {self.branch_tool_calls}회'
+                return ToolMessage(content="오류: 이 자료원에서 쓸 수 있는 도구 호출을 다 썼습니다. 지금까지 얻은 내용으로 정리하세요.",
+                                   name=name, tool_call_id=tool_call["id"], status="error")
+            self.own_tool_calls += 1
             scope.tool_call_count += 1
 
         #==============================================================
@@ -650,6 +668,13 @@ class RunGuard(AgentMiddleware):
             volume_note = None
             if tool_call["id"] not in scope.volume_checked:
                 volume_note = self.volume.check(key=read_doc, scope=scope, is_scheduled=bool(self.settings.get("read_only", False)))
+                if volume_note is not None and self.branch_tool_calls > 0:          # [bong][2026-12-31] 가지는 물을 수 없음 => 거절로 굳히지 않고 주 에이전트에 넘김 (DA-043)
+                    self.limit_reason = BRANCH_VOLUME_TEXT
+                    self.notify(f'{VOLUME_LINE_START}확인이 필요해 {name} 을(를) 실행하지 않음 ({self.agent_name})')
+                    scope.tool_calls.append(ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=False, reason="volume_rejected",
+                                                           hooks=hook.rows() if hook is not None else []))
+                    return ToolMessage(content=f'오류: {BRANCH_VOLUME_TEXT}. 더 열지 말고 지금까지 얻은 내용으로 정리하세요.',
+                                       name=name, tool_call_id=tool_call["id"], status="error")
                 if volume_note is not None:
                     volume_note["decision"] = "rejected_no_approver"
                     scope.volume_decision = "rejected"

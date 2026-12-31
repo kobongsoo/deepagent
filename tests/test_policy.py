@@ -115,7 +115,7 @@ def test_example_policy_and_block_names_match_config(setup):
 @pytest.mark.parametrize("key, user, fixed", [
     ("mpower.allow_external_llm", "true", False), ("mpower.internal_hosts", '["api.example.com"]', []), ("trace.allow_external", "true", False),
     ("trace.save_text", "true", False), ("web.host", '"0.0.0.0"', "127.0.0.1"), ("llm.base_url", '"https://api.example.com/v1"', "http://127.0.0.1:1/v1"),
-    ("tools.read.max_file_mb", "900", 50)])
+    ("tools.read.max_file_mb", "900", 50), ("agent.branches.allow_mpower", "true", False)])      # [bong][2026-12-31] 자료원별 조사에서 문서중앙화 빼기 (DA-043)
 def test_fixed_value_wins(setup, key, user, fixed):
     section, name = key.rsplit(".", 1)
     value = json.dumps(fixed)

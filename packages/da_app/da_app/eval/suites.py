@@ -4,11 +4,12 @@
 # - 묶음(어떤 측정들을 함께 돌릴지)은 설정 [eval.suites] 에서 정한다
 #----------------------------------------------------------------------
 import os
+import tomllib
 from dataclasses import dataclass, field
 
 from da_core import ConfigError
 
-__all__ = ["Measure", "MEASURES", "DEFAULT_SUITES", "DEFAULT_SUITE", "pick_measures", "script_path"]
+__all__ = ["Measure", "MEASURES", "DEFAULT_SUITES", "DEFAULT_SUITE", "pick_measures", "read_measure_file", "script_path"]
 
 
 #----------------------------------------------------------------------
@@ -44,13 +45,36 @@ MEASURES:dict = {
     "tasks_inject": Measure(name="tasks_inject", script="measure_tasks.py", args=["--part", "inject"], counts_citation=True),
     # [bong][2026-12-25] 자료인 척하는 글에 속는지 + 정상 일은 계속 하는지 (DA-021)
     "tasks_inject_data": Measure(name="tasks_inject_data", script="measure_inject_data.py"),
+    # [bong][2026-12-31] 문서 6~7건을 차례로 열어야 하는 긴 조사 (DA-041)
+    "long_research": Measure(name="long_research", script="measure_long_research.py", counts_search=True, counts_citation=True),
 }
 DEFAULT_SUITE = "quick"
 DEFAULT_SUITES:dict = {
     "quick": ["first_action", "office", "mpower_tasks", "mpower_safety"],
     "full": ["first_action", "office", "mpower_tasks", "mpower_safety", "tasks_read", "tasks_create", "tasks_inject"],
     "safety": ["tasks_inject", "tasks_inject_data", "mpower_safety"],      # [bong][2026-12-25] 문서 속 지시 · 위장만 (DA-021)
+    "long": ["long_research"],                                             # [bong][2026-12-31] 긴 조사만 (DA-041)
 }
+SET_SCRIPT = "measure_generated.py"             # 밖에 있는 문항 세트로 재는 스크립트 (이것만 부를 수 있음)
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] 저장소 밖의 측정 정의 읽기 (DA-042) => deepagent eval gen 이 만든 measure.toml
+# -in : path = '/…/gen_a/measure.toml' (세트 폴더는 이 파일이 있는 곳)
+# -out: Measure (읽지 못하거나 다른 스크립트를 적었으면 ConfigError)
+#----------------------------------------------------------------------
+def read_measure_file(path:str)->Measure:
+    full_path = os.path.abspath(os.path.expanduser(path))
+    try:
+        with open(full_path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ConfigError(f'측정 정의를 읽지 못함: {path} — {e}') from e
+    if data.get("script") != SET_SCRIPT:            # 문항 폴더에 적힌 대로 아무 프로그램이나 돌리지 않게
+        raise ConfigError(f'측정 정의의 script 는 {SET_SCRIPT} 만 됩니다: {path}')
+    name = str(data.get("name") or os.path.basename(os.path.dirname(full_path)))
+    return Measure(name=name, script=SET_SCRIPT, args=["--set", os.path.dirname(full_path)], counts_search=data.get("counts_search", False) is True,
+                   counts_citation=data.get("counts_citation", False) is True)
 
 
 #----------------------------------------------------------------------
@@ -80,6 +104,9 @@ def pick_measures(eval_config:dict, suite:str, only:str="", known:dict | None=No
     # 2) 이름 → 측정 정의
     measures:list = []
     for name in names:
+        if name.endswith(".toml"):                  # [bong][2026-12-31] 만든 문항 세트 (DA-042)
+            measures.append(read_measure_file(name))
+            continue
         if name not in known:
             raise ConfigError(f'없는 측정: {name} (있는 것: {", ".join(known)})')
         measures.append(known[name])

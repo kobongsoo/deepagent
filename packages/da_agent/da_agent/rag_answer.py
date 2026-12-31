@@ -33,7 +33,7 @@ __all__ = ["RAG_TOOLS", "is_rag_only", "is_not_found", "needs_search", "write_ra
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
-RAG_TOOLS = frozenset({"search_docs", "get_document"})      # 이것만 썼으면 문서 검색 질문
+RAG_TOOLS = frozenset({"search_docs", "get_document", "load_evidence"})      # 이것만 썼으면 문서 검색 질문 ([bong][2026-12-31] 접은 근거 되찾기도, DA-041)
 MAX_WRITER_CHARS = 16000                                    # 근거 글 상한 (앞 근거부터 채움)
 NOT_FOUND_ANSWER = "문서에서 찾지 못했습니다."
 # 회사 문서에 있을 만한 질문인데 찾아도 없어 모델이 아는 대로 답할 때 끝에 붙이는 글 => 문서에 근거한 답으로 오해하지 않게
