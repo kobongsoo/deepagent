@@ -17,7 +17,7 @@
 
 ## Phase 4: Polish
 - [X] T008 실제 모델로 10번 재기, 웹 화면에서 끝까지 확인 — report/
-- [X] T009 예시 레시피 · 사용설명서 · 위키 카드 — 레시피/쇼핑몰구매/ · report/ · specs/
+- [X] T009 예시 레시피 · 사용설명서 · 위키 카드 — 레시피/쇼핑몰구매예시/ · report/ · specs/
 - [X] T011 로그인 없는 레시피, 접속 거절에서 바로 멈추기 — da_web_form/browser.py · tests/test_web_form_shop.py
 - [X] T012 약관 확인 "중요사항"을 spec.md 앞 · 사용설명서 앞 · 위키 카드에 넣기
 - [X] T013 위험을 알고 따로 적은 곳만 열기, 확인 카드 경고 (2026-12-27) — da_app/web_form_cli.py · config/config.toml · tests/test_web_form_shop.py
