@@ -113,3 +113,12 @@ def test_progress_line_loads_first_and_stops():
     finish = app.split("function finishTurn() {")[1][:120]
     assert "work.stop()" in finish
     assert "isConnected" in _script("progress.js")           # 결과로 바뀐 자리의 시계가 남아 돌지 않음
+
+
+# [bong][2027-01-02] 녹음을 글로 바꾸는 줄에 퍼센트와 막대 (DA-047 FR-004) => 실제 모양은 브라우저로 확인함
+def test_recording_line_has_bar():
+    progress = _script("progress.js")
+    assert 'make("progress", "work-bar")' in progress and "Math.min(99" in progress        # 마무리가 남았는데 100% 로 보이지 않게
+    assert "showRecordingWork(attachHint, listening)" in _script("attach.js")
+    watching = _script("recording.js").split("async function watchRecording")[1]
+    assert watching.index("one.doneSec = data.done_sec") < watching.index("drawRecordingWork(one)")

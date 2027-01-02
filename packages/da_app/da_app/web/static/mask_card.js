@@ -11,12 +11,26 @@
 // -in : card = 승인 카드, buttons = 단추 줄, data = 승인 요청 {id, tool, args, mask: {types: [{type, label, count}], text: '전화번호 2'}}
 //----------------------------------------------------------------------
 function addMaskOffer(card, buttons, data) {
-  card.insertBefore(make("div", "mask-found", "찾은 개인정보: " + data.mask.text), null);
+  // [bong][2027-01-02] 종류마다 찾은 값을 그대로 보임 (FR-011) => 무엇이 잡혔는지 보고 가릴지 정함
+  const found = make("div", "mask-found");
+  found.appendChild(make("div", "", "찾은 개인정보"));
+  const list = make("dl", "mask-values");
+  for (const row of data.mask.types) {
+    list.appendChild(make("dt", "", row.label + " " + row.count));
+    list.appendChild(make("dd", "", valuesText(row.values)));
+  }
+  found.appendChild(list);
+  card.appendChild(found);
   const button = make("button", "mask-button", "개인정보 가리고 승인");
   button.type = "button";
   button.title = "가린 글을 먼저 보여 줍니다";
   button.addEventListener("click", function () { openMaskPanel(card, data); });
   buttons.appendChild(button);
+}
+
+// [bong][2027-01-02] -in : values = [{value: '홍길동', count: 2}, {value: '김철', count: 1}] -out: '홍길동 (2곳), 김철'
+function valuesText(values) {
+  return values.map(function (row) { return row.count > 1 ? row.value + " (" + row.count + "곳)" : row.value; }).join(", ");
 }
 
 //----------------------------------------------------------------------
@@ -39,7 +53,7 @@ function openMaskPanel(card, data) {
     box.value = row.type;
     box.addEventListener("change", function () { loadMasked(card, panel, data); });
     label.appendChild(box);
-    label.appendChild(document.createTextNode(row.label + " " + row.count));
+    label.appendChild(make("span", "", row.label + " " + row.count + " — " + valuesText(row.values)));
     types.appendChild(label);
   }
   panel.appendChild(make("div", "approval-arg-name", "가릴 종류 — 남겨야 하는 것은 체크를 끄세요"));
@@ -116,7 +130,14 @@ function showMasked(body, masked, data) {
 
   const fileName = String(masked.args.file_name || "");
   if (fileName !== String(data.args.file_name || "")) parts.push(make("div", "mask-found", "파일 이름: " + fileName));
-  const preview = makeDocumentPreview(String(masked.args.content || ""), fileName, data.id);
+  // [bong][2027-01-02] 문서가 아닌 글(음성 대본)은 글자 그대로 => 예전에는 빈 문서(0자)로 보였음
+  const text = String(masked.args[masked.review_arg] || "");
+  const isDocument = DOCUMENT_TOOLS.includes(data.tool);
+  const preview = isDocument ? makeDocumentPreview(text, fileName, data.id) : make("div", "mask-text");
+  if (!isDocument) {
+    preview.appendChild(make("div", "approval-arg-name", "가린 글 (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
+    preview.appendChild(make("pre", "", text));
+  }
   for (const page of preview.querySelectorAll(".doc-page, pre")) markMasked(page, masked.marks);
   parts.push(preview);
   body.replaceChildren(...parts);
@@ -154,7 +175,10 @@ function closeMaskPanel(card, decision) {
     return;
   }
   panel.querySelector(".approval-buttons").remove();
-  for (const box of panel.querySelectorAll("input")) box.disabled = true;
-  const original = card.querySelector(":scope > .doc-preview");      // 저장하지 않은 원래 글은 지움
-  if (original !== null) original.remove();
+  // [bong][2027-01-02] 저장하지 않은 원래 글과 찾은 값은 지움 => 까닭 줄에도 원래 파일 이름이 들어 있음. 무엇을 가렸는지는 '가린 것' 줄에 남음
+  const types = panel.querySelector(".mask-types");
+  types.previousElementSibling.remove();                  // 제목 줄 "가릴 종류 — …"
+  types.remove();
+  const originals = ":scope > .doc-preview, :scope > .original-text, :scope > .mask-found, :scope > .approval-reason";
+  for (const original of card.querySelectorAll(originals)) original.remove();
 }

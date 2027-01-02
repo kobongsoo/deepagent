@@ -58,6 +58,8 @@ class MpowerSaveBlock(ToolBlock):
             name = file_name.strip()
             if os.path.splitext(name)[1] == "":
                 name += ".docx"
+            if name.lower().endswith(".html"):              # [bong][2027-01-02] 내 PC에는 저장하지만 커넥터가 받지 않는 형식 (DA-009 US19)
+                return "오류: 문서중앙화에는 .html 을 저장할 수 없습니다. 저장하지 않았습니다. — 저장했다고 말하지 마세요."
             text = content.replace("\r\n", "\n")
             text = SOURCE_NUMBER.sub("", text).strip() + "\n"
             try:

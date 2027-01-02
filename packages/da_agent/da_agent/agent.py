@@ -675,8 +675,10 @@ class DocAgent:
         # 여기서 잠깐 멈춰 사용자 입력을 기다린다 => 그래프가 멈춰 있는 때라 다른 일을 막지 않음
         # [bong][2026-12-23] 저장할 글의 등급을 먼저 보고 승인 화면에 함께 보임 (DA-015) => 실패해도 승인은 그대로 물음
         note = None
+        review_args = args
         if name in self.specs:
-            note = await review_grade(checker=self.grade_checker, spec=self.specs[name], args=await self._review_args(name=name, args=args),
+            review_args = await self._review_args(name=name, args=args)
+            note = await review_grade(checker=self.grade_checker, spec=self.specs[name], args=review_args,
                                       scope=scope, notify=self.notify)
         extra = {"note": note} if note is not None and self.approver_takes_note else {}
         provenance = self.provenance_by_action.pop(_action_key(name, args), None)       # [bong][2026-12-25] DA-023
@@ -693,7 +695,11 @@ class DocAgent:
             return {"type": "approve"}
         # [bong][2027-01-01] S · C 이고 개인정보가 있으면 가리고 승인하는 길도 함께 보임 (DA-048)
         if self.approver_takes_mask and name in self.specs:
-            offer = make_mask_offer(checker=self.grade_checker, spec=self.specs[name], args=args, note=note, client_ref=f'deepagent:{scope.run_id}')
+            # [bong][2027-01-02] 자료 번호만 받은 음성 도구도 읽을 글에서 찾음 (DA-049)
+            block = self.write_blocks.get(name)
+            whole_text = review_args.get(self.specs[name].review_arg) if review_args is not args else None
+            mask_args = block.text_args(args=args, text=whole_text) if block is not None else args
+            offer = make_mask_offer(checker=self.grade_checker, spec=self.specs[name], args=mask_args, note=note, client_ref=f'deepagent:{scope.run_id}')
             if offer is not None:
                 extra["mask"] = offer
         decision = self.approver(name, args, reason, **extra)

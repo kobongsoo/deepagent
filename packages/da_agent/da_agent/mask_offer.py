@@ -10,7 +10,7 @@
 #----------------------------------------------------------------------
 from dataclasses import dataclass, field
 
-from da_core import PRIVATE_LABELS, GradeNote, ToolSpec, mask_private, private_names
+from da_core import PRIVATE_LABELS, GradeNote, ToolSpec, mask_private, private_names, private_values
 
 __all__ = ["MaskOffer", "MaskedDraft", "make_mask_offer"]
 
@@ -42,6 +42,7 @@ class MaskOffer:
     before:GradeNote
     client_ref:str
     counts:dict = field(default_factory=dict)   # 찾은 개수 {'phone': 2, 'person': 1}
+    values:dict = field(default_factory=dict)   # [bong][2027-01-02] 찾은 값과 나온 횟수 {'person': {'홍길동': 2}} => 승인 화면에만 보임. 기록에 넣지 말 것 (FR-011)
 
     #------------------------------------------------------------------
     # 가린 초안 만들기 + 등급 다시 검사
@@ -74,7 +75,35 @@ def make_mask_offer(checker, spec:ToolSpec, args:dict, note:GradeNote | None, cl
     _, counts, _ = _mask_args(args=args, types=None)
     if len(counts) == 0:
         return None
-    return MaskOffer(checker=checker, spec=spec, args=args, before=note, client_ref=client_ref, counts=counts)
+    return MaskOffer(checker=checker, spec=spec, args=args, before=note, client_ref=client_ref, counts=counts, values=_found_values(args))
+
+
+# [bong][2027-01-02] 인자 안에서 찾은 값들 => 가리는 글과 같은 자리만 봄 (FR-011)
+# -out: {'phone': {'010-1234-5678': 1}, 'person': {'홍길동': 2}} (종류는 늘 같은 차례, 값은 나온 차례)
+def _found_values(args:dict)->dict:
+    texts = _texts(args)
+    names = _known_names(args)
+    found:dict = {}
+    for text in texts.values():
+        for type_name, values in private_values(text=text, names=names).items():
+            times = found.setdefault(type_name, {})
+            for value in values:
+                times[value] = times.get(value, 0) + 1
+    return {type_name: found[type_name] for type_name in PRIVATE_LABELS if type_name in found}
+
+
+# 가릴 글이 든 인자들 => template 은 등록한 템플릿의 이름이라 뺌
+def _texts(args:dict)->dict:
+    return {name: value for name, value in args.items() if isinstance(value, str) and name != "template"}
+
+
+# 본문의 '성명: 홍길동' 으로 확인한 이름을 파일 이름 '홍길동_경위서' 에서도 찾으려고 먼저 모음
+def _known_names(args:dict)->set:
+    names:set = set()
+    for value in args.values():
+        if isinstance(value, str):
+            names |= private_names(value)
+    return names
 
 
 #----------------------------------------------------------------------
@@ -82,17 +111,13 @@ def make_mask_offer(checker, spec:ToolSpec, args:dict, note:GradeNote | None, cl
 # -out: (가린 인자:dict, 종류별 개수:dict, 가린 뒤의 모양들:list)
 #----------------------------------------------------------------------
 def _mask_args(args:dict, types:list | None)->tuple[dict, dict, list]:
-    # 본문의 '성명: 홍길동' 으로 확인한 이름을 파일 이름 '홍길동_경위서' 에서도 가리려고 먼저 모음
-    names:set = set()
-    for value in args.values():
-        if isinstance(value, str):
-            names |= private_names(value)
-
+    names = _known_names(args)
+    texts = _texts(args)
     masked_args:dict = {}
     totals:dict = {}
     marks:list = []
     for name, value in args.items():
-        if not isinstance(value, str) or name == "template":
+        if name not in texts:
             masked_args[name] = value
             continue
         masked_args[name], shown, counts = mask_private(text=value, types=types, names=names)

@@ -21,7 +21,7 @@ from da_app.registry import load_blocks
 from da_core import BlockContext, ConfigError, PortError, canonical_path, make_file_id
 from da_index import Indexer
 from da_retrieve import Retriever
-from da_tool_document import CreateToolBlock, clean_file_name, resolve_output_dir
+from da_tool_document import CreateToolBlock, clean_file_name, format_notice, resolve_output_dir
 from da_tool_document.docx_file import markdown_to_docx
 from fakes import IS_WINDOWS, FakeEmbedder, FakeParser, FakeReranker, FakeStore, call, make_link, plain, scripted
 
@@ -272,9 +272,50 @@ def test_save_failure_leaves_nothing(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["", "  ", "../a.md", "a/b.md", "a\\b.md", ".숨김", "..", "a.", "a:b.md", "a*.md", "con", "NUL.md",
-                                  "com1.txt", "가\n나.md", "가\u202e나.md", "가\x1b.md", "가.hwp", "가.doc", "a.exe", "가" * 90])
+                                  "com1.txt", "가\n나.md", "가\u202e나.md", "가\x1b.md", "a/b.json", "가" * 90])
 async def test_create_refuses_bad_names(setup, name):
     assert (await setup.create(name)).startswith("오류") and setup.approvals == [] and setup.saved() == []
+
+
+# [bong][2027-01-02] 만들 수 없는 형식은 알리고 .md 로, 같은 프로그램의 옛 형식은 만들 수 있는 쪽으로 (DA-009 US19)
+@pytest.mark.parametrize("name, saved, notice", [
+    ("자료.json", "자료.md", "저장형식(.json)을 지원하지 않아서 .md로 저장합니다."), ("자료.XML", "자료.md", "저장형식(.xml)을 지원하지 않아서 .md로 저장합니다."),
+    ("보고.pdf", "보고.md", "저장형식(.pdf)을 지원하지 않아서 .md로 저장합니다."), ("가.hwp", "가.hwpx", "저장형식(.hwp)을 지원하지 않아서 .hwpx로 저장합니다."),
+    ("보고서.v2", "보고서.v2.md", ""), ("안내.html", "안내.html", ""), ("안내", "안내.md", "")])
+async def test_unknown_format_is_saved_as_markdown(setup, name, saved, notice):
+    answer = await setup.create(name)
+    assert setup.saved() == [saved] and answer.startswith("저장했습니다")
+    [(_, reason)] = setup.approvals
+    if notice == "":
+        assert "지원하지 않아서" not in answer + reason
+    else:
+        assert notice in answer and reason.startswith(f'{notice}\n새 파일: ') and reason.count(saved) == 1
+
+
+# 모델이 확장자를 빼고 불러도 질문에서 형식을 읽어 알림 (실제 모델이 그렇게 부름)
+@pytest.mark.parametrize("question, saved_name, notice", [
+    ("간식 안내를 json 파일로 저장해줘", "안내.md", ".json"), ("xml로 만들어줘", "안내.md", ".xml"), ("PDF 형식으로 예쁘게 저장해줘", "안내.docx", ".pdf"),
+    ("yaml 파일 하나 만들어줘", "안내.md", ".yaml"), ("자료.json으로 저장", "안내.md", ".json"), ("json으로 줘", "안내.md", ".json"),
+    ("docx와 json으로 저장해줘", "안내.docx", ""), ("설정.json 파일을 읽고 요약해서 저장해줘", "안내.md", ""), ("json 파일을 md로 바꿔줘", "안내.md", ""),
+    ("pdf 문서 찾아줘", "안내.md", ""), ("pdf로 저장된 규정을 요약해 저장해줘", "안내.md", ""), ("문서로 저장해줘", "안내.md", ""), ("docx로 저장해줘", "안내.docx", "")])
+def test_format_is_read_from_the_question(question, saved_name, notice):
+    shown = format_notice(file_name="안내", saved_name=saved_name, extensions=[".md", ".docx"], question=question)
+    extension = saved_name.split(".")[1]
+    assert shown == ("" if notice == "" else f'저장형식({notice})을 지원하지 않아서 .{extension}로 저장합니다.')
+
+
+# 부탁한 형식의 확장자를 빠뜨리면 한 번 돌려보냄. 그래도 빼면 .md 로 저장
+async def test_lost_extension_is_returned_once(setup, tmp_path):
+    for question, names, saved in [("요약해서 .html 문서로 만들어줘.", ["가", "가.html"], ["가.html"]), ("txt로 저장해줘", ["나", "나"], ["가.html", "나.md"]),
+                                   ("ppt로 만들어줘", ["다.pptx"], ["가.html", "나.md", "다.pptx"]), ("html 파일을 읽고 정리해줘", ["라"], ["가.html", "나.md", "다.pptx", "라.md"])]:
+        agent = setup.agent(*[call("create_document", file_name=name, content="# 글\n내용") for name in names], answer=True)
+        result = await agent.ask(question)
+        assert setup.saved() == saved and [record.ok for record in result.tool_calls] == [False] * (len(names) - 1) + [True]
+
+
+async def test_rejected_format_change_saves_nothing(setup):
+    await setup.create("자료.json", answer=False)
+    assert setup.saved() == []
 
 
 def test_clean_file_name_keeps_good_names():

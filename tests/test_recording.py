@@ -144,6 +144,27 @@ async def test_server_dies_midway(desk_of):
     assert (await finish(desk_of(blinks), "pieces=2"))[1]["state"] == "ready"
 
 
+# [bong][2027-01-02] 같은 녹음을 또 붙이면 받아쓰기 서버를 다시 부르지 않음. × 로 뺐으면 글도 지웠으므로 다시 받아씀 (DA-047 FR-019)
+async def test_same_recording_is_heard_once(desk_of):
+    asked:list = []
+
+    def server(request):
+        asked.append(1)
+        return hears(request)
+    desk = desk_of(server)
+    first, _ = await finish(desk, "pieces=3")
+    heard_count = len(asked)
+    second, state = await finish(desk, "pieces=3", name="사본.m4a")
+    assert len(asked) == heard_count and (state["state"], state["warnings"]) == ("ready", ["00:57 ~ 02:00 에는 알아들은 말이 없습니다"])
+    kept = [desk.attachments.get(key) for key in [first, second]]
+    assert kept[0].recording is kept[1].recording and [one.name for one in kept] == ["회의.m4a", "사본.m4a"]
+    for key in [first, second]:
+        await desk.drop(key)
+        desk.attachments.drop(key)
+    await finish(desk, "pieces=3")
+    assert len(asked) == heard_count * 2
+
+
 async def test_drop_stops_and_cleans(desk_of):
     desk = desk_of(hears)
     first = await desk.receive(chunks=chunks("pieces=1 sleep=30"), name="가.mp3", size_hint=0)

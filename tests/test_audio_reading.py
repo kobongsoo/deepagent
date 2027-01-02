@@ -56,6 +56,17 @@ CASES = [
 ]
 
 
+# [bong][2027-01-02] 개인정보를 가린 자리 (DA-048) => 예전에는 '공일공-마이너스 오천육백칠십팔' 로 읽음
+@pytest.mark.parametrize("written, expected", [
+    ("장○○ 대표와 홍○○은 왔고 김○이 갔다.", "장 모 대표와 홍 모는 왔고 김 모가 갔다."),
+    ("전화는 010-○○○○-5678입니다.", "전화는 가린 번호입니다."), ("계좌 ○○○-○○○-○○6789으로 보냄", "계좌 가린 번호로 보냄"),
+    ("900101-○○○○○○○", "가린 번호"), ("4111-○○○○-○○○○-1111", "가린 번호"), ("123-○○-○○○○○", "가린 번호"),
+    ("메일은 h○○○@example.com입니다", "메일은 가린 메일 주소입니다"), ("서울시 마포구 ○○○", "서울시 마포구 가린 주소"),
+    ("○○부서에서 3개를 ○ 표시", "부서에서 세 개를 표시")])
+def test_masked_places(written, expected):
+    assert to_spoken(written)[0] == expected
+
+
 @pytest.mark.parametrize("written, expected", CASES)
 def test_reads_numbers(written, expected):
     assert to_spoken(written)[0] == expected

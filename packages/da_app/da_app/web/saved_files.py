@@ -28,7 +28,7 @@ __all__ = ["SavedFiles", "SavedFileError", "saved_file_routes"]
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
-OPEN_EXTENSIONS = [".docx", ".hwpx", ".xlsx", ".pptx", ".md", ".txt"]        # 저장 도구가 만드는 형식만 엶
+OPEN_EXTENSIONS = [".docx", ".hwpx", ".xlsx", ".pptx", ".md", ".txt", ".html"]        # 저장 도구가 만드는 형식만 엶
 MAX_SHOWN_CHARS = 50_000                      # 미리보기는 여기까지만
 READ_TIMEOUT_SEC = 60
 

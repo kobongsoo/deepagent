@@ -317,6 +317,13 @@
     <div class="popup-buttons"><button type="button" id="template-refusal-close">닫기</button></div>
   </dialog>
 
+  <!-- [bong][2027-01-02] 승인 카드와 함께 띄우는 알림 (DA-009 US19) => [확인] 이나 Esc 로 닫음 -->
+  <dialog id="notice-popup" class="popup" aria-labelledby="notice-popup-title">
+    <h2 id="notice-popup-title"></h2>
+    <p id="notice-popup-text"></p>
+    <div class="popup-buttons"><button type="button" id="notice-popup-close">확인</button></div>
+  </dialog>
+
   <script src="/static/progress.js"></script>
   <script src="/static/form_look.js"></script>
   <script src="/static/run_template.js"></script>

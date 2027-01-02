@@ -285,10 +285,14 @@ async def test_create_hwpx_and_xlsx_say_what_they_make(tmp_path):
     assert "32,767자" in answer and not (tmp_path / "저장" / "긴.xlsx").exists()
 
 
-async def test_create_refuses_hwpx_when_settings_leave_it_out(tmp_path):
+# [bong][2027-01-02] 설정에서 뺀 형식도 알리고 .md 로. .md 도 뺐으면 거절 (DA-009 US19)
+async def test_create_changes_hwpx_when_settings_leave_it_out(tmp_path):
     loaded = create_tool(tmp_path, extensions=[".md", ".docx"])
     answer = await loaded.tools[0].ainvoke({"file_name": "보고.hwpx", "content": "# 보고"})
-    assert answer.startswith("오류:") and not (tmp_path / "저장").exists()
+    assert "저장형식(.hwpx)을 지원하지 않아서 .md로" in answer and [path.name for path in (tmp_path / "저장").iterdir()] == ["보고.md"]
+    loaded = create_tool(tmp_path, extensions=[".docx"])
+    answer = await loaded.tools[0].ainvoke({"file_name": "자료.json", "content": "# 보고"})
+    assert answer.startswith("오류:") and len(list((tmp_path / "저장").iterdir())) == 1
 
 
 #----------------------------------------------------------------------

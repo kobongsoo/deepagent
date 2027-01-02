@@ -17,15 +17,16 @@ from .office_writer import WRITABLE_EXTENSIONS, ContentError, write_file
 from .pptx_extras import TURN_PICTURES, PictureFinder, describe_extras        # [bong][2026-12-31] 파워포인트의 차트 · 그림 (DA-009 US7 · US8)
 from .source_check import fix_miscopied         # [bong][2027-01-01] 붙인 파일의 표를 옮기다 틀린 글자 (DA-009 US13)
 from .template_store import TemplateStore         # [bong][2026-12-25] 한글 양식의 칸 채우기 (DA-009 US4)
-from .write_file import clean_file_name, resolve_output_dir, save_new_file
+from .write_file import clean_file_name, format_notice, missing_extension, replace_extension, resolve_output_dir, save_new_file
 
 __all__ = ["CreateToolBlock"]
 
 DEFAULT_EXTENSIONS = WRITABLE_EXTENSIONS          # 만들 수 있는 형식 전부이기도 함 ([bong][2026-12-21] .hwpx · .xlsx 추가)
 
-RICH_EXTENSIONS = [".docx", ".hwpx", ".pptx"]      # [bong][2027-01-01] 차트 · 그림 · 도식을 넣을 수 있는 형식 (DA-009 US10)
+LOST_NOTE = "사용자가 말한 형식의 확장자가 빠졌습니다."       # [bong][2027-01-02] 확장자를 빼고 부른 저장 (DA-009 US19)
+RICH_EXTENSIONS = [".docx", ".hwpx", ".pptx", ".html"]      # [bong][2027-01-01] 차트 · 그림 · 도식을 넣을 수 있는 형식 (DA-009 US10)
 # [bong][2026-12-21] 승인 화면에 보일 형식 이름 (DA-009)
-KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑셀 시트", ".pptx": "파워포인트 문서"}        # [bong][2026-12-31] .pptx (DA-009 US6)
+KIND_NAMES = {".docx": "워드 문서", ".hwpx": "한글 문서", ".xlsx": "엑셀 시트", ".pptx": "파워포인트 문서", ".html": "웹 문서(HTML)"}        # [bong][2026-12-31] .pptx (DA-009 US6)
 
 WRITTEN_DATE = re.compile(r"(?:19|20)\d{2}\s*[-./년]\s*\d{1,2}")         # [bong][2027-01-01] 표지에 적힌 날짜 (DA-009 US18)
 PICTURE_LINE = re.compile(r"!\[[^\]\n]*\]\([^)\n]+\)")         # [bong][2027-01-01] 글에 그림 줄이 있는지 (DA-009 US14)
@@ -191,6 +192,13 @@ class CreateToolBlock(ToolBlock):
         stem, asked_extension = os.path.splitext(file_name.strip())
         if has_design and extensions == [".pptx"] and asked_extension.lower() in DEFAULT_EXTENSIONS:
             file_name = f'{stem}.pptx'
+        # [bong][2027-01-02] 만들 수 없는 형식은 알리고 .md 로 (DA-009 US19). 양식은 형식이 정해져 있어 바꾸지 않음
+        if not is_template:
+            scope = current_scope()
+            lost = missing_extension(file_name=file_name, extensions=extensions, question=scope.question) if scope is not None else ""
+            if lost != "" and not scope.is_extension_returned:          # 한 번만 돌려보냄
+                return "", b"", f'{LOST_NOTE} file_name 을 "{nfc(file_name.strip())}{lost}" 로, content 는 그대로 다시 부르세요.', ""
+            file_name, _ = replace_extension(file_name=file_name, extensions=extensions)
         name, error = clean_file_name(file_name=file_name, extensions=extensions)
         if error != "":
             return "", b"", error, ""
@@ -242,6 +250,14 @@ class CreateToolBlock(ToolBlock):
             return "", b"", "내용에 파일로 저장할 수 없는 글자가 있어 저장하지 않았습니다.", ""
         return name, data, "", note
 
+    # [bong][2027-01-02] 부탁한 형식과 다른 형식으로 저장할 때의 알림 (DA-009 US19) -out: '저장형식(.json)을 …' ('' = 그대로 저장)
+    def _format_notice(self, file_name:str, saved_name:str, template:str)->str:
+        if template.strip() != "":
+            return ""
+        scope = current_scope()
+        question = scope.question if scope is not None else ""
+        return format_notice(file_name=file_name, saved_name=saved_name, extensions=self.extensions, question=question)
+
     #------------------------------------------------------------------
     # 승인받을 이유 => 저장할 수 없는 호출이면 묻지 않음 (도구가 오류로 알리고 끝남)
     #------------------------------------------------------------------
@@ -251,6 +267,12 @@ class CreateToolBlock(ToolBlock):
                                                 template=str(args.get("template") or ""))
         if error != "":
             return ""
+        # [bong][2027-01-02] 형식이 바뀌면 승인 화면 맨 앞에 알리고, 웹은 팝업으로도 띄움 (DA-009 US19)
+        asked_name = str(args.get("file_name") or "")
+        notice = self._format_notice(file_name=asked_name, saved_name=name, template=str(args.get("template") or ""))
+        scope = current_scope()
+        if scope is not None:
+            scope.note_format_change(file_name=asked_name, text=notice)
         kind = ""
         kind_name = KIND_NAMES.get(os.path.splitext(name)[1].lower(), "")     # [bong][2026-12-21] 한글 · 엑셀도 (DA-009)
         if note != "":                              # [bong][2026-12-25] 양식을 채운 파일 (DA-009 US4)
@@ -285,7 +307,8 @@ class CreateToolBlock(ToolBlock):
                 from .pptx_prose import has_hidden_chart         # [bong][2027-01-01] DA-009 US18
                 kind += ". 글에 적힌 연도별 · 순위 숫자는 차트로도 그림" if has_hidden_chart(content) else ""
                 kind += "" if not has_tiles(content) else ". 차트 옆의 합계 · 평균 · 최고 · 증감 · 연평균 성장은 표의 숫자로 계산해 더함"
-        return f'새 파일: {nfc(os.path.join(self.output_dir, name))} ({len(str(args.get('content') or '').strip())}자{kind})'
+        lead = f'{notice}\n' if notice != "" else ""
+        return f'{lead}새 파일: {nfc(os.path.join(self.output_dir, name))} ({len(str(args.get('content') or '').strip())}자{kind})'
 
     #------------------------------------------------------------------
     # [bong][2026-12-31] 파워포인트 양식 열기 (DA-009 US9) => 못 쓰면 알리고 기본 모양으로
@@ -336,6 +359,8 @@ class CreateToolBlock(ToolBlock):
             if error.startswith(ENGLISH_NOTE):      # [bong][2027-01-01] 같은 낱말로는 한 번만 돌려보냄 (DA-009 US13)
                 self.returned_words.update(mixed_english(content))
                 self.english_returns += 1
+            if error.startswith(LOST_NOTE) and current_scope() is not None:         # [bong][2027-01-02] DA-009 US19
+                current_scope().is_extension_returned = True
             if error.startswith(WORDY_NOTE):
                 self.wordy_returns += 1
             if error != "":
@@ -354,6 +379,9 @@ class CreateToolBlock(ToolBlock):
                 saved_text, _ = add_missing_picture(name=name, text=saved_text)
                 saved_text = saved_text if template.strip() != "" else add_written_date(name=name, text=saved_text)
             current_scope().add_saved_file(path=path, text="" if template.strip() != "" else saved_text)
+            notice = self._format_notice(file_name=file_name, saved_name=name, template=template)        # [bong][2027-01-02] DA-009 US19
+            if notice != "":
+                return f'저장했습니다: {nfc(path)} — {notice} 답의 첫 줄에 이 말을 그대로 알리고, 저장한 경로도 알려 주세요. 다시 저장하지 마세요.'
             return f'저장했습니다: {nfc(path)} — 색인은 하지 않았습니다. 사용자에게 저장한 경로를 알려 주세요.'
 
         @tool
@@ -361,8 +389,8 @@ class CreateToolBlock(ToolBlock):
             """사용자가 파일로 저장하라고 할 때만, 새 문서를 파일로 저장한다. 있는 파일은 고치거나 지울 수 없다.
 
             Args:
-                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx, 파워포인트는 .pptx — 엑셀은 표 중심 문서에, 파워포인트는 '# 제목' 한 번 뒤 '## ' 마다 슬라이드 한 장)
-                content: 저장할 Markdown 내용 전체. 워드 · 한글 · 파워포인트에서 쓸 수 있는 것: 숫자 표 바로 윗줄에 '[차트: 막대] 제목' 을 쓰면 차트가 된다(막대 · 가로막대 · 선 · 원, 첫 칸은 항목 이름, 나머지 칸은 확인된 숫자만). '[도식: 흐름] 제목' 바로 아래에 단계를 번호 목록으로 쓰면 화살표로 이은 상자가 되고, '[도식: 계층] 제목' 아래에 들여 쓴 목록을 쓰면 조직도처럼 된다(상자 8개까지). 사용자가 붙이거나 방금 만든 그림은 한 줄에 '![설명](파일이름)' 으로 넣는다.
+                file_name: 파일 이름만. 폴더는 정해져 있어 넣지 않는다. 사용자가 말한 형식의 확장자를 꼭 붙인다. 예: 출장 안내문.md (워드는 .docx, 한글은 .hwpx, 엑셀은 .xlsx, 파워포인트는 .pptx, 웹 문서는 .html, json 을 말하면 .json · pdf 를 말하면 .pdf — 저장할 수 없는 형식은 프로그램이 바꿔 저장하고 알린다. 엑셀은 표 중심 문서에, 파워포인트는 '# 제목' 한 번 뒤 '## ' 마다 슬라이드 한 장)
+                content: 저장할 Markdown 내용 전체 (어느 형식이든 Markdown 으로 쓴다. HTML · JSON 으로 쓰지 않는다). 워드 · 한글 · 파워포인트 · 웹 문서에서 쓸 수 있는 것: 숫자 표 바로 윗줄에 '[차트: 막대] 제목' 을 쓰면 차트가 된다(막대 · 가로막대 · 선 · 원, 첫 칸은 항목 이름, 나머지 칸은 확인된 숫자만). '[도식: 흐름] 제목' 바로 아래에 단계를 번호 목록으로 쓰면 화살표로 이은 상자가 되고, '[도식: 계층] 제목' 아래에 들여 쓴 목록을 쓰면 조직도처럼 된다(상자 8개까지). 사용자가 붙이거나 방금 만든 그림은 한 줄에 '![설명](파일이름)' 으로 넣는다.
             """
             return await save(file_name=file_name, content=content, template="")
 

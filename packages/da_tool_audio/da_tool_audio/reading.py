@@ -68,6 +68,13 @@ ARTICLE = re.compile(r"(제\s?)?(\d+)(조|항|호|절|편|장)의\s?(\d+)(?!\d)"
 ORDER_NUMBER = re.compile(rf"제\s?(\d+)(?:\s?({'|'.join(SINO_UNITS)}))?")
 AMOUNT_UNIT = re.compile(rf"(?<![\d.])({AMOUNT})(\s?)({'|'.join(re.escape(unit) for unit in LATIN_UNITS)}|{'|'.join(NATIVE_UNITS)}|{'|'.join(SINO_UNITS)})?")
 SCALES = ("천만", "백만", "십만", "조", "억", "만", "천", "백", "십")
+# [bong][2027-01-02] 가린 자리의 모양 → 읽는 말 (위에서부터). 가린 말은 모두 받침 없이 끝나므로 뒤의 조사도 맞춤
+MASKED_SHAPES = [(r"[A-Za-z0-9]○{2,}@[A-Za-z0-9.\-]*[A-Za-z0-9]", "가린 메일 주소"),
+                 (r"(?<![가-힣A-Za-z\d○\-])(?=[\d\-]*○{2})(?=[○\-]*\d)[\d○]+(?:[\- ]?[\d○]+)*", "가린 번호"),
+                 (r"(?<=[시군구읍면동리로길도] )○{3}(?!○)", "가린 주소"),
+                 (r"(?<![가-힣○])([가-힣])○{1,3}(?![○\d])", r"\1 모")]
+PARTICLE = r"(?P<particle>(?:으로|은|이|을|과)(?![가-힣]))?"
+PARTICLES = {"으로": "로", "은": "는", "이": "가", "을": "를", "과": "와"}
 ACRONYM = re.compile(r"(?<![A-Za-z])([A-Z]{1,5})(?![A-Za-z])")
 
 
@@ -256,8 +263,10 @@ def _apply_words(text:str, words:dict)->str:
 #----------------------------------------------------------------------
 def to_spoken(text:str, readings:dict | None=None)->tuple[str, list[str]]:
     reader = _Reader()
+    # 0) [bong][2027-01-02] 가린 자리 ('홍○○' · '010-○○○○-5678') => 기호를 빼면 '공일공-마이너스 …' 처럼 엉뚱하게 읽힘 (DA-048)
+    spoken = _read_masked(text)
     # 1) 정해 둔 읽는 법 → 흔한 말
-    spoken = _apply_words(text, readings or {})
+    spoken = _apply_words(spoken, readings or {})
     spoken = _apply_words(spoken, WORDS)
     spoken = re.sub(r"([A-Za-z0-9._\-]+)@([A-Za-z0-9.\-]+)", lambda found: found.group(0).replace("@", " 골뱅이 ").replace(".", " 점 "), spoken)
     spoken = re.sub(r"\(주\)|㈜", "주식회사 ", spoken)
@@ -318,6 +327,17 @@ def to_spoken(text:str, readings:dict | None=None)->tuple[str, list[str]]:
     spoken = re.sub(r" ([.,!?])", r"\1", spoken)
     spoken = re.sub(r"^[ ,]+|[ ,]+$", "", spoken, flags=re.MULTILINE)
     return spoken, reader.numbers
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 개인정보를 가린 자리를 말로 => '홍○○은' → '홍 모는', '010-○○○○-5678' → '가린 번호' (남은 숫자도 읽지 않음)
+#----------------------------------------------------------------------
+def _read_masked(text:str)->str:
+    if "○" not in text:
+        return text
+    for pattern, words in MASKED_SHAPES:
+        text = re.sub(pattern + PARTICLE, lambda found, words=words: found.expand(words) + PARTICLES.get(found.group("particle"), ""), text)
+    return text
 
 
 # 범위의 앞쪽에도 단위를 붙여 두 수로 나눔 (단위를 읽는 것은 다음 규칙이 함)

@@ -92,6 +92,11 @@ class ToolBlock:
     async def prepare_call(self, tool_name:str, args:dict)->str | None:
         return None
 
+    # [bong][2027-01-02] 가린 글로 실행할 때 쓸 인자 (DA-048) => 자료 번호만 받은 도구는 가져온 글을 인자에 담아야 가릴 수 있음
+    # -in : text = prepare_call 이 돌려준 글 (None 이면 가져온 글이 없음) -out: args:dict
+    def text_args(self, args:dict, text:str | None)->dict:
+        return args
+
     #------------------------------------------------------------------
     # 실행 전에 사용자 승인이 필요한지 => write · external 도구에만 물어본다
     # -in : tool_name = 'index_documents', args = {'path': '/…'}

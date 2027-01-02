@@ -383,8 +383,8 @@ function showApproval(data) {
   if (reasonText) card.appendChild(make("div", "approval-reason", reasonText));
   if (readingParts.length > 0) {
     const [readingName, ...readingLines] = readingParts.join("\n\n").split("\n");
-    card.appendChild(make("div", "approval-arg-name", readingName));
-    card.appendChild(make("pre", "", readingLines.join("\n")));
+    card.appendChild(make("div", "approval-arg-name original-text", readingName));      // [bong][2027-01-02] original-text = 가린 글로 승인하면 지우는 원래 글 (DA-048)
+    card.appendChild(make("pre", "original-text", readingLines.join("\n")));
   }
 
   // 짧은 인자는 한 줄, 줄바꿈이 든 긴 글은 따로
@@ -400,16 +400,16 @@ function showApproval(data) {
     }
   }
   if (Object.keys(shortArgs).length > 0) {
-    card.appendChild(make("div", "approval-arg-name", "인자"));
-    card.appendChild(make("pre", "", JSON.stringify(shortArgs, null, 1)));
+    card.appendChild(make("div", "approval-arg-name original-text", "인자"));
+    card.appendChild(make("pre", "original-text", JSON.stringify(shortArgs, null, 1)));
   }
   for (const [name, text] of longTexts) {
     if (name === "content" && DOCUMENT_TOOLS.includes(data.tool)) {                    // [bong][2027-01-01] FR-025
       card.appendChild(makeDocumentPreview(text, String(data.args.file_name || ""), data.id));
       continue;
     }
-    card.appendChild(make("div", "approval-arg-name", name + " (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
-    card.appendChild(make("pre", "", text));
+    card.appendChild(make("div", "approval-arg-name original-text", name + " (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
+    card.appendChild(make("pre", "original-text", text));
   }
 
   // [bong][2026-12-23] 저장할 글의 예상 등급 (DA-015) : 제목 옆 배지 + 버튼 바로 위 설명. 경고할 등급이면 승인 버튼을 강조하지 않음
@@ -441,6 +441,17 @@ function showApproval(data) {
   card.appendChild(buttons);
   turn.body.appendChild(card);
   scrollDown();
+  if (data.popup) showNotice(data.popup.title, data.popup.text);      // [bong][2027-01-02] 부탁한 형식으로 저장하지 못할 때 (DA-009 US19)
+}
+
+// [bong][2027-01-02] 알림 팝업 => [확인] 을 누르면 승인 카드로 돌아감 (승인은 따로 누름)
+const noticePopup = document.getElementById("notice-popup");
+document.getElementById("notice-popup-close").addEventListener("click", function () { noticePopup.close(); });
+
+function showNotice(title, text) {
+  document.getElementById("notice-popup-title").textContent = title;
+  document.getElementById("notice-popup-text").textContent = text;
+  if (!noticePopup.open) noticePopup.showModal();
 }
 
 // [bong][2027-01-01] -option : maskId = 가린 글로 승인할 때 그 초안의 번호 (DA-048)

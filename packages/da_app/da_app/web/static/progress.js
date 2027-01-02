@@ -5,6 +5,7 @@
 // - 시간은 화면 읽기 프로그램이 1초마다 읽지 않게 함 (하는 일이 바뀔 때만 읽음)
 // - 호출 예시
 //   const work = startWork(box, "생각하는 중", { hasTotal: true });
+//   work.percent(84, 210);                          // [bong][2027-01-02] 막대와 40% (끝이 정해진 일)
 //   work.change("그림을 그리는 중", "보통 10초 안팎");  work.note("약 820자");  work.stop();
 //   showWaiting(box, "원본을 읽는 중");            // 칸을 비우고 진행 줄만
 //----------------------------------------------------------------------
@@ -42,7 +43,7 @@ function workTime(seconds) {
 // 진행 줄 만들기
 // -in : parent = 넣을 칸, text = '문서를 찾는 중' ('…' 는 붙여 줌)
 // -option : options.hasTotal = true 면 전체 시간도 보임 (단계가 여럿인 일), options.startedAt = 시작한 때 (Date.now() 값. 없으면 지금), options.isMidway = true 면 앞 단계가 있었던 일 (이 일의 시간은 지금부터 셈)
-// -out: {element, change(text, note), note(text), stop()}
+// -out: {element, change(text, note), note(text), percent(done, total), stop()}
 //----------------------------------------------------------------------
 function startWork(parent, text, options) {
   const hasTotal = Boolean(options && options.hasTotal);
@@ -50,6 +51,8 @@ function startWork(parent, text, options) {
   let stepAt = options && options.isMidway ? Date.now() : startedAt;      // 지금 하는 일을 시작한 때
   let stepText = text;
   let noteText = "";
+  let percentText = "";                                                   // [bong][2027-01-02] '81%' (모르면 비움)
+  let bar = null;                                                         // [bong][2027-01-02] 막대 => 얼마나 했는지 알 때 만듦
 
   const element = make("span", "work-line");
   const spinner = make("span", "work-spinner");
@@ -63,6 +66,7 @@ function startWork(parent, text, options) {
   function draw() {
     const now = Date.now();
     const parts = [];
+    if (percentText !== "") parts.push(percentText);
     if (noteText !== "") parts.push(noteText);
     parts.push(workTime((now - stepAt) / 1000));
     if (hasTotal && stepAt !== startedAt) parts.push("전체 " + workTime((now - startedAt) / 1000));
@@ -89,6 +93,24 @@ function startWork(parent, text, options) {
     // 옆에 적을 말만 바꾸기 (쓴 글자 수처럼 자주 바뀌는 것)
     note: function (nextNote) {
       noteText = nextNote;
+      draw();
+    },
+    //------------------------------------------------------------------
+    // [bong][2027-01-02] 얼마나 했는지 막대와 퍼센트로 (DA-047 FR-004)
+    // -in : done = 84, total = 210 (같은 단위. total 이 0 이면 아직 모르는 것이라 보이지 않음)
+    // => 마무리가 남았는데 다 된 것처럼 보이지 않게 99% 까지만. 끝나면 부른 쪽이 줄을 결과로 바꿈
+    //------------------------------------------------------------------
+    percent: function (done, total) {
+      if (!(total > 0)) return;
+      const value = Math.min(99, Math.max(0, Math.floor(done / total * 100)));
+      if (bar === null) {
+        bar = make("progress", "work-bar");
+        bar.max = 100;
+        bar.setAttribute("aria-label", stepText);
+        element.insertBefore(bar, clock);
+      }
+      bar.value = value;
+      percentText = value + "%";
       draw();
     },
     stop: function () {

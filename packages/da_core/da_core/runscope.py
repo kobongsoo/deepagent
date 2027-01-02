@@ -66,6 +66,9 @@ class RunScope:
 
     # [bong][2027-01-01] 이 질문에서 저장한 파일 [{'path', 'text', 'stamp'}] => 웹 답 아래의 [열기] · [미리보기] (DA-010 FR-026)
     saved_files:list[dict] = field(default_factory=list)
+    format_notices:dict = field(default_factory=dict)         # [bong][2027-01-02] 형식을 바꿔 저장할 때의 알림 {"자료.json": "저장형식(.json)을 …"} (DA-009 US19)
+
+    is_extension_returned:bool = False          # [bong][2027-01-02] 확장자를 빠뜨린 저장을 돌려보냈는지 => 질문 하나에 한 번만 (DA-009 US19)
 
     audio_count:int = 0                                             # [bong][2027-01-02] 이 질문에서 만들기 시작한 음성 수 (DA-049)
     audio_refused:list[str] = field(default_factory=list)           # [bong][2027-01-02] 부탁한 길이와 달라 돌려보낸 음성 대본 => 두 번까지만 (DA-049)
@@ -203,6 +206,12 @@ class RunScope:
             if name not in self.degraded:
                 self.degraded.append(name)
 
+
+    # [bong][2027-01-02] 부탁한 형식으로 저장하지 못할 때 화면에 띄울 글 (DA-009 US19) -in : file_name = 도구가 받은 이름 '자료.json', text = '' 이면 지움
+    def note_format_change(self, file_name:str, text:str):
+        self.format_notices.pop(file_name, None)
+        if text != "":
+            self.format_notices[file_name] = text
 
     # [bong][2027-01-01] 저장한 파일 적기 (DA-010 FR-026) -in : text = 저장한 글 (양식을 채운 파일이라 글과 모양이 다르면 '')
     # [bong][2027-01-01] -option : picture = 만든 그림이면 다시 그릴 때 쓸 값 {'description', 'prompt_en', 'shape'} (DA-045 US3)

@@ -63,6 +63,13 @@ class AudioToolBlock(ToolBlock):
                 texts[source] = ("", "", e.message)
         return texts[source][1]
 
+    # [bong][2027-01-02] 가릴 수 있게 자료의 글을 대본 자리에 담음. 길이는 이미 봤고, 가리면 조금 달라지므로 다시 재지 않음
+    def text_args(self, args:dict, text:str | None)->dict:
+        made = {**args, "length_sec": 0}
+        if text is not None:
+            made.update(script=text, source="")
+        return made
+
     def _source(self, args:dict)->str:
         return str(args.get("source") or "").strip().strip("[]")
 

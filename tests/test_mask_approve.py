@@ -135,6 +135,14 @@ def test_when_to_offer():
     assert offer("S", spec=ToolSpec(name="create_image", review_arg="content", auto_args=["prompt_en"])) is None      # 그림 설명은 결과물이 아님
 
 
+# [bong][2027-01-02] 찾은 값이 나온 횟수와 함께, 종류별 개수와 같게 (FR-011)
+def test_found_values():
+    made = offer("S", args={"file_name": "홍길동 안내.docx", "content": LETTER, "template": "홍길동 양식"})
+    assert made.values["person"] == {"홍길동": 3, "김철": 1, "이영희": 1} and made.values["phone"] == {"010-1234-5678": 1}
+    assert made.values["email"] == {"hong@example.com": 1} and list(made.values["account"]) == ["110-123-456789", "220-12-345678"]
+    assert {name: sum(times.values()) for name, times in made.values.items()} == made.counts
+
+
 # 공개 등급도 개인정보가 하나라도 있으면 (2027-01-01 사용자 결정)
 @pytest.mark.parametrize("text, offered", [
     ("작성 예: 900101-1234567", True), ("900101-5234567", True), ("카드 4111-1111-1111-1111", True), ("입금 110-123-456789", True),
@@ -250,6 +258,7 @@ async def test_contact_only_public_has_button(tmp_path):
     kit = Kit(tmp_path, FakeChecker("O"), content="# 안내\n\n담당자: 홍길동 010-1234-5678")
     card = await kit.card()
     assert card["mask"]["text"] == "전화번호 1 · 이름 1"
+    assert [row["values"] for row in card["mask"]["types"]] == [[{"value": "010-1234-5678", "count": 1}], [{"value": "홍길동", "count": 1}]]
     kit.hub.decide(approval_id=card["id"], decision="reject")
     await collect(kit.tab, until="answer")
 

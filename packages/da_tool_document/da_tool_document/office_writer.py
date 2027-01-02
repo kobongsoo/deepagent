@@ -2,7 +2,7 @@
 # 파일 이름의 확장자로 변환기를 골라 Markdown 글 → 파일 내용 (DA-009)
 # - create_document(내 PC 저장)와 mpower_save(문서중앙화 저장)가 함께 쓴다
 #   => 같은 글이면 두 곳에 같은 파일이 저장된다 (워드는 만든 시각이 들어가 bytes 까지 같지는 않음)
-# - .md · .txt 는 글 그대로(UTF-8), .docx 는 워드, .hwpx 는 한글, .xlsx 는 엑셀, .pptx 는 파워포인트
+# - .md · .txt 는 글 그대로(UTF-8), .docx 는 워드, .hwpx 는 한글, .xlsx 는 엑셀, .pptx 는 파워포인트, .html 은 웹 문서 ([bong][2027-01-02] DA-009 US19)
 # - 커넥터에는 이 파일을 복사하지 않는다 => 커넥터의 워드 변환기(docx_writer)가 달라서 커넥터에 맞는 판을 따로 둔다 (MC-008)
 #
 # 호출 예시
@@ -20,7 +20,7 @@ __all__ = ["write_file", "WRITABLE_EXTENSIONS", "ContentError"]
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
-WRITABLE_EXTENSIONS = [".md", ".txt", ".docx", ".hwpx", ".xlsx", ".pptx"]     # 만들 수 있는 형식 전부 ([bong][2026-12-31] .pptx 더함, DA-009 US6)
+WRITABLE_EXTENSIONS = [".md", ".txt", ".docx", ".hwpx", ".xlsx", ".pptx", ".html"]     # 만들 수 있는 형식 전부 ([bong][2026-12-31] .pptx 더함, DA-009 US6)
 
 
 #----------------------------------------------------------------------
@@ -55,6 +55,10 @@ def write_file(name:str, text:str, finder=None, design=None)->bytes:
     elif extension == ".pptx":
         from .pptx_file import markdown_to_pptx      # python-pptx 도 만들 때만 불러옴
         return markdown_to_pptx(text=text, finder=finder, design=design)
+    #-------------------------------------------------------------------
+    elif extension == ".html":                       # [bong][2027-01-02] 브라우저로 여는 문서 (DA-009 US19)
+        from .html_file import markdown_to_html
+        return markdown_to_html(text=text, finder=finder)
     #-------------------------------------------------------------------
     elif extension in [".md", ".txt"]:
         return text.encode("utf-8")

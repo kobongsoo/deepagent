@@ -93,6 +93,7 @@ html, body {
 .work-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 14px; }
 .work-label { color: var(--text); }
 .work-clock { font-variant-numeric: tabular-nums; }
+.work-bar { width: 160px; height: 8px; accent-color: var(--accent); }
 .work-spinner {
   flex: none;
   width: 14px;
@@ -228,11 +229,15 @@ html, body {
 .approval-buttons { flex-wrap: wrap; }
 .approval button.mask-button, .approval.grade-warn .approval-buttons button.mask-button { background: var(--accent); color: #fff; }
 .mask-found { margin-top: 10px; font-size: 13px; }
+/* [bong][2027-01-02] 찾은 값 목록 (DA-048 FR-011) : 많으면 이 칸 안에서 굴려 봄 */
+.mask-values { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; max-height: 180px; margin: 6px 0 0; overflow-y: auto; }
+.mask-values dt { color: var(--muted); }
+.mask-values dd { margin: 0; overflow-wrap: anywhere; }
 .approval .approval-buttons button.plain { background: #fff; color: var(--accent); }
 .approval.masking > :not(.approval-title):not(.mask-panel) { display: none; }      /* 가린 글을 보는 동안 원래 글 · 단추는 숨김 */
 .mask-panel { margin-top: 10px; }
 .mask-types { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; font-size: 13px; }
-.mask-types label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mask-types label { display: inline-flex; align-items: flex-start; gap: 6px; overflow-wrap: anywhere; }
 .mask-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; font-size: 14px; }
 .mask-change .grade-badge { margin-left: 0; }
 .mask-note { font-size: 13px; color: var(--muted); }

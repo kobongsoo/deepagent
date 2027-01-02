@@ -8,6 +8,7 @@
 const RECORDING_TICK_MS = 1000;          // 어디까지 했는지 묻는 간격
 const MAX_RECORDING_MISSES = 5;          // 서버가 이만큼 이어서 답하지 않으면 그만둠
 const RECORDING_OFF = "녹음 붙이기가 꺼져 있습니다. 설정 파일(config.local.toml)의 [web.recording] 에서 enabled = true 로 켜 주세요";
+let recordingWork = null;                // [bong][2027-01-02] 지금 보이는 진행 줄 {one, work} => 1초마다 막대만 고침
 let recordingRule = { enabled: false, extensions: [], max_mb: 0 };
 
 
@@ -30,6 +31,21 @@ function clockText(seconds) {
   const hours = Math.floor(seconds / 3600);
   const rest = two(Math.floor(seconds / 60) % 60) + ":" + two(Math.floor(seconds) % 60);
   return hours > 0 ? hours + ":" + rest : rest;
+}
+
+//----------------------------------------------------------------------
+// [bong][2027-01-02] 받아쓰는 진행 줄 (FR-004) => attach.js 가 줄을 새로 그릴 때 부름
+// -in : box = 줄을 넣을 칸, one = 받아쓰는 녹음 (doneSec · totalSec 은 watchRecording 이 적음)
+//----------------------------------------------------------------------
+function showRecordingWork(box, one) {
+  recordingWork = { one: one, work: showWaiting(box, "녹음을 글로 바꾸는 중", one.startedAt) };
+  drawRecordingWork(one);
+}
+
+// 막대 고치기 => 다른 녹음의 줄이 보이는 중이면 그대로 둠
+function drawRecordingWork(one) {
+  if (recordingWork === null || recordingWork.one !== one) return;
+  recordingWork.work.percent(one.doneSec || 0, one.totalSec || 0);
 }
 
 function failRecording(one, reason) {
@@ -78,6 +94,9 @@ async function watchRecording(one) {
         showAttachments();
         return;
       }
+      one.doneSec = data.done_sec;                         // [bong][2027-01-02] 막대에 씀
+      one.totalSec = data.total_sec;
+      drawRecordingWork(one);
       one.status.textContent = data.state === "waiting" ? "앞 녹음을 기다리는 중" : data.total_sec === 0 ? "녹음을 여는 중" : clockText(data.done_sec) + " / " + clockText(data.total_sec);
     }
     await new Promise(function (done) { setTimeout(done, RECORDING_TICK_MS); });

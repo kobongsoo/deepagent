@@ -62,7 +62,7 @@ async def test_reads_all_parts_and_reuses():
     sheet = make_sheet(parts=parts, room_chars=100_000)
     assert all(f'{number}번 안건' in sheet.text for number in range(40)) and sheet.missed == "" and not sheet.is_cut
     assert sheet.text.count("- (") == 40                            # 겹쳐 읽은 줄은 하나로
-    assert notices[-1] == f'[녹음] 녹음을 끝까지 읽는 중… ({len(parts)} / {len(parts)})'
+    assert notices[-1] == f'[녹음] 받아쓴 글을 끝까지 읽는 중… ({len(parts)} / {len(parts)})'
     asked = len(reader.texts)
     await maker.read_all(transcript=transcript, notify=notices.append)
     assert len(reader.texts) == asked                               # 이어서 부탁하면 다시 읽지 않음

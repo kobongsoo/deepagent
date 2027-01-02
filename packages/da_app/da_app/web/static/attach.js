@@ -66,7 +66,7 @@ function showAttachments() {
     tellAttach("");
     const listening = shown.find(function (one) { return one.state === "reading" && one.isRecording; });      // [bong][2027-01-01] DA-047
     if (listening !== undefined) {
-      showWaiting(attachHint, "녹음을 글로 바꾸는 중", listening.startedAt);
+      showRecordingWork(attachHint, listening);            // [bong][2027-01-02] 퍼센트와 막대도 (recording.js)
       return;
     }
     showWaiting(attachHint, shown.length === 1 ? "파일을 읽는 중" : "파일을 읽는 중 (" + (shown.length - readingCount) + "/" + shown.length + ")");

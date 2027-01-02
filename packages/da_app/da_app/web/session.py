@@ -452,9 +452,14 @@ class WebHub:
         warning_lines += missing_file_lines(scope=current_scope(), args=args)      # [bong][2027-01-01] 붙였는데 글에 없는 파일 (DA-010 US7)
         if len(warning_lines) > 0:                      # 알릴 것이 있을 때만 칸이 생김
             data["provenance"] = {"lines": warning_lines}
+        format_notice = current_scope().format_notices.get(str(args.get("file_name") or ""), "") if tool_name == "create_document" else ""
+        if format_notice != "":                         # [bong][2027-01-02] 부탁한 형식으로 저장하지 못함 => 팝업 (DA-009 US19)
+            data["popup"] = {"title": "저장 형식을 바꿉니다", "text": format_notice}
         if mask is not None:                            # [bong][2027-01-01] DA-048
             approval.mask = mask
-            types = [{"type": name, "label": PRIVATE_LABELS[name], "count": number} for name, number in mask.counts.items()]
+            types = [{"type": name, "label": PRIVATE_LABELS[name], "count": number,
+                      "values": [{"value": value, "count": times} for value, times in mask.values.get(name, {}).items()]}      # [bong][2027-01-02] 무엇이 잡혔는지 (FR-011)
+                     for name, number in mask.counts.items()]
             data["mask"] = {"types": types, "text": counts_text(mask.counts)}
         tab.push(kind="approval", data=data)
         try:
@@ -514,7 +519,8 @@ class WebHub:
         approval.masked[mask_id] = draft
         change, text, grade_line = grade_change_lines(before=draft.before, after=draft.after)
         return {"id": mask_id, "args": _plain_args(draft.args), "marks": draft.marks, "counts": counts_text(draft.counts),
-                "before": draft.before, "after": draft.after.grade, "change": change, "text": text, "grade_line": grade_line}, "ok"
+                "before": draft.before, "after": draft.after.grade, "change": change, "text": text, "grade_line": grade_line,
+                "review_arg": approval.mask.spec.review_arg}, "ok"      # [bong][2027-01-02] 저장할 글이 든 칸 (문서는 content, 음성은 script)
 
     # 서버를 끔 (Ctrl+C) => 답하던 질문은 멈추고, 화면 연결은 닫게 표시
     # => 열린 SSE 가 남아 있으면 uvicorn 이 끝내기를 기다리다 오류 글을 남김

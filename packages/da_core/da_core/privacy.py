@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-__all__ = ["MASK_MARK", "PRIVATE_LABELS", "count_private", "counts_text", "mask_private", "private_names"]
+__all__ = ["MASK_MARK", "PRIVATE_LABELS", "count_private", "counts_text", "mask_private", "private_names", "private_values"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -452,6 +452,21 @@ def _count(matches:list)->dict[str, int]:
 # 글에서 확인된 이름들 => 파일 이름처럼 칸 이름이 없는 글에서도 찾으려고 -out: {'홍길동'}
 def private_names(text:str)->set[str]:
     return {match.value for match in _find_private(text=text) if match.type == "person" and len(match.value) >= 3}
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 찾은 값 그대로 => 승인 화면에서 무엇이 잡혔는지 사람이 보게 (DA-048 FR-011). 기록 · 로그에는 넣지 말 것
+# -in : text = '담당자: 홍길동 010-1234-5678, 홍길동', names = 다른 칸에서 확인한 이름들
+# -out: {'phone': ['010-1234-5678'], 'person': ['홍길동', '홍길동']} (나온 차례, 나온 만큼 => 개수는 count_private 와 같음)
+#----------------------------------------------------------------------
+def private_values(text:str, names:set | None=None)->dict[str, list[str]]:
+    values:dict = {}
+    for match in _find_private(text=text, names=names):
+        value = match.value
+        if value.startswith("(") and ")" not in value:          # '(010-1234-5678, …' 처럼 딸려 온 여는 괄호. '(02)123-4567' 은 그대로
+            value = value[1:]
+        values.setdefault(match.type, []).append(value)
+    return values
 
 
 # {'phone': 2, 'person': 1} → '전화번호 2 · 이름 1'

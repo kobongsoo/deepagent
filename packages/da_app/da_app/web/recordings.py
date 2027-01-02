@@ -48,6 +48,7 @@ class ListenJob:
     reason:str = ""                 # 실패한 까닭
     warnings:list = field(default_factory=list)
     task:asyncio.Task | None = None
+    sha256:str = ""                 # [bong][2027-01-02] 파일 내용의 지문 => 같은 녹음을 또 붙이면 다시 받아쓰지 않음 (DA-047 FR-019)
 
 
 # 앞 실행이 남긴 임시 폴더 치우기 => 이름이 deepagent-rec- 로 시작하는, 내가 만든 오래된 폴더만
@@ -85,7 +86,7 @@ class Recordings:
             self.uploads = Uploads(folder=tempfile.mkdtemp(prefix=TEMP_PREFIX), max_bytes=max_bytes, total_bytes=max_bytes * 3)
         saved = await self.uploads.receive(chunks=chunks, name=name, extensions=RECORDING_EXTENSIONS, size_hint=size_hint)
         key = "t_" + secrets.token_hex(6)
-        job = ListenJob(name=saved.name)
+        job = ListenJob(name=saved.name, sha256=saved.sha256)
         self.jobs[key] = job
         for old_key in [old for old, one in self.jobs.items() if one.state in ("ready", "failed")][:max(len(self.jobs) - MAX_JOBS, 0)]:
             self.jobs.pop(old_key)
@@ -104,7 +105,9 @@ class Recordings:
                     verdict = await self.scanner.scan(path=saved.path, content_hash=await asyncio.to_thread(file_hash, saved.path))
                     if verdict.result == "blocked":
                         raise ListenError(f'안전 검사에 걸려 읽지 않았습니다 ({verdict.reason()})')
-                transcript = await self.listener.listen(path=saved.path, on_progress=on_progress)
+                transcript = self._heard(saved.sha256)
+                if transcript is None:
+                    transcript = await self.listener.listen(path=saved.path, on_progress=on_progress)
             attachment = make_attachment(name=saved.name, text=transcript.to_text())
             attachment.recording = transcript
             self.attachments.keep(key=key, attachment=attachment)
@@ -117,6 +120,18 @@ class Recordings:
             job.reason, job.state = f'녹음을 읽지 못했습니다 ({type(e).__name__})', "failed"
         finally:
             self.uploads.drop(saved.file_id)
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 이미 받아쓴 같은 녹음 찾기 (DA-047 FR-019) => 새로고침하고 같은 파일을 다시 붙인 때
+    # => 끝까지 읽어 만든 메모도 함께 따라와 두 번째 문서는 바로 만듦. × 로 뺀 녹음은 글도 지웠으므로 여기에 없음
+    # -in : sha256 = 파일 내용의 지문 -out: Transcript | None
+    #------------------------------------------------------------------
+    def _heard(self, sha256:str):
+        for key, job in self.jobs.items():
+            attachment = self.attachments.kept.get(key)
+            if job.sha256 == sha256 and job.state == "ready" and attachment is not None:
+                return attachment.recording
+        return None
 
     # 어디까지 했는지 -out: 화면에 줄 값 (모르는 번호표면 UploadError)
     def state(self, key:str)->dict:

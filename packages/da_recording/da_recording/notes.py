@@ -140,7 +140,7 @@ class NoteMaker:
         all_count = all_count if all_count > 0 else len(ranges)
 
         def tell():
-            notify(f'[녹음] 녹음을 끝까지 읽는 중… ({before_count + done_count} / {all_count})')
+            notify(f'[녹음] 받아쓴 글을 끝까지 읽는 중… ({before_count + done_count} / {all_count})')
 
         async def read_one(number:int):
             nonlocal done_count, last_error

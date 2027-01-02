@@ -7,13 +7,23 @@ import re
 
 from da_core import ConfigError, canonical_path, is_hidden_character, is_same_or_under, nfc
 
-__all__ = ["clean_file_name", "resolve_output_dir", "save_new_file"]
+__all__ = ["clean_file_name", "replace_extension", "format_notice", "missing_extension", "resolve_output_dir", "save_new_file"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 MAX_NAME_BYTES = 255                                # 파일 이름 길이 상한 (한글은 한 글자에 3바이트)
 FORBIDDEN_CHARACTERS = set("/\\:*?\"<>|")           # 폴더 구분 글자와 윈도우에서 쓸 수 없는 글자
+FALLBACK_EXTENSION = ".md"                          # [bong][2027-01-02] 만들 수 없는 형식을 부탁하면 대신 저장할 형식 (DA-009 US19)
+# 이름만 다른 같은 프로그램의 형식 => .md 로 바꾸지 않고 만들 수 있는 쪽으로
+SAME_PROGRAM = {".hwp": ".hwpx", ".doc": ".docx", ".xls": ".xlsx", ".csv": ".xlsx", ".ppt": ".pptx", ".htm": ".html"}
+VERSION_TAIL = re.compile(r"^\.v?\d+$")              # '보고서.v2' · '회의 2027.01' 의 끝은 형식이 아니라 이름
+# 만들 수 없는 형식의 이름들과, 그 형식으로 '저장해 달라' 는 말 ('a.json 파일을 읽고 …' 같은 말은 걸리지 않게 뒤의 동사까지 봄)
+# => ppt · hwp 처럼 만들 수 있는 형식의 줄인 말은 뺌 ('ppt 로 만들어줘' 에 pptx 로 저장하는 것은 부탁한 대로임)
+OTHER_FORMATS = "json|xml|yaml|yml|toml|pdf|rtf|odt|csv|tsv|epub"
+OWN_FORMATS = "html|docx|hwpx|xlsx|pptx|txt"       # 질문에 그대로 적는 일이 있는, 만들 수 있는 형식
+WANTED_FORMAT = re.compile(rf"(?<![a-z0-9])(?P<kind>{OTHER_FORMATS}|{OWN_FORMATS})\s*(?:(?:파일|형식|포맷|문서)\s*)*"
+                           r"(?:(?:으로|로)[^.\n]{0,10}?|(?:을|를)?\s*(?:하나\s*)?)(?:저장|만들|작성|생성|변환|바꿔|내보내|뽑아|정리|해\s*줘|줘)(?!된|돼|되)", re.IGNORECASE)
 WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)", re.IGNORECASE)
 
 
@@ -28,6 +38,66 @@ def _without_kind_tail(name:str)->str:
     if shorter == "":
         return name
     return shorter + extension
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 만들 수 없는 형식이면 만들 수 있는 형식으로 (DA-009 US19)
+# => 예전에는 거절만 해서, 모델이 저장하지 않고 글로만 답하고 끝냈음
+# -in : file_name = '자료.json', extensions = ['.md', '.docx']
+# -out: (이름 = '자료.md', 알림 = '저장형식(.json)을 지원하지 않아서 .md로 저장합니다.') (바꾸지 않았으면 알림은 '')
+#       .md 도 허락하지 않은 설정이면 그대로 둠 => clean_file_name 이 거절
+#----------------------------------------------------------------------
+def replace_extension(file_name:str, extensions:list[str])->tuple[str, str]:
+    name = nfc(file_name.strip())
+    stem, extension = os.path.splitext(name)
+    extension = extension.lower()
+    # 1~5자만 형식으로 봄 (clean_file_name · 관리자 형식 제한 arg_policy 와 같은 규칙) => 다르면 검사한 형식과 저장하는 형식이 어긋남
+    if re.fullmatch(r"\.[a-z0-9]{1,5}", extension) is None or extension in extensions:
+        return file_name, ""
+    if VERSION_TAIL.match(extension) is not None:
+        return name + extensions[0], ""
+    target = SAME_PROGRAM.get(extension, FALLBACK_EXTENSION)
+    if target not in extensions:
+        target = FALLBACK_EXTENSION
+    if target not in extensions:
+        return file_name, ""
+    return stem + target, f'저장형식({extension})을 지원하지 않아서 {target}로 저장합니다.'
+
+
+# 질문에서 '…로 저장해 달라' 고 한 형식들 -in : '회의를 .html 문서로 만들어줘' -out: ['.html']
+def _wanted_formats(question:str)->list[str]:
+    return ["." + match.group("kind").lower() for match in WANTED_FORMAT.finditer(question)]
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 모델이 빠뜨린 확장자 (DA-009 US19)
+# => 확장자를 빼면 첫 형식(.md)으로 저장하므로, '.html 로 만들어줘' 가 .md 가 됨. 프로그램이 몰래 붙이면
+#    관리자의 형식 제한(DA-034)을 지나친 뒤에 형식이 바뀌므로, 붙여서 다시 부르게 함
+# -in : file_name = '회의록' -out: '.html' ('' = 빠뜨리지 않았거나 질문에 형식이 없음)
+#----------------------------------------------------------------------
+def missing_extension(file_name:str, extensions:list[str], question:str)->str:
+    if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", os.path.splitext(file_name.strip())[1]) is not None:
+        return ""
+    wanted = [extension for extension in _wanted_formats(question) if extension in extensions]
+    return wanted[0] if len(wanted) == 1 else ""
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 부탁한 형식과 다른 형식으로 저장할 때의 알림 (DA-009 US19)
+# => 실제 모델은 'json 으로 저장해줘' 에 확장자를 빼고 '간식_신청' 으로 부르기도 해서, 이름만 보면 형식이 바뀐 것을 모름 → 질문도 봄
+# -in : file_name = 도구가 받은 이름 '간식_신청', saved_name = 저장할 이름 '간식_신청.md', question = 사용자 질문
+# -out: '저장형식(.json)을 지원하지 않아서 .md로 저장합니다.' ('' = 부탁한 대로 저장)
+#----------------------------------------------------------------------
+def format_notice(file_name:str, saved_name:str, extensions:list[str], question:str="")->str:
+    notice = replace_extension(file_name=file_name, extensions=extensions)[1]
+    if notice != "":
+        return notice
+    wanted = [extension for extension in _wanted_formats(question) if extension not in extensions]
+    saved_extension = os.path.splitext(saved_name)[1].lower()
+    # 질문에서 저장하는 형식도 함께 부탁했으면('docx 와 json 으로') 부탁한 대로 저장하는 것
+    if len(wanted) == 0 or saved_extension.lstrip(".") in re.findall(r"[a-z]+", question.lower()):
+        return ""
+    return f'저장형식({wanted[0]})을 지원하지 않아서 {saved_extension}로 저장합니다.'
 
 
 #----------------------------------------------------------------------
