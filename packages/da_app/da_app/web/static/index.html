@@ -38,17 +38,16 @@
 
       <form id="ask-form" class="ask">
         <div class="ask-main">
-          <!-- 레시피 고르기 (DA-013) — 레시피가 하나도 없으면 숨김. 한 번 보내면 '보통 질문' 으로 돌아감 -->
+          <!-- [bong][2027-01-01] 고르는 칸은 없앰 => 적은 말로 찾음 (DA-044 US15). [레시피] 탭에서 [채팅에서 쓰기] 를 눌렀을 때만 그 이름이 보임 -->
           <div id="recipe-row" class="recipe-row" hidden>
-            <label for="recipe">레시피</label>
-            <select id="recipe"></select>
+            <span class="row-label">레시피</span>
+            <span id="recipe-chip" class="attach-chip"><span id="recipe-name"></span><button type="button" id="recipe-drop" aria-label="레시피 빼기" title="빼기">×</button></span>
             <span id="recipe-hint" class="recipe-hint"></span>
           </div>
-          <!-- [bong][2026-12-31] 문서를 만드는 레시피를 고르면 보임 (DA-044 US8) -->
+          <!-- [bong][2027-01-01] 직접 올리거나 추천에서 고른 템플릿이 있을 때만 보임 (DA-044 US15) -->
           <div id="run-template-row" class="recipe-row" hidden>
-            <label for="run-template">템플릿</label>
-            <select id="run-template"></select>
-            <input id="run-template-input" type="file" accept=".hwpx,.docx,.pdf,.hwp,.doc,.txt,.md,.pptx" hidden>
+            <span class="row-label">템플릿</span>
+            <span id="run-template-chip" class="attach-chip"><span id="run-template-name"></span><button type="button" id="run-template-to-source" class="chip-button" title="모양이 아니라 내용으로 씁니다" hidden>자료로</button><button type="button" id="run-template-drop" aria-label="템플릿 빼기" title="빼기">×</button></span>
             <!-- [bong][2026-12-31] 파워포인트 양식의 본문 장 (DA-009 US9) -->
             <label id="design-body-label" for="design-body" hidden>본문 장</label>
             <select id="design-body" hidden></select>
@@ -56,7 +55,9 @@
           </div>
           <!-- [bong][2026-12-31] 붙인 파일 (DA-010 US4) -->
           <div id="attach-row" class="recipe-row" hidden>
-            <span class="attach-chip"><span id="attach-name"></span><button type="button" id="attach-drop" aria-label="붙인 파일 빼기" title="빼기">×</button></span>
+            <!-- [bong][2027-01-01] 파일마다 이름표 하나 (attach.js 가 만듦, DA-010 US6) -->
+            <span class="row-label">자료</span>
+            <span id="attach-chips"></span>
             <span id="attach-hint" class="recipe-hint" aria-live="polite"></span>
           </div>
           <!-- [bong][2026-12-31] 붙인 그림들 (DA-009 US8) -->
@@ -73,7 +74,7 @@
           <div class="ask-line">
             <button type="button" id="attach" class="secondary" aria-label="파일 첨부" title="파일 첨부">+</button>
             <input id="attach-input" type="file" accept=".pdf,.hwp,.hwpx,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.html,.png,.jpg,.jpeg" multiple hidden>
-            <textarea id="question" rows="2" placeholder="질문을 적고 Enter (줄바꿈은 Shift+Enter)" maxlength="4000"></textarea>
+            <textarea id="question" rows="2" placeholder="질문이나 시킬 일을 적고 Enter (예: 경조사 규정 발표자료 만들어줘, ○○ 템플릿으로)" maxlength="4000"></textarea>
             <button type="button" id="voice" class="secondary" aria-label="말로 입력하기" aria-pressed="false" title="말로 입력하기" hidden>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                 <rect x="9" y="3" width="6" height="11" rx="3"></rect>
@@ -297,18 +298,35 @@
     <aside class="evidence" id="evidence">
       <div class="evidence-head">
         <span id="evidence-title">근거</span>
-        <button type="button" id="evidence-close" class="link" hidden>닫기</button>
+        <span class="evidence-actions">
+          <button type="button" id="look-wide" class="link" hidden aria-pressed="false">크게 보기</button>
+          <button type="button" id="evidence-close" class="link" hidden>닫기</button>
+        </span>
       </div>
       <div id="evidence-body" class="evidence-body">
-        <p class="muted">답의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다.</p>
+        <p class="muted">답이나 저장할 글의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다.</p>
       </div>
     </aside>
   </main>
 
+  <!-- [bong][2027-01-01] 템플릿으로 쓸 수 없는 까닭 (DA-010 FR-037) => [닫기] 나 Esc 로 닫음 -->
+  <dialog id="template-refusal" class="popup" aria-labelledby="template-refusal-title">
+    <h2 id="template-refusal-title">템플릿으로 쓸 수 없습니다</h2>
+    <div id="template-refusal-list"></div>
+    <p class="muted">파일은 자료로 그대로 두었습니다.</p>
+    <div class="popup-buttons"><button type="button" id="template-refusal-close">닫기</button></div>
+  </dialog>
+
+  <script src="/static/progress.js"></script>
+  <script src="/static/form_look.js"></script>
   <script src="/static/run_template.js"></script>
+  <script src="/static/recording.js"></script>
   <script src="/static/attach.js"></script>
   <script src="/static/voice.js"></script>
   <script src="/static/doc_preview.js"></script>
+  <script src="/static/mask_card.js"></script>
+  <script src="/static/picture.js"></script>
+  <script src="/static/audio.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/find.js"></script>
   <script src="/static/compare.js"></script>

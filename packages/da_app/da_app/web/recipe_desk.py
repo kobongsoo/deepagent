@@ -39,6 +39,7 @@ from ..recipes.maker.form_maker import FORM_SOURCES, make_form, plan_form
 from ..recipes.maker.template import (TEMPLATE_EXTENSIONS, Outline, OutlineItem, list_folder, list_templates, locate_template, open_named_template, outline_from_design, outline_from_file,
                                       outline_from_text, save_my_template)
 from ..recipes.maker.write import TOOL_LABELS, ask_items, change_items, plain_steps
+from ..recipes.run_template import TEMPLATE_FILE_EXTENSIONS          # [bong][2027-01-01] DA-010 FR-036
 from ..recipes.store import maker_settings
 from .uploads import UploadError, Uploads
 
@@ -359,8 +360,11 @@ class RecipeDesk:
 
     # 템플릿으로 읽을 수 있는 형식
     # [bong][2026-12-31] 파워포인트 양식은 채팅에서 붙일 때만 (DA-009 US9)
+    # [bong][2027-01-01] 채팅의 템플릿은 pptx · hwpx · docx 만 (DA-010 FR-036). [레시피] 탭의 본보기 문서는 예전 그대로
     def template_extensions(self)->list[str]:
-        return TEMPLATE_EXTENSIONS + ([DESIGN_EXTENSION] if self.reads_blank_forms else [])
+        if self.reads_blank_forms:
+            return TEMPLATE_FILE_EXTENSIONS
+        return TEMPLATE_EXTENSIONS
 
     #------------------------------------------------------------------
     # [bong][2026-12-31] 파워포인트면 디자인으로 고르기 (DA-009 US9) => 원래 파일은 그대로 두고 사본을 씀

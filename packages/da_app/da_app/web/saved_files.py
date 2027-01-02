@@ -7,7 +7,7 @@
 # 호출 예시
 # files = SavedFiles(parser=app.parser)
 # rows = files.remember(tab=tab, saved=result.saved_files)      # [{'number': 1, 'name': '안내.docx', 'folder': '/…'}]
-# shown = await files.preview(tab.saved[0])                     # {'name', 'folder', 'text', 'note', 'is_cut'}
+# shown = await files.preview(tab.saved[0])                     # {'name', 'folder', 'text', 'note', 'is_cut', 'pages'} (pages = 실제 생김새)
 #----------------------------------------------------------------------
 import asyncio
 import os
@@ -15,6 +15,8 @@ import subprocess
 from collections.abc import Callable
 
 from da_core import PortError, file_stamp
+from da_tool_document.form_look import LOOK_EXTENSIONS, draw_form          # [bong][2027-01-01] 실제 파일의 생김새 (FR-028)
+from da_tool_document.office_parts import ContentError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -55,7 +57,12 @@ class SavedFiles:
         rows:list = []
         for file in saved:
             tab.saved.append(file)
-            rows.append({"number": len(tab.saved), "name": os.path.basename(file["path"]), "folder": os.path.dirname(file["path"])})
+            row = {"number": len(tab.saved), "name": os.path.basename(file["path"]), "folder": os.path.dirname(file["path"])}
+            if file.get("picture") is not None:         # [bong][2027-01-01] 만든 그림 => 화면이 그림으로 보임 (DA-045 US3)
+                row["is_picture"] = True
+            if file.get("audio") is not None:           # [bong][2027-01-02] 만든 음성 => 화면에서 바로 들음 (DA-049 US4)
+                row["audio_sec"] = file["audio"]["seconds"]
+            rows.append(row)
         return rows
 
     # 열어도 되는 파일인지 => 저장한 뒤 지웠거나 다른 것(바로가기)으로 바뀌었으면 거절
@@ -80,8 +87,15 @@ class SavedFiles:
     # 화면에 보일 글 => 저장한 글을 그대로 씀 (승인할 때 본 모양과 같음)
     # - 양식을 채운 파일 · 저장한 뒤 고친 파일은 저장한 글과 다르므로 실제 파일을 읽음
     #------------------------------------------------------------------
+    # - [bong][2027-01-01] 파워포인트 · 워드 · 한글은 실제 파일의 생김새를 함께 보냄 (FR-028). 그리지 못하면 글만
     async def preview(self, file:dict)->dict:
         path = self._checked_path(file)
+        if os.path.splitext(path)[1].lower() in LOOK_EXTENSIONS:
+            try:
+                look = await asyncio.to_thread(draw_form, path=path, is_form=False)
+                return {"name": os.path.basename(path), "folder": os.path.dirname(path), "text": "", "note": "", "is_cut": look["is_cut"], "pages": look["pages"]}
+            except ContentError:
+                pass
         text, note = file["text"], "글꼴 · 색 · 쪽 나눔은 실제 파일과 다릅니다."
         is_changed = file_stamp(path) != file["stamp"]
         if text == "" or is_changed:
@@ -93,7 +107,7 @@ class SavedFiles:
                 raise SavedFileError("파일을 읽지 못했습니다. [열기] 로 봐 주세요") from None
             note = "지금 파일에서 글만 읽은 것이라 제목 크기 · 순서가 다를 수 있습니다. 정확한 모양은 [열기] 로 보세요."
         return {"name": os.path.basename(path), "folder": os.path.dirname(path), "text": text[:MAX_SHOWN_CHARS],
-                "note": note, "is_cut": len(text) > MAX_SHOWN_CHARS}
+                "note": note, "is_cut": len(text) > MAX_SHOWN_CHARS, "pages": []}
 
 
 #----------------------------------------------------------------------

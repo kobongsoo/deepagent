@@ -2,18 +2,20 @@
 # 레시피 간단히 만들기 · 쓸 때 템플릿 붙이기 시험 (DA-044 US7 · US8)
 #----------------------------------------------------------------------
 import asyncio
+import io
 import os
 import shutil
 import subprocess
 from urllib.parse import quote
 
 import pytest
+from docx import Document
 
 from da_app.recipes.maker.criteria import Criterion
 from da_app.recipes.maker.judge import judge_sample
 from da_app.recipes.maker.template import outline_from_text
 from da_app.recipes.maker.write import with_fixed_lines
-from da_app.recipes.run_template import find_templates, is_alike, kind_from_name, with_template
+from da_app.recipes.run_template import WRONG_FORMAT, find_templates, is_alike, kind_from_name, with_template
 from da_app.recipes.maker.write import plain_steps
 from da_app.recipes.store import RecipeError, find_recipe, recipe_settings
 from da_app.web.run_template import RunTemplates
@@ -311,8 +313,15 @@ def test_attach_choose_upload_and_send(tmp_path):
                 assert DocxTemplate(f.read()).fields == ["목적", "결과"]
             assert outline.form_path.startswith(folder) and (tmp_path / "문서" / "부산_출장보고서.docx").exists()
             # 다른 것을 붙이면 앞 번호표는 못 씀. 앞에서 꺼낸 양식은 그대로
-            response = await site.client.post(base + "/upload", content=b"%PDF", headers={"X-File-Name": quote("지난보고.pdf")})
-            assert response.status_code == 200 and not response.json()["template"]["keeps_form"]
+            # [bong][2027-01-01] 템플릿은 pptx · hwpx · docx 만 (DA-010 FR-036) => 거절해도 먼저 정한 것은 그대로 쓸 수 있음
+            for name in ["지난보고.pdf", "지난보고.xlsx", "지난보고.hwp", "지난보고.txt", "지난보고"]:
+                response = await site.client.post(base + "/upload", content=b"%PDF", headers={"X-File-Name": quote(name)})
+                assert response.status_code == 400 and response.json()["error"] == WRONG_FORMAT, name
+            assert (await send("/api/sessions/s_1/ask", ask)).status_code == 202
+            shutil.rmtree(given[-1][1])
+            plain_docx = (tmp_path / "문서" / "부산_출장보고서.docx").read_bytes()
+            response = await site.client.post(base + "/upload", content=plain_docx, headers={"X-File-Name": quote("지난보고.docx")})
+            assert response.status_code == 200 and response.json()["template"]["name"] == "지난보고.docx"
             assert (await send("/api/sessions/s_1/ask", ask)).status_code == 400 and os.path.isfile(outline.form_path)
             assert (await send("/api/sessions/s_1/ask", {"question": "가", "template": response.json()["template"]["key"]})).status_code == 400       # 레시피 없이
             # 시작하지 못하면 사본을 바로 지움
@@ -321,6 +330,48 @@ def test_attach_choose_upload_and_send(tmp_path):
             assert (await send(base + "/drop", {})).json()["template"] is None
             shutil.rmtree(folder)
         await templates.aclose()
+    asyncio.run(work())
+
+
+# [bong][2027-01-01] 색인된 PDF 는 후보로 나오지 않고, 번호를 직접 보내도 막음. 까닭은 쉬운 말로 (DA-010 FR-036 · FR-037)
+def test_only_three_formats_are_templates(tmp_path):
+    async def work():
+        site = Site(tmp_path)
+        saved_recipe(tmp_path, site.config)
+        documents = index_of(tmp_path)
+        pdf_path = tmp_path / "문서" / "출장결과보고서.pdf"
+        pdf_path.write_bytes(b"%PDF")
+        documents["d_pdf"] = {**documents["d_1"], "title": pdf_path.name, "path": str(pdf_path)}
+        desk = RunTemplates(config=site.config, parser=site.desk.parser, store=FakeIndex(documents), groups=["all"])
+        assert "doc:d_pdf" not in [row["id"] for row in await desk.suggest("출장결과보고초안")]
+        for ask in [desk.choose, desk.preview, desk.look]:
+            with pytest.raises(RecipeError, match=WRONG_FORMAT):
+                await ask("doc:d_pdf")
+        assert desk.snapshot()["extensions"] == [".pptx", ".hwpx", ".docx"]
+        assert ".pdf" in site.desk.template_extensions()                 # [레시피] 탭의 본보기 문서는 예전 그대로
+
+        # 제목도 표도 없는 워드 문서
+        site.desk.parser.text = "인사말 한 줄"
+
+        async def find_nothing(text):                                     # 모델도 항목을 못 찾음
+            return []
+        desk.picker._ask_items = find_nothing
+        document = Document()
+        document.add_paragraph("인사말 한 줄")
+        buffer = io.BytesIO()
+        document.save(buffer)
+
+        async def chunks():
+            yield buffer.getvalue()
+        with pytest.raises(RecipeError) as caught:
+            await desk.upload(chunks=chunks(), name="인사말.docx", size_hint=0)
+        assert "직접 적기" not in str(caught.value) and "제목이나 빈칸" in str(caught.value)
+
+        async def broken():
+            yield b"not a pptx"
+        with pytest.raises(RecipeError, match="^파워포인트 파일을 읽을 수 없습니다"):
+            await desk.upload(chunks=broken(), name="깨진.pptx", size_hint=0)
+        await desk.aclose()
     asyncio.run(work())
 
 

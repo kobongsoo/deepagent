@@ -21,6 +21,7 @@ __all__ = ["AgentText", "AnswerStream", "HOLD_CHARS", "pick_mode"]
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
+WORK_GAP_SEC = 0.5                                  # [bong][2027-01-01] 쓰고 있는 글자 수를 알리는 간격 (DA-010 FR-027)
 MIN_SPEED_TOKENS = 10                               # [bong][2027-01-01] 이보다 짧은 답은 초당 토큰 수가 들쭉날쭉해 재지 않음
 HOLD_CHARS = 60                                     # 이만큼 넘게 쓸 때까지는 '도구를 부르기 전의 말' 일 수 있어 붙잡아 둠
 CALL_MARKS = ["<tool_call>", "<function="]          # 서버가 도구 호출을 글로 흘릴 때의 앞글자 => 여기서부터는 보이지 않음
@@ -32,14 +33,30 @@ CALL_MARKS = ["<tool_call>", "<function="]          # 서버가 도구 호출을
 class AnswerStream:
 
     # -in : emit = 화면에 알리는 함수 (kind, text) : 'delta' = 이어 쓸 글, 'reset' = 지금까지 보인 글은 답이 아님 (text='')
-    def __init__(self, emit:Callable[[str, str], None]):
+    # [bong][2027-01-01] -option : on_work = 모델이 도구 인자를 쓰는 동안 부를 함수 (도구 이름, 글자 수). default=None → 알리지 않음 (DA-010 FR-027)
+    def __init__(self, emit:Callable[[str, str], None], on_work:Callable[[str, int], None] | None=None):
         assert emit is not None, f'emit is empty'
         self.emit = emit
+        self.on_work = on_work
+        self.work_name:str = ""                     # 마지막으로 알린 도구 이름 · 때
+        self.work_at:float = 0.0
         self.shown:str = ""                         # 지금 화면에 보이는 글
         # [bong][2027-01-01] 답 아래에 보일 값 (DA-019 FR-011)
         self.first_at:float | None = None           # 지금 보이는 글의 첫 글자를 보낸 때 (time.monotonic)
         self.model:str = ""                         # 마지막으로 답을 쓴 모델
         self.tokens_per_sec:float | None = None     # 그 답을 쓴 속도
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 도구 인자를 쓰는 중임을 알리기 (DA-010 FR-027) => 글자마다 오므로 0.5초에 한 번만. 글 내용은 넘기지 않음
+    # -in : name = 'create_document', chars = 820
+    #------------------------------------------------------------------
+    def work(self, name:str, chars:int):
+        now = time.monotonic()
+        if name == self.work_name and now - self.work_at < WORK_GAP_SEC:
+            return
+        self.work_name = name
+        self.work_at = now
+        self.on_work(name, chars)
 
     # 지금까지의 글로 맞추기 -in : text = 처음부터 지금까지의 글 전체
     def show(self, text:str):

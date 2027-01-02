@@ -232,7 +232,8 @@ ON = '[guard.classify]\nenabled = true\nbase_url = "http://127.0.0.1:9100"\n'
 
 
 def test_off_by_default(tmp_path):
-    assert make_config(tmp_path)["tools"]["enabled"] == ["rag", "index", "shell", "read", "create"]
+    # [bong][2027-01-01] image 는 기본 켜짐이라 그림 모델이 있는 컴퓨터에만 있음 (DA-045)
+    assert [name for name in make_config(tmp_path)["tools"]["enabled"] if name != "image"] == ["rag", "index", "shell", "read", "create"]
 
 
 def test_on_shares_read_settings(tmp_path):
@@ -255,7 +256,7 @@ def test_policy_limits_folders(tmp_path):
 async def test_longer_than_save_check(tmp_path):
     config = make_config(tmp_path, extra=ON)
     app = App(config=config, notify=lambda text: None)
-    assert (app.grade_checker.max_chunks, app.grade_checker.total_timeout_sec) == (4, 3.0)
+    assert (app.grade_checker.max_chunks, app.grade_checker.total_timeout_sec) == (4, 8.0)
     assert (app.document_grade_checker.max_chunks, app.document_grade_checker.total_timeout_sec) == (20, 20.0)
     assert make_grade_checker(config).max_chunks == 4               # 덮어쓴 값이 설정에 남지 않음
     await app.aclose()

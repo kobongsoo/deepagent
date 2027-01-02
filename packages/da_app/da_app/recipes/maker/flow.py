@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 from ...memory_file import find_secret_lines
 from ...mpower_setup import is_internal_address
-from ..store import RecipeError, check_recipe_name, check_tools, find_recipe, list_recipes, maker_settings
+from ..store import RecipeError, check_recipe_name, check_tools, find_recipe, fit_optional_tools, list_recipes, maker_settings
 from .criteria import MAKER_TOOLS, Sample, check_plan, criteria_sha, describe
 from .judge import ask_opinion, judge_sample, overall
 from .record import load_plan, make_result, save_plan, save_recipe, save_result
@@ -663,6 +663,7 @@ class RecipeMaker:
         check_maker_enabled(self.config)
         self._need("idle", "asking", "review", "saved", *DONE_STAGES)
         recipe = find_recipe(config=self.config, name=name)
+        recipe = fit_optional_tools(config=self.config, recipe=recipe, is_usable=False)      # [bong][2027-01-01] 시험은 있으면 쓰는 도구 없이 (DA-045 US6)
         if recipe.is_web_form or recipe.is_app_recipe:
             raise RecipeError(f'{recipe.name} 은(는) 화면이나 프로그램을 다루는 레시피라 아직 시험할 수 없습니다')
         check_tools(config=self.config, recipe=recipe)

@@ -102,14 +102,24 @@ async def test_empty_text_is_not_sent():
     (reply("X"), "읽지 못함"), (httpx.Response(200, content=b'{"result": {"code": "O", "confidence": NaN}}'), "읽지 못함"),
     (httpx.Response(302, headers={"Location": "https://api.example.com/"}), "302")])
 async def test_failure_is_unknown_not_exception(item, reason):
-    checker, seen = make_checker(item, chunk_chars=10)
+    checker, seen = make_checker(item, item, chunk_chars=10)
     note = await checker.check(text="가" * 25)
     assert note.grade == "unknown" and reason in note.reason and not note.warn
-    assert len(seen) == 1 and "비밀" not in note.reason                    # 다시 시도하지 않음, 서버 글을 옮기지 않음
+    is_slow = "바쁨" in reason or "늦음" in reason
+    assert len(seen) == (2 if is_slow else 1) and "비밀" not in note.reason  # 늦음 · 바쁨만 한 번 더, 서버 글을 옮기지 않음
+
+
+# [bong][2027-01-01] 쉬던 모델은 첫 답만 늦음 => 늦음 · 바쁨이면 한 번만 더 물음
+@pytest.mark.parametrize("code, status", [("MODEL_TIMEOUT", 504), ("BUSY", 503)])
+async def test_slow_first_answer_is_asked_again(code, status):
+    checker, seen = make_checker(fail(status, code), reply("O"))
+    assert (await checker.check(text="글")).grade == "O" and len(seen) == 2
+    checker, seen = make_checker(fail(status, code), fail(status, code), reply("O"))
+    assert (await checker.check(text="글")).grade == "unknown" and len(seen) == 2
 
 
 async def test_partial_result_is_kept_when_later_chunk_fails():
-    checker, _ = make_checker(reply("C"), fail(503, "BUSY"), chunk_chars=10)
+    checker, _ = make_checker(reply("C"), fail(503, "BUSY"), fail(503, "BUSY"), chunk_chars=10)
     note = await checker.check(text="가" * 25)
     assert (note.grade, note.checked_chars, note.is_partial(), note.warn) == ("C", 10, True, True) and "바쁨" in grade_lines(note)[0]
 

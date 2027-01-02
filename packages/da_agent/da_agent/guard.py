@@ -9,7 +9,7 @@ import re
 import time
 from typing import Callable
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
@@ -22,7 +22,8 @@ from .memory_prompt import memory_section
 from .hooks import hook_key, hook_refused_text       # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .provenance import check_call                    # [bong][2026-12-25] 저장할 이름 · 폴더의 출처 (DA-023)
 from .attachment import goes_to_writer              # [bong][2026-12-31] DA-010 US4
-from .rag_answer import needs_search
+from .rag_answer import asks_saving, has_source, needs_search
+from .used_files import MANY_FILES_MAX_TOKENS, REWRITE_NOTICE, file_names, has_many_files, missing_files, with_files_notice      # [bong][2027-01-01] 붙인 파일을 모두 쓰기 (DA-010 US7)
 from .volume import VOLUME_REFUSED_TEXT      # [bong][2026-12-29] 대량 열람 확인 (DA-036)
 
 __all__ = ["RunGuard", "review_grade"]
@@ -37,12 +38,31 @@ RECIPE_NOTICE = ("(시스템 안내: 레시피의 남은 단계를 이어서 하
 # [bong][2026-12-23] 레시피인데 도구를 한 번도 쓰지 않고 답하려 할 때 (DA-013) => 앞 대화만 보고 지어낸 답이 나가던 것을 막음 (평가 보고서 8절)
 NO_TOOL_NOTICE = ("(시스템 안내) 아직 도구를 한 번도 쓰지 않았다. 앞 대화나 기억으로 답하지 마라. "
                   "답을 쓰지 말고 레시피의 첫 단계에 맞는 도구를 지금 호출하라.")
+# [bong][2027-01-01] 쓸 자료가 없으면 그림도 문서도 만들지 않음 (DA-009 US15) => 머리말에 needs-source: true 를 적은 레시피만
+SOURCE_TOOLS = ["create_image", "create_document", "mpower_save", "create_audio"]      # [bong][2027-01-02] create_audio (DA-049)
+SEARCH_FIRST_NOTICE = "(시스템 안내) 아직 문서를 찾지 않았다. 그림이나 문서를 만들기 전에 search_docs 로 주제에 관한 문서를 먼저 찾아라."
+NO_SOURCE_ANSWER = ("검색된 내용이 없습니다. 말씀하신 주제를 다룬 문서를 찾지 못했고 붙인 자료도 없어, 아무것도 만들지 않았습니다.\n\n"
+                    "아래 가운데 하나를 해서 다시 부탁해 주세요.\n"
+                    "- 입력창의 [+] 로 내용이 든 파일을 붙이기 (템플릿과 함께 쓸 수 있습니다)\n"
+                    "- 문서에 넣을 내용을 부탁하는 말에 함께 적기\n"
+                    "- 주제를 다룬 문서를 색인에 넣기")
+# [bong][2027-01-01] 파워포인트 표지 그림 챙기기 (DA-009 US16) => 머리말에 cover-picture: true 를 적은 레시피만
+# => 레시피 단계에만 적었더니 모델이 그림을 건너뛰고 바로 저장하는 일이 있었음 ('보고서' 를 파워포인트로 만들 때)
+PICTURE_TOOL = "create_image"
+WRITTEN_PICTURE = re.compile(r"!\[[^\]\n]*\]\([^)\n]+\)")         # 글에 이미 그림 줄이 있는지
+NO_PICTURE_WORDS = re.compile(r"(?:그림|이미지|삽화|일러스트|사진)\S*\s*(?:넣지|그리지|만들지|쓰지|빼|없이|말고|필요\s*없)")       # '그림은 넣지 마' · '이미지 없이'
+COVER_NOTICE = ("(시스템 안내) 발표자료 글은 다 썼고 저장만 남았다. 표지에 넣을 그림이 없으니 지금 create_image 를 한 번만 호출하라. "
+                "asked_kind 는 꾸밈 그림, shape 는 정사각, 주제를 잘 보여 주는 글자 없는 사물 하나나 둘로. "
+                "그래프 · 차트 · 도표 · 로고 · 증명서는 그릴 수 없으니 설명에 적지 마라. 앞에서 오류가 났으면 그 까닭대로 고쳐 불러라. 문서 제목: ")
+MAX_COVER_ASKS = 2                  # 한 질문에 그림을 부탁하는 횟수 (처음 한 번, 설명이 막혔을 때 한 번 더)
+QUICK_FAIL_SEC = 1.0                # 이보다 빨리 실패했으면 그리기 전에 설명이 막힌 것 => 고쳐 부르면 됨. 더 걸렸으면 그리다 실패한 것이라 다시 하지 않음
 LAST_CALL_NOTICE = "(시스템 안내) 더는 도구를 쓸 수 없다. 지금까지 얻은 내용만으로 답하고, 모자라면 찾지 못했다고 밝혀라."
 
 
 # [bong][2026-12-19] 도구 호출이 글 길이 상한에서 끊겼을 때 사용자에게 보일 답 (DA-004)
 # => 8085 서버는 끊긴 도구 호출을 '<tool_call>…' 이라는 글로 돌려준다. 막지 않으면 그 글이 답으로 나간다
 CUT_CALL_MARKS = ["<tool_call>", "<function="]
+NOTES_MAX_TOKENS = 6000             # [bong][2027-01-01] 긴 녹음의 메모로 쓸 때 한 번에 쓰는 상한 (DA-047). 보통은 [llm].max_tokens
 CUT_CALL_ANSWER = ("내용이 길어 한 번에 다 쓰지 못했습니다. 마지막 작업은 실행하지 않았고, 파일로 만드는 일이었다면 저장되지 않았습니다. "
                    "내용을 나누거나 짧게 해서 다시 시켜 주세요.")
 
@@ -50,6 +70,9 @@ CUT_CALL_ANSWER = ("내용이 길어 한 번에 다 쓰지 못했습니다. 마�
 # [bong][2026-12-19] 질문 바로 뒤에 붙이는 안내
 # => 로컬 35B 모델은 도구를 부르지 않고 규정 · 금액을 지어내는 일이 있다. 시스템 프롬프트에 적는 것은 효과가 없었고,
 #    질문 바로 뒤에 붙이면 크게 줄었다 (첫 행동 측정 20문항: 14 → 19, specs/DA-002 plan 6장)
+# [bong][2027-01-01] 가린 글로 저장한 도구 결과 뒤에 붙이는 말 (DA-048)
+MASKED_NOTE = ("(사용자가 개인정보를 가리고 승인해, 저장한 글에는 개인정보가 ○ 로 가려져 있습니다. 답에도 가린 값의 원래 값을 쓰지 말고, 개인정보를 가려 저장했다고 알리세요.)")
+
 TOOL_FIRST_NOTICE = ("(시스템 안내: 도구로 확인할 수 있는 질문이면 답을 쓰지 말고 지금 바로 도구를 호출하라. "
                      "인사 · 잡담 · 너에 대한 질문이거나, 시킨 일에 경로가 빠져 되물어야 할 때만 도구 없이 답하라.)")
 
@@ -321,6 +344,15 @@ def _is_cut_tool_call(message)->bool:
     return has_call or has_call_text
 
 
+# [bong][2027-01-01] 문서 저장 하나만 부르는 응답이면 그 인자, 아니거나 쓰다가 끊겼으면 None (DA-010 US7)
+def _saving_args(response)->dict | None:
+    tool_calls = [tool_call for message in response.result for tool_call in getattr(message, "tool_calls", [])]
+    is_cut = any(_is_cut_tool_call(message) for message in response.result)
+    if is_cut or len(tool_calls) != 1 or tool_calls[0]["name"] != CREATE_TOOL:
+        return None
+    return tool_calls[0].get("args") or {}
+
+
 # 진행 표시용으로 인자를 짧게 ('query="연차 이월", top_k=5')
 def _short_args(args:dict)->str:
     parts:list = []
@@ -363,7 +395,7 @@ class RunGuard(AgentMiddleware):
                  notify:Callable[[str], None], model_slots:asyncio.Semaphore, reserve:int=0,
                  cut_draft:bool=False, grade_checker=None, allowed:set[str] | None=None, recipe_name:str="",
                  settings:dict | None=None, check_provenance:bool=False, recipe_steps:str="",
-                 volume=None, read_blocks:dict | None=None, hooks=None, branch_tool_calls:int=0):
+                 volume=None, read_blocks:dict | None=None, hooks=None, branch_tool_calls:int=0, write_blocks:dict | None=None):
         super().__init__()
         self.agent_name = agent_name
         self.branch_tool_calls = branch_tool_calls      # [bong][2026-12-31] DA-043
@@ -383,6 +415,8 @@ class RunGuard(AgentMiddleware):
         self.recipe_steps = recipe_steps
         self.volume = volume                            # [bong][2026-12-29] VolumeGuard (없으면 None, DA-036)
         self.read_blocks = read_blocks if read_blocks is not None else {}
+        self.write_blocks = write_blocks if write_blocks is not None else {}      # [bong][2027-01-02] DA-049
+        self.files_asked:set = set()                    # [bong][2027-01-01] 빠진 파일을 넣어 다시 쓰게 한 질문들 => 질문마다 한 번만 (DA-010 US7)
         self.hooks = hooks                              # [bong][2026-12-30] HookGate (꺼져 있으면 None, DA-037)
 
     # [bong][2026-12-31] 상한에 걸림 => 가지면 그 가지만, 아니면 질문 전체에 적음 (DA-043)
@@ -400,6 +434,13 @@ class RunGuard(AgentMiddleware):
         if scope.model_calls >= self.max_model_calls:
             self._note_limit(scope=scope, reason=f'모델 호출 상한 {self.max_model_calls}회')
             return AIMessage(content="호출 상한에 걸려 여기서 멈췄습니다.")
+
+        # [bong][2027-01-01] 표지 그림을 먼저 만드느라 미뤄 둔 저장을 이어서 함 (DA-009 US16) => 모델을 부르지 않으므로 문서를 다시 쓰지 않음
+        if scope.held_save is not None and self.agent_name == MAIN_AGENT:
+            held_response = scope.held_save
+            scope.held_save = None
+            response = await self._ask_for_cover(response=held_response, request=request, handler=handler, scope=scope)      # 그림 설명이 막혔으면 한 번 더
+            return await self._close_response(response=response, request=request, scope=scope)
 
         #==============================================================
         # [bong][2026-12-23] 사용자 지침을 지시문 끝에 (DA-016) => 질문마다 새로 읽은 글이라, 대화 도중에 고쳐도 다음 질문부터 적용됨
@@ -426,6 +467,8 @@ class RunGuard(AgentMiddleware):
                 messages = _with_write_notice(messages=messages, tool_names=tool_names)
                 messages = _with_answer_notice(messages)        # [bong][2026-12-21] 답 짧게 · 그만 찾기 (DA-001 T020a)
                 messages = _with_media_notice(messages)         # [bong][2026-12-29] 색인에서 찾은 것으로 답하기 (DA-002 FR-018)
+            if self._writes_from_many_files(scope):             # [bong][2027-01-01] DA-010 US7
+                messages = with_files_notice(messages=messages, scope=scope)
             request = request.override(messages=messages)
 
         # [bong][2026-12-29] 되풀이로 여러 번 막혔으면 bash 를 뺌 (DA-002 FR-019)
@@ -433,6 +476,20 @@ class RunGuard(AgentMiddleware):
         is_media_answer = self.allowed is None and _is_shell_hidden(question=scope.question, records=scope.tool_calls)      # 레시피는 단계에 적힌 대로 (FR-018)
         if refused_count >= MAX_REPEAT_REFUSALS or is_media_answer:
             request = request.override(tools=[tool for tool in request.tools if getattr(tool, "name", "") != SHELL_TOOL])
+
+        # [bong][2027-01-01] 도구 인자를 쓰는 동안 화면에 글자 수를 알림 (DA-010 FR-027) => 아래에서 만드는 요청들도 이 설정을 이어받음
+        if scope.answer_stream is not None and scope.answer_stream.on_work is not None and self.agent_name == MAIN_AGENT:
+            request = request.override(model_settings={**request.model_settings, "on_call": scope.answer_stream.work})
+
+        # [bong][2027-01-01] 긴 녹음의 메모로 문서를 쓸 때는 한 번에 쓰는 글의 상한을 늘림 (DA-047)
+        # => 2시간 32분짜리 실제 회의의 회의록이 2,000토큰에서 끊겨 저장되지 않았음
+        max_tokens = MANY_FILES_MAX_TOKENS if self._writes_from_many_files(scope) else 0       # [bong][2027-01-01] 파일이 여럿이면 조금 늘림 (DA-010 US7)
+        if self.agent_name == MAIN_AGENT and any(len(attachment.notes) > 0 for attachment in scope.attachments):
+            max_tokens = NOTES_MAX_TOKENS
+        if max_tokens > 0:
+            # 상한은 extra_body 로 보내므로(make_chat_model) 그 안의 값을 바꿈. 나머지 값은 그대로
+            extra_body = {**(getattr(request.model, "extra_body", None) or {}), "max_tokens": max_tokens}
+            request = request.override(model_settings={**request.model_settings, "extra_body": extra_body})
 
         # [bong][2026-12-22] 검색만 한 질문은 답 전용 단계가 답을 새로 씀 => 에이전트가 답을 쓰기 시작하면 끊음 (DA-001 T020j)
         used_names = [record.name for record in scope.tool_calls]
@@ -454,9 +511,19 @@ class RunGuard(AgentMiddleware):
                 scope.answer_stream.note(response.result[-1])
         if not is_last_call and self._is_answer_without_tool(response=response, scope=scope):
             response = await self._ask_for_tool(first_response=response, request=request, handler=handler, scope=scope)
+        response = await self._check_source(response=response, request=request, handler=handler, scope=scope)
+        if not is_last_call:
+            response = await self._ask_for_all_files(response=response, request=request, handler=handler, scope=scope)      # [bong][2027-01-01] DA-010 US7
+            response = await self._ask_for_cover(response=response, request=request, handler=handler, scope=scope)      # [bong][2027-01-01] DA-009 US16
         if any(is_draft_cut(message) for message in response.result):
             scope.finish_draft = self._make_finisher(request=full_request, handler=handler)
+        return await self._close_response(response=response, request=request, scope=scope)
 
+    #------------------------------------------------------------------
+    # 모델 응답 마무리 => 토큰을 세고, 끊긴 도구 호출을 막고, 훅으로 판정
+    # -out: 그대로 이어 갈 응답, 도구 호출이 끊겼으면 알리는 메시지
+    #------------------------------------------------------------------
+    async def _close_response(self, response, request, scope:RunScope):
         # 토큰 수 더하기
         for message in response.result:
             usage = getattr(message, "usage_metadata", None)
@@ -468,6 +535,12 @@ class RunGuard(AgentMiddleware):
         if any(_is_cut_tool_call(message) for message in response.result):
             scope.limit_reason = "한 번에 쓸 수 있는 글 길이"
             return AIMessage(content=CUT_CALL_ANSWER)
+        # [bong][2027-01-02] 승인 화면에 보일 글을 미리 가져옴 (DA-049)
+        for message in response.result:
+            for tool_call in getattr(message, "tool_calls", []):
+                name = tool_call["name"]
+                if name in self.write_blocks and (self.allowed is None or name in self.allowed):
+                    await self.write_blocks[name].prepare_call(tool_name=name, args=tool_call.get("args") or {})
         if self.hooks is not None:                      # [bong][2026-12-30] DA-037
             messages = request.state.get("messages", [])
             for message in response.result:
@@ -567,6 +640,146 @@ class RunGuard(AgentMiddleware):
             response = await handler(request.override(messages=messages))
         scope.is_answer_without_tool = self._is_answer_without_tool(response=response, scope=scope)
         return response
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 그림 · 문서를 만들려 할 때(또는 만들지 않고 끝내려 할 때) 쓸 자료가 있는지 보기 (DA-009 US15)
+    # => 도구가 돌기 전이고 승인을 묻기 전이라, 자료가 없으면 승인 창도 그림도 생기지 않음
+    # -out: 그대로 이어 갈 응답, 자료가 없으면 도구 호출 대신 NO_SOURCE_ANSWER 로 끝내는 응답
+    #------------------------------------------------------------------
+    async def _check_source(self, response, request, handler, scope):
+        recipe = self.settings.get("recipe") or {}
+        is_checked = scope.has_source or len(scope.attached_hits) > 0         # 붙인 파일이 있으면 그것이 자료
+        if not recipe.get("needs_source") or self.agent_name != MAIN_AGENT or is_checked:
+            return response
+        names = [tool_call["name"] for message in response.result for tool_call in getattr(message, "tool_calls", [])]
+        used_names = [record.name for record in scope.tool_calls]
+        is_making = any(name in SOURCE_TOOLS for name in names)
+        is_cut = any(_is_cut_tool_call(message) for message in response.result)
+        is_ending = len(names) == 0 and not is_cut and not any(name in SOURCE_TOOLS for name in used_names)
+        if not is_making and not is_ending:
+            return response
+
+        # 1) 자료가 있는지 물음 => 묻지 못했으면 막지 않음
+        try:
+            async with self.model_slots:
+                scope.has_source, usage = await has_source(model=request.model, question=scope.question, messages=request.messages, hits=scope.hits,
+                                                           titles=[evidence.title for evidence in scope.evidence])
+            scope.model_calls += 1
+            scope.tokens_in += usage["input"]
+            scope.tokens_out += usage["output"]
+        except Exception as e:
+            self.notify(f'[알림] 쓸 자료가 있는지 확인하지 못해 그대로 이어 갑니다: {type(e).__name__}')
+            return response
+        if scope.has_source:
+            return response
+
+        # 2) 찾아보지도 않고 만들려 했으면 한 번만 되돌려 찾게 함
+        if len(used_names) == 0:
+            messages = list(request.messages) + [HumanMessage(content=SEARCH_FIRST_NOTICE)]
+            scope.model_calls += 1
+            async with self.model_slots:
+                response = await handler(request.override(messages=messages))
+            names = [tool_call["name"] for message in response.result for tool_call in getattr(message, "tool_calls", [])]
+            if len(names) > 0 and not any(name in SOURCE_TOOLS for name in names):
+                return response
+
+        # 3) 자료가 없음 => 아무것도 만들지 않고 끝냄
+        self.notify("[알림] 검색된 내용이 없어 만들지 않습니다")
+        scope.is_answer_without_tool = False                # 아래 글이 이미 까닭을 알림
+        if scope.answer_stream is not None:
+            scope.answer_stream.drop()
+        return ModelResponse(result=[AIMessage(content=NO_SOURCE_ANSWER)])
+
+    # [bong][2027-01-01] 붙인 파일 여럿으로 문서를 만드는 질문인지 (DA-010 US7) => 그냥 묻는 질문의 답은 바꾸지 않음
+    def _writes_from_many_files(self, scope)->bool:
+        can_save = self.allowed is None or CREATE_TOOL in self.allowed
+        is_making = self.allowed is not None or asks_saving(scope.question)
+        return self.agent_name == MAIN_AGENT and can_save and is_making and has_many_files(scope)
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 붙인 파일이 빠진 글을 저장하려 하면 한 번만 다시 쓰게 함 (DA-010 US7)
+    # => 승인을 묻기 전이라 사용자는 다시 쓴 글만 봄. 그래도 빠지면 승인 카드가 알림 (missing_file_lines)
+    # => 칸이 정해진 템플릿은 맞지 않는 파일을 억지로 넣지 않게 다시 쓰지 않음 (카드에는 알림)
+    # -out: 다시 쓴 응답, 나아지지 않았거나 챙길 일이 아니면 받은 그대로
+    #------------------------------------------------------------------
+    async def _ask_for_all_files(self, response, request, handler, scope:RunScope):
+        # 1) 파일이 빠진 저장인지
+        args = _saving_args(response)
+        if args is None or str(args.get("template") or "") != "" or not self._writes_from_many_files(scope):
+            return response
+        missing = missing_files(scope=scope, text=str(args.get("content") or ""))
+        has_room = scope.model_calls + 1 < self.max_model_calls
+        if len(missing) == 0 or scope.run_id in self.files_asked or not has_room:
+            return response
+
+        # 2) 저장 도구만 보이고 한 번 더 씀 => 쓰지 못했으면 처음 글로 이어 감
+        self.files_asked.add(scope.run_id)
+        self.notify(f'[알림] {file_names(missing)} 의 내용이 빠져 다시 씁니다')
+        first = "앞에 쓴 글:\n" + str(args.get("content") or "")
+        messages = list(request.messages) + [HumanMessage(content=f'{REWRITE_NOTICE.format(names=file_names(missing))}\n\n{first}')]
+        tools = [tool for tool in request.tools if getattr(tool, "name", "") == CREATE_TOOL]
+        try:
+            scope.model_calls += 1
+            async with self.model_slots:
+                second = await handler(request.override(messages=messages, tools=tools))
+        except Exception as e:
+            self.notify(f'[알림] 다시 쓰지 못해 처음 글로 이어 갑니다: {type(e).__name__}')
+            return response
+
+        # 3) 빠진 파일이 줄었을 때만 새 글을 씀
+        second_args = _saving_args(second)
+        if second_args is None or len(missing_files(scope=scope, text=str(second_args.get("content") or ""))) >= len(missing):
+            return response
+        for message in response.result:                 # 버리는 글에 쓴 토큰도 셈
+            usage = getattr(message, "usage_metadata", None) or {}
+            scope.tokens_in += usage.get("input_tokens", 0)
+            scope.tokens_out += usage.get("output_tokens", 0)
+        return second
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 표지 그림 없이 파워포인트를 저장하려 하면 그림부터 만들게 함 (DA-009 US16)
+    # => 다 쓴 문서는 scope.held_save 에 들고 있다가 그림 다음에 그대로 저장함. 만든 그림은 저장 도구가 표지에 넣음 (add_missing_picture)
+    # => 설명이 막혀 그리지 못했을 때만 한 번 더 부탁함. 사용자가 그림을 거절하거나 만들지 못해도 문서는 그림 없이 저장됨
+    # -out: 그림을 만드는 응답, 챙길 일이 아니거나 모델이 그림을 부르지 않으면 받은 그대로
+    #------------------------------------------------------------------
+    async def _ask_for_cover(self, response, request, handler, scope:RunScope):
+        # 1) 표지 그림을 챙기는 레시피이고, 그림이 아직 없는지 (그렸거나 · 사용자가 거절했거나 · 그리다 실패했으면 끝난 일)
+        recipe = self.settings.get("recipe") or {}
+        can_draw = self.agent_name == MAIN_AGENT and self.allowed is not None and PICTURE_TOOL in self.allowed
+        pictures = [record for record in scope.tool_calls if record.name == PICTURE_TOOL]
+        is_settled = any(record.ok or record.approval == "rejected_user" or record.elapsed_sec >= QUICK_FAIL_SEC for record in pictures)
+        if not recipe.get("cover_picture") or not can_draw or is_settled or scope.cover_asks >= MAX_COVER_ASKS or NO_PICTURE_WORDS.search(scope.question) is not None:
+            return response
+
+        # 2) 그림 줄이 없는 파워포인트 하나를 저장하려는지
+        tool_calls = [tool_call for message in response.result for tool_call in getattr(message, "tool_calls", [])]
+        if len(tool_calls) != 1 or tool_calls[0]["name"] != CREATE_TOOL:
+            return response
+        args = tool_calls[0].get("args") or {}
+        content = str(args.get("content") or "")
+        is_slides = str(args.get("file_name") or "").strip().lower().endswith(".pptx")
+        has_room = scope.tool_call_count + 2 <= self.max_tool_calls and scope.model_calls + 1 < self.max_model_calls      # 그림과 저장
+        if not is_slides or not has_room or WRITTEN_PICTURE.search(content) is not None:
+            return response
+
+        # 3) 그림 도구만 보이고 한 번 물음 => 묻지 못했으면 그림 없이 저장
+        self.notify("[알림] 표지에 넣을 그림을 먼저 만듭니다")
+        title = next((line.lstrip("# ").strip() for line in content.split("\n") if line.strip() != ""), "")
+        messages = list(request.messages) + [HumanMessage(content=COVER_NOTICE + title)]
+        tools = [tool for tool in request.tools if getattr(tool, "name", "") == PICTURE_TOOL]
+        scope.cover_asks += 1
+        try:
+            scope.model_calls += 1
+            async with self.model_slots:
+                picture_response = await handler(request.override(messages=messages, tools=tools))
+        except Exception as e:
+            self.notify(f'[알림] 표지 그림을 부탁하지 못해 그림 없이 저장합니다: {type(e).__name__}')
+            return response
+        names = [tool_call["name"] for message in picture_response.result for tool_call in getattr(message, "tool_calls", [])]
+        if names != [PICTURE_TOOL]:
+            return response
+        scope.held_save = response
+        return picture_response
 
     #------------------------------------------------------------------
     # [bong][2026-12-22] 끊은 답을 마저 쓰는 함수 만들기 (DA-001 T020j) => 답 전용 단계가 답을 못 썼을 때만 부른다
@@ -691,8 +904,18 @@ class RunGuard(AgentMiddleware):
                                                        hooks=hook.rows() if hook is not None else []))
                 return ToolMessage(content=VOLUME_REFUSED_TEXT, name=name, tool_call_id=tool_call["id"], status="error")
 
+        #==============================================================
+        # [bong][2027-01-01] 개인정보를 가리고 승인했으면 가린 인자로 바꿔 실행 (DA-048)
+        # => 승인 장부의 열쇠는 원래 인자(args)이므로 그대로 두고, 실행 · 알림 · 기록에만 가린 인자(run_args)를 씀
+        #==============================================================
+        masked_args = scope.take_masked(name=name, args=args)
+        run_args = args
+        if masked_args is not None:
+            run_args = masked_args
+            request = request.override(tool_call={**tool_call, "args": masked_args})
+
         # 2) 실행
-        self.notify(f'[도구] {name}({_short_args(args)})')
+        self.notify(f'[도구] {name}({_short_args(run_args)})')
         spec = self.specs.get(name)
         #==============================================================
         # [bong][2026-12-23] 저장 전 등급 (DA-015) => 승인을 물은 도구는 그때 본 등급을 꺼냄
@@ -735,6 +958,10 @@ class RunGuard(AgentMiddleware):
         if grade is None:                               # [bong][2026-12-23] 도구가 스스로 확인한 등급 (check_grade, DA-018)
             grade = scope.take_grade(name=name, args=args)
 
+        is_saved = isinstance(result, ToolMessage) and result.status != "error" and not str(result.content).startswith("오류")
+        if masked_args is not None and is_saved:      # [bong][2027-01-01] 답에서 원래 값으로 저장했다고 말하지 않게 (DA-048 FR-010)
+            result = result.model_copy(update={"content": f'{result.content}\n{MASKED_NOTE}'})
+
         # 3) 장부에 적기
         is_ok = True
         result_chars = 0
@@ -745,7 +972,7 @@ class RunGuard(AgentMiddleware):
             if not is_ok:
                 self.notify(f'       {content_text[:200]}')
         approval = scope.take_approval(name=name, args=args)        # [bong][2026-12-21] 허락받고 돈 호출이면 'approved' (DA-008)
-        record = ToolCallRecord(name=name, agent=self.agent_name, args=args, ok=is_ok, elapsed_sec=round(elapsed_sec, 2),
+        record = ToolCallRecord(name=name, agent=self.agent_name, args=run_args, ok=is_ok, elapsed_sec=round(elapsed_sec, 2),
                                 result_chars=result_chars, approval=approval)
         if hook is not None:                                        # [bong][2026-12-30] DA-037
             record.hooks = hook.rows()

@@ -1,0 +1,18 @@
+#----------------------------------------------------------------------
+# da_recording — 회의 녹음을 글로 바꾸고 끝까지 읽어 메모로 만들기 (DA-047)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_recording
+# - 소리를 자르는 프로그램(numpy · pillow · ffmpeg)은 여기에 적지 않는다 => 따로 떼어 놓은 환경에서 돌림 ([web.recording].worker_python)
+#----------------------------------------------------------------------
+[project]
+name = "da_recording"
+version = "0.1.0"
+description = "deepagent 회의 녹음 읽기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_recording"]

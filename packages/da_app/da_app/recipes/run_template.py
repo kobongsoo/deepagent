@@ -19,10 +19,14 @@ from da_core.pathutil import nfc
 
 from .store import Recipe, RecipeError, recipe_settings
 
-__all__ = ["can_use_template", "find_form", "find_templates", "is_alike", "kind_from_name", "with_template"]
+__all__ = ["TEMPLATE_FILE_EXTENSIONS", "WRONG_FORMAT", "can_use_template", "check_template_file", "find_form", "find_templates", "is_alike", "is_form_file", "kind_from_name", "with_template"]
 
 DESIGN_EXTENSION = ".pptx"                    # [bong][2026-12-31] 디자인으로 쓰는 양식 (DA-009 US9)
-SUGGEST_EXTENSIONS = [".docx", ".hwpx", ".hwp", ".doc", ".pdf"]         # 후보로 물어볼 문서 형식 (메모 같은 .md · .txt 는 뺌)
+# [bong][2027-01-01] 템플릿으로 쓸 수 있는 파일은 이 셋뿐 (DA-010 FR-036, 사용자 결정) => 화면의 attach.js 에도 같은 값이 있음
+TEMPLATE_FILE_EXTENSIONS = [".pptx", ".hwpx", ".docx"]
+WRONG_FORMAT = "템플릿은 pptx · hwpx · docx 파일만 쓸 수 있습니다"
+SUGGEST_EXTENSIONS = [".docx", ".hwpx"]       # 후보로 물어볼 문서 양식 (파워포인트는 DESIGN_EXTENSION 으로 따로 찾음)
+OLD_EXTENSIONS = [".hwp", ".doc", ".pdf"]     # [bong][2027-01-01] 템플릿으로는 못 쓰는 문서 => 이름에서 확장자를 뗄 때와, 목록(index.md)에 이미 적힌 줄을 지킬 때만 씀
 MAX_SUGGESTIONS = 3
 MAX_DESIGNS = 6                               # [bong][2026-12-31] 물을 파워포인트 양식 수 (DA-009 US9)
 MAX_FORM_FILES = 3000                         # 양식 폴더에서 살펴볼 파일 수의 상한
@@ -42,7 +46,8 @@ OLD_LINES = re.compile(r"^\s*- (?:create_document 의 template 에 |문서에 �
 FILL_BLANK_LINE = ("- 칸을 빼지 말고 모두 적는다. 목적 · 내용 · 결과 · 평가 · 개선 사항 · 비고처럼 글로 쓰는 칸은, 문서나 사용자 말에 없으면 주제에 맞는 일반적인 내용으로 2 ~ 4줄을 알아서 쓴다. "
                    "이름 · 번호 · 주소 · 장소 · 인원 · 금액 · 점수 · 날짜처럼 사실을 적는 칸은 지어내지 않고 [확인 필요] 라고 적는다.")
 DESIGN_LINE = ("- 이번에는 사용자가 파워포인트 양식을 정했다. 위 단계에 다른 파일 형식이 적혀 있어도 .pptx 로 저장한다. 양식의 디자인은 저장할 때 프로그램이 입히므로 양식의 글을 찾거나 옮기지 않는다. "
-               "맨 위에 '# 제목' 을 한 번 쓰고, '## 항목' 마다 짧은 글머리 3 ~ 6개나 표로 쓴다.")
+               "맨 위에 '# 제목' 을 한 번 쓴다. 위 단계에 발표자료 글쓰기 규칙이 있으면 양식이 있어도 그대로 따르고, 없으면 '## 항목' 마다 결론 한 문장과 '- **핵심 낱말**: 설명 한 문장' 3 ~ 5개를 쓰고 견줄 내용은 표로 쓴다."
+               " 본문은 표지를 빼고 6 ~ 9장으로 한다.")          # [bong][2027-01-01] '짧은 글머리' 라고 적어 두어 내용이 빈약해졌음 (DA-009 US13)
 RUN_LINE = "- 이번에는 사용자가 템플릿을 정했다. 위 단계에 적힌 {shape} 쓰지 말고, 아래에 적힌 것만 따른다. 칸 이름과 뜻이 다른 값으로 채우지 않는다 (작성일 · 보고일 칸에 출장 날짜나 회의 날짜를 적지 않는다)."
 
 
@@ -50,7 +55,7 @@ RUN_LINE = "- 이번에는 사용자가 템플릿을 정했다. 위 단계에 �
 # -option : max_chars = 이 길이까지만 (문서 이름용)
 def kind_from_name(name:str, max_chars:int=60)->str:
     stem = name
-    if os.path.splitext(name)[1].lower() in SUGGEST_EXTENSIONS:
+    if os.path.splitext(name)[1].lower() in SUGGEST_EXTENSIONS + OLD_EXTENSIONS:
         stem = os.path.splitext(name)[0]
     spaced = re.sub(r"[_\-·,\[\]]+", " ", stem)
     return " ".join(NAME_NOISE.sub(" ", spaced).split())[:max_chars]
@@ -102,6 +107,16 @@ def _has_same_type(text:str, title:str)->bool:
     return len(said) == 0 or any(word in title for word in said)
 
 
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 템플릿으로 쓸 수 있는 형식인지 (DA-010 FR-036) => 아니면 RecipeError
+# -in : name = '지난보고.pdf' (이름이나 경로)
+#----------------------------------------------------------------------
+def check_template_file(name:str):
+    extension = os.path.splitext(name)[1].lower()
+    if extension not in TEMPLATE_FILE_EXTENSIONS:
+        raise RecipeError(WRONG_FORMAT)
+
+
 # 템플릿을 붙일 수 있는 레시피인지 (새 문서를 저장하는 것만)
 def can_use_template(recipe:Recipe)->bool:
     return "create_document" in recipe.allowed_tools and not recipe.is_web_form and not recipe.is_app_recipe
@@ -135,6 +150,29 @@ def _form_files(config:dict, extensions:list | None=None)->dict[str, str]:
 # id → 경로 ('' 이면 없음)
 def find_form(config:dict, template_id:str)->str:
     return _form_files(config).get(template_id, "")
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 올린 파일이 양식 폴더에 있는 템플릿인지 (DA-010 FR-038)
+# => 브라우저는 고른 파일이 어느 폴더에서 왔는지 알려 주지 않으므로 내용이 같은 파일이 있는지 봄 (크기가 같은 것만 읽음)
+# -in : size = 올린 파일의 크기(바이트), sha256 = 올린 파일의 내용 지문
+#----------------------------------------------------------------------
+def is_form_file(config:dict, size:int, sha256:str)->bool:
+    try:
+        files = _form_files(config)
+    except RecipeError:                                 # 양식 폴더 설정이 틀려도 파일은 자료로 붙일 수 있게
+        return False
+    for path in files.values():
+        try:
+            if os.path.getsize(path) != size:
+                continue
+            with open(path, "rb") as f:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+        except OSError:                                 # 그사이 지웠거나 읽을 수 없는 파일
+            continue
+        if digest == sha256:
+            return True
+    return False
 
 
 # 이름이 적은 말에 그대로 들어 있는지 ('거래명세서 템플릿에 …' ↔ 거래명세서.docx)

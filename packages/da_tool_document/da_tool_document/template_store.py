@@ -31,6 +31,7 @@ __all__ = ["TemplateStore", "FilledTemplate", "TEMPLATE_KINDS", "open_template"]
 TEMPLATE_KINDS = {".hwpx": HwpxTemplate, ".docx": DocxTemplate}      # [bong][2026-12-31] 양식으로 쓸 수 있는 형식 → 읽는 것 (DA-044)
 SETTING_KEYS = ["file", "required"]                                 # 양식 하나에 적을 수 있는 값
 LAYOUT_KEY = "layout"                                               # [bong][2026-12-31] 프로그램이 넣는 값 (빈 양식의 표 · 고르기, DA-044 US9)
+TITLE_FIELD = "제목"                                                # [bong][2027-01-01] 맨 위 제목 줄을 넣을 칸
 FIELD_HINT = "칸마다 '## 칸이름' 줄을 쓰고 그 아래에 그 칸의 글을 쓰세요."
 
 # 내용 없이 자리만 채운 말 => '미지정' · '(담당자명 기입)' · '○○○' (실제 모델이 모르는 칸에 이렇게 넣고는 "비워 두었다"고 답했다)
@@ -63,6 +64,33 @@ class FilledTemplate:
 # 칸 글 나누기
 #######################################################################################################
 #----------------------------------------------------------------------
+# [bong][2027-01-01] 첫 칸 앞의 문서 제목 한 줄 떼기 (DA-009)
+# => 레시피가 "맨 위에 문서 제목을 쓴다" 고 시켜서 모델이 '# 제목' 을 적는데, 그 줄 때문에 저장이 통째로 거절됐음
+# => '제목' 칸이 있는 양식에서, 제목 한 줄 바로 다음이 칸 이름일 때만 뗌. 아니면 그대로 두어 split_fields 가 거절함 (글이 조용히 사라지지 않게)
+# -in : text = '# 교육 안내\n\n## 수신\n인사팀장', fields = ['수신', '제목', '본문']
+# -out: (title:str = '교육 안내' 또는 '', rest:str = 나머지 글)
+#----------------------------------------------------------------------
+def take_title(text:str, fields:list)->tuple[str, str]:
+    if TITLE_FIELD not in fields:
+        return "", text
+    lines = text.split("\n")
+    written = [number for number, line in enumerate(lines) if line.strip() != ""]         # 빈 줄이 아닌 줄들
+    if len(written) < 2:
+        return "", text
+    title = HEADING.match(lines[written[0]].rstrip())
+    first_field = HEADING.match(lines[written[1]].rstrip())
+    if title is None or first_field is None:
+        return "", text
+
+    title_text = nfc(title.group(2).strip())
+    is_field_next = nfc(first_field.group(2).strip()) in fields
+    is_above_field = len(title.group(1)) <= len(first_field.group(1))
+    if title_text in fields or not is_field_next or not is_above_field:
+        return "", text
+    return title_text, "\n".join(lines[written[0] + 1:])
+
+
+#----------------------------------------------------------------------
 # 모델이 쓴 글 → 칸마다 글
 # -in : text = '## 수신\n인사팀장\n## 본문\n1. 일시\n### 준비물\n- 노트북', fields = ['수신', '제목', '본문']
 # -out: texts:dict = {'수신': '인사팀장', '본문': '1. 일시\n### 준비물\n- 노트북'}
@@ -72,6 +100,7 @@ def split_fields(text:str, fields:list)->dict:
     lines_by_field:dict = {}
     current:str = ""                                                # 지금 쓰고 있는 칸
     field_level:int = 0                                             # 칸 이름 줄의 # 개수 (첫 칸에서 정함)
+    has_title:bool = False                                          # 맨 앞의 문서 제목을 이미 뺐는지
     for line in text.split("\n"):
         heading = HEADING.match(line.rstrip())
         name:str = ""
@@ -98,8 +127,12 @@ def split_fields(text:str, fields:list)->dict:
         # 3) 칸 안의 글
         if current != "":
             lines_by_field[current].append(line)
+        elif level == 1 and not has_title:
+            has_title = True                                        # [bong][2027-01-01] 맨 앞의 '# 영업전략회의 회의록' 한 줄은 문서 제목이라 뺌 (DA-047) => 제목은 양식에 있고, 돌려보내면 글 전체를 다시 쓰느라 1분이 더 걸렸음
         elif line.strip() != "":
-            raise ContentError(f"어느 칸에 넣을지 모르는 글이 있습니다. {FIELD_HINT} 쓸 수 있는 칸: {', '.join(fields)}")
+            # [bong][2027-01-01] 걸린 줄을 보임 => 어느 줄인지 몰라 모델이 같은 글을 그대로 다시 보냈음
+            raise ContentError(f"어느 칸에 넣을지 모르는 글이 있습니다: '{line.strip()[:40]}' — 첫 칸보다 앞에 있는 이 글을 빼거나 알맞은 칸 아래로 "
+                               f"옮기세요. {FIELD_HINT} 쓸 수 있는 칸: {', '.join(fields)}")
 
     texts:dict = {}
     for name, lines in lines_by_field.items():
@@ -275,7 +308,10 @@ class TemplateStore:
             raise ContentError(f"'{name}' 양식이 없습니다. 쓸 수 있는 양식: {', '.join(self.names())}")
 
         # 1) 칸마다 나눔
+        title, text = take_title(text=text, fields=entry.fields())                 # [bong][2027-01-01] 맨 위 '# 제목' 한 줄
         texts = split_fields(text=text, fields=entry.fields())
+        if title != "" and texts.get(TITLE_FIELD, "").strip() == "":
+            texts[TITLE_FIELD] = title                              # 제목 칸이 비었으면 거기에 넣음
         values:dict = {}
         filled_fields:list = []
         empty_fields:list = []

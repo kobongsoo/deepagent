@@ -10,7 +10,7 @@ import hashlib
 import os
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import yaml                                             # pip install pyyaml
 
@@ -57,6 +57,7 @@ class Recipe:
     description:str = ""
     allowed_tools:list[str] = field(default_factory=list)
     steps:str = ""
+    optional_tools:list[str] = field(default_factory=list)         # [bong][2027-01-01] 머리말 optional-tools: 있으면 쓰고 없으면 그 도구가 적힌 줄째로 빠짐 (DA-045 US6)
     sha:str = ""                        # 파일 지문 앞 12자 => 어느 판으로 돌렸는지 기록에 남김
     notices:list[str] = field(default_factory=list)
     error:str = ""                      # 읽지 못한 까닭 ('' 이면 정상)
@@ -69,6 +70,8 @@ class Recipe:
     design:dict = field(default_factory=dict)                      # [bong][2026-12-31] 이번 실행에 쓸 파워포인트 양식 {'file', 'body'} (DA-009 US9)
     is_made:bool = False                # 만들기로 생긴 레시피 => 자기 양식만 보임 (설정에 등록된 양식은 안 보임)
     strips_citations:bool = False       # [bong][2026-12-31] 머리말 strip-citations: true => 저장하는 글에서 근거 번호를 뺌 (DA-044)
+    needs_source:bool = False           # [bong][2027-01-01] 머리말 needs-source: true => 쓸 자료가 없으면 그림도 문서도 만들지 않고 알림 (DA-009 US15)
+    cover_picture:bool = False          # [bong][2027-01-01] 머리말 cover-picture: true => 파워포인트에 표지 그림이 없으면 저장 전에 만들게 함 (DA-009 US16)
     fills_blanks:bool = False           # [bong][2026-12-31] 머리말 fill-blanks: true => 말하지 않은 칸도 글로 쓰는 것은 알아서 채움 (DA-044 US11)
     examples:list[str] = field(default_factory=list)               # [bong][2026-12-31] 머리말 examples: 부르는 말 ('카톡', '연차 내줘') => 채팅에서 권할 때 씀 (DA-044 US12)
     template_name:str = ""              # [bong][2026-12-31] 이번 실행에만 붙인 템플릿 이름 ('' 이면 없음, DA-044 US8)
@@ -193,6 +196,7 @@ def parse_recipe(name:str, data:bytes, path:str)->Recipe:
     allowed_tools = _parse_tools(head.get("allowed-tools"))
     if len(allowed_tools) == 0:
         raise RecipeError("allowed-tools 가 없거나 비어 있음 (쓸 도구를 적어야 함)")
+    optional_tools = [name for name in _parse_tools(head.get("optional-tools")) if name not in allowed_tools]      # [bong][2027-01-01] DA-045 US6
     steps = remove_hidden_characters(matched.group(2)).strip()
     if steps == "":
         raise RecipeError("단계 글이 없음")
@@ -207,8 +211,10 @@ def parse_recipe(name:str, data:bytes, path:str)->Recipe:
     examples, is_readable = parse_examples(head.get("examples"))
     if not is_readable:
         notices.append(f"examples 는 쉼표로 나눈 글로 {MAX_EXAMPLES}개까지 적습니다. 넘치거나 읽지 못한 것은 빠졌습니다")
-    return Recipe(name=name, path=path, description=description, allowed_tools=allowed_tools, steps=steps,
+    return Recipe(name=name, path=path, description=description, allowed_tools=allowed_tools, steps=steps, optional_tools=optional_tools,
                   strips_citations=head.get("strip-citations") is True,
+                  needs_source=head.get("needs-source") is True,
+                  cover_picture=head.get("cover-picture") is True,
                   fills_blanks=head.get("fill-blanks") is True, examples=examples,
                   sha=hashlib.sha256(data).hexdigest()[:12], notices=notices)
 
@@ -296,7 +302,32 @@ def check_tools(config:dict, recipe:Recipe):
             raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [agent.bookmark].enabled 확인')
         if name == COMPARE_TOOL:                        # [bong][2026-12-31] DA-043
             raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [agent.branches].enabled 확인')
+        # [bong][2027-01-01] 그림 도구는 기본 켜짐이라, 빠졌으면 모델이 없는 등 까닭이 따로 있음 => 그대로 보임 (DA-045)
+        image_off_reason = config.get("tools", {}).get("image", {}).get("off_reason", "")
+        if name == "create_image" and image_off_reason != "":
+            raise RecipeError(f'레시피 도구 {name} 를 쓸 수 없음 — {image_off_reason}')
+        # [bong][2027-01-02] 음성 도구도 까닭을 그대로 (DA-049)
+        audio_off_reason = config.get("tools", {}).get("audio", {}).get("off_reason", "")
+        if name == "create_audio" and audio_off_reason != "":
+            raise RecipeError(f'레시피 도구 {name} 를 쓸 수 없음 — {audio_off_reason}')
         raise RecipeError(f'레시피 도구 {name} 가 꺼져 있음 — config 의 [tools].enabled 확인 (도구 이름은 deepagent tools)')
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 있으면 쓰는 도구를 이번 실행에 맞춤 (DA-045 US6) => 그림 모델이 없는 컴퓨터에서도 문서 초안은 그대로 되게
+# - 쓸 수 있으면 allowed_tools 에 더하고, 없으면 그 도구 이름이 적힌 단계 줄을 뺌 (없는 도구를 부르려다 멈추지 않게)
+# - 양식 파일의 칸을 채우는 실행과 읽기만 하는 실행에서는 늘 뺌 (넣을 자리나 승인할 사람이 없음)
+# -in : config = 설정, recipe = Recipe -option : is_usable = False 면 모두 뺌 (default=True)
+# -out: Recipe (있으면 쓰는 도구가 없는 레시피는 받은 그대로)
+#----------------------------------------------------------------------
+def fit_optional_tools(config:dict, recipe:Recipe, is_usable:bool=True)->Recipe:
+    if len(recipe.optional_tools) == 0:
+        return recipe
+    known = _tool_effects(config) if is_usable and recipe.form_path == "" else {}
+    added = [name for name in recipe.optional_tools if name in known]
+    missing = [name for name in recipe.optional_tools if name not in known]
+    kept = [line for line in recipe.steps.split("\n") if not any(name in line for name in missing)]
+    return replace(recipe, allowed_tools=recipe.allowed_tools + added, steps="\n".join(kept), optional_tools=[])
 
 
 # 지금 켜진 도구 {'search_docs': 'read', …}

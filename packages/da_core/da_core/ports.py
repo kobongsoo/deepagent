@@ -5,11 +5,11 @@
 #----------------------------------------------------------------------
 from typing import Callable, Protocol
 
-from .contracts import (DocumentText, FieldRecord, FieldSearchResult, FileIndexState, FileText, GradeNote, IndexReport, MediaFile, MediaResult, MpowerFolders, MpowerListing,
+from .contracts import (DocumentText, FieldRecord, FieldSearchResult, FileIndexState, FileText, GradeNote, ImageCheck, IndexReport, MediaFile, MediaResult, MpowerFolders, MpowerListing,
                         MpowerSnapshot, ParsedDoc, ScanVerdict, SceneView, SearchHit, SearchResult, SimilarResult)
 
 __all__ = ["FileScanner", "DocParser", "Embedder", "Reranker", "DocStore", "DocSearch", "MediaSearch", "SceneReader", "DocIndexer", "MpowerReader",
-           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker", "FieldReader", "ExtractDesk", "FieldIndex", "FieldSearch"]
+           "MpowerSource", "MpowerGate", "MpowerSaver", "GradeChecker", "FieldReader", "ExtractDesk", "FieldIndex", "FieldSearch", "ImageChecker"]
 
 
 # 문서 파서 — 파일 → Markdown + 청크
@@ -107,6 +107,8 @@ class MpowerReader(Protocol):
 # => 실패해도 예외 대신 모델이 읽을 글('오류: …')을 준다
 class MpowerSaver(Protocol):
     async def save_new(self, folder:str, name:str, data:bytes)->str: ...
+    # [bong][2027-01-01] 차트 · 그림 · 도식이 든 파일을 받는 커넥터인지 (DA-009 US17) => 없거나 False 면 예전의 단순한 파일을 보냄
+    async def takes_pictures(self)->bool: ...
 
 
 # [bong][2026-12-19] 문서중앙화에서 색인할 파일 받기 (DA-006) — 색인을 허락받은 연결만 된다
@@ -157,3 +159,8 @@ class FieldIndex(Protocol):
 # 조건으로 문서 찾기 (추출 블록이 만들고 검색 블록도 함께 씀)
 class FieldSearch(Protocol):
     async def find(self, filters:str, groups:list[str])->FieldSearchResult: ...
+
+
+# [bong][2027-01-01] 다 그린 그림 살펴보기 (DA-045 US5) — 실패해도 예외 대신 reason 에 까닭
+class ImageChecker(Protocol):
+    async def check(self, data:bytes, description:str)->ImageCheck: ...

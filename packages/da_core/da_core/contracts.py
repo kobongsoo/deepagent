@@ -10,7 +10,8 @@ __all__ = ["ScanVerdict", "ScanBlocked", "RUN_SCHEMA_VERSION", "APPROVAL_VALUES"
            "IndexFailure", "IndexReport", "MpowerState", "time_range", "clock_text",
            "MpowerIndexFile", "MpowerListing", "MpowerFolders", "MpowerSnapshot", "GradeNote", "ProvenanceNote", "UserMemory", "ToolSpec", "BlockInfo", "ToolCallRecord", "AgentResult",
            "FieldDef", "FieldSchema", "FieldValue", "DocExtraction", "ExtractionTable",       # [bong][2026-12-28] 서식 문서 항목 추출 (DA-031)
-           "FieldRecord", "FieldFilter", "FieldMatch", "FieldSearchResult"]       # [bong][2026-12-29] 색인에 저장한 추출 값 (DA-035)
+           "FieldRecord", "FieldFilter", "FieldMatch", "FieldSearchResult",       # [bong][2026-12-29] 색인에 저장한 추출 값 (DA-035)
+           "ImageCheck"]                          # [bong][2027-01-01] 다 그린 그림 살펴보기 (DA-045)
 
 
 #######################################################################################################
@@ -305,6 +306,8 @@ class GradeNote(BaseModel):
     elapsed_ms:int = 0
     reason:str = ""                             # 확인 못 했거나 일부만 본 이유
     warn:bool = False                           # 경고할 등급인지 (설정 warn_grades)
+    auto_approved:bool = False                  # [bong][2027-01-01] 이 등급을 보고 사용자에게 묻지 않고 진행했는지 (DA-045 US7)
+    masked:dict = {}                            # [bong][2027-01-01] 개인정보를 가리고 승인했으면 {'counts': {'phone': 2}, 'before': 'S'} (DA-048)
 
     # 등급은 나왔지만 글을 다 보지 못했는지
     def is_partial(self)->bool:
@@ -329,6 +332,7 @@ class ToolSpec(BaseModel):
     outside_time_budget:bool = False                                # True 면 질문 시간 상한에 넣지 않음 (긴 색인)
     for_subagents:bool = True                                       # 하위 에이전트에도 줄지
     review_arg:str = ""                                             # [bong][2026-12-23] 저장하기 전에 등급을 검사할 글이 든 인자 이름 ('' 이면 검사 안 함, DA-015)
+    auto_args:list[str] = []                                        # [bong][2027-01-01] 묻지 않고 진행하려면 review_arg 와 함께 등급을 봐야 하는 인자들 (DA-045 US7). 비면 늘 사용자에게 물음
     guarded_args:list[str] = []                                     # [bong][2026-12-25] 어디서 온 말인지 볼 인자 이름들 ['file_name', 'folder'] (DA-023)
 
 
@@ -347,7 +351,9 @@ RUN_SCHEMA_VERSION = 1
 # [bong][2026-12-21] 도구 호출의 승인 결정 (DA-008 FR-001)
 # - none : 승인이 필요 없던 호출 / approved : 사용자가 허락 / rejected_user : 사용자가 거절
 # - rejected_no_approver : 물어볼 수 없는 실행(터미널이 아님 · 예약 실행)이라 거절 / unknown : 예전 기록이라 칸이 없음 (읽을 때만)
-APPROVAL_VALUES = ["none", "approved", "rejected_user", "rejected_no_approver", "unknown"]
+# - [bong][2027-01-01] auto_grade : 공개(O) 등급이라 사용자에게 묻지 않고 진행 (DA-045 US7)
+# - [bong][2027-01-01] approved_masked : 사용자가 개인정보를 가린 글로 허락 (DA-048)
+APPROVAL_VALUES = ["none", "approved", "approved_masked", "auto_grade", "rejected_user", "rejected_no_approver", "unknown"]
 
 
 class ToolCallRecord(BaseModel):
@@ -358,7 +364,7 @@ class ToolCallRecord(BaseModel):
     elapsed_sec:float = 0.0
     result_chars:int = 0
     result_count:int = 0                        # [bong][2026-12-28] 결과 수 — 파싱 보기의 청크 수 (DA-032, 0 이면 기록에 칸 없음)
-    approval:Literal["none", "approved", "rejected_user", "rejected_no_approver", "unknown"] = "none"     # [bong][2026-12-21] DA-008
+    approval:Literal["none", "approved", "approved_masked", "auto_grade", "rejected_user", "rejected_no_approver", "unknown"] = "none"     # [bong][2026-12-21] DA-008
     # [bong][2026-12-23] 저장 전 등급 검사 (DA-015) => 검사하지 않은 호출이면 아래 네 칸은 기록에 나오지 않음
     grade:str = ""                              # 'C' | 'S' | 'O' | 'unknown' | 'skipped'
     grade_confidence:float = 0.0
@@ -371,6 +377,7 @@ class ToolCallRecord(BaseModel):
     volume:dict = {}                            # [bong][2026-12-29] 열람 확인 {'reason': 'daily', 'count': 51, 'limit': 50, 'at': …, 'decision': 'approved'} (DA-036, 묻지 않았으면 기록에 칸 없음)
     violations:list[str] = []                   # [bong][2026-12-29] 어긴 제약 이름 ['extensions'] (DA-034, 없으면 기록에 칸 없음)
     extraction:dict = {}                        # [bong][2026-12-28] 서식 항목 추출의 칸 이름 · 문서 수 · 결과 개수만 (DA-031, 다른 도구면 기록에 칸 없음. 뽑은 값은 여기에 넣지 않음)
+    masked:dict = {}                            # [bong][2027-01-01] 개인정보 가림 {'counts': {'phone': 2}, 'before': 'S'} (DA-048, 가리지 않았으면 기록에 칸 없음. 원래 값은 남기지 않음)
     provenance:dict[str, str] = {}              # [bong][2026-12-25] 칸 이름 → 출처 {'file_name': 'document'} (DA-023, 검사하지 않았으면 기록에 칸 없음. 값은 남기지 않음)
 
     # 검사 결과 옮겨 적기 (None 이면 그대로)
@@ -381,6 +388,11 @@ class ToolCallRecord(BaseModel):
         self.grade_confidence = round(note.confidence, 4)
         self.grade_checked_chars = note.checked_chars
         self.grade_keywords = list(note.keywords)
+        if note.auto_approved:                  # [bong][2027-01-01] 사용자가 허락한 것으로 남지 않게 (DA-045 US7)
+            self.approval = "auto_grade"
+        if len(note.masked) > 0:                # [bong][2027-01-01] DA-048
+            self.approval = "approved_masked"
+            self.masked = dict(note.masked)
 
     @model_serializer(mode="wrap")
     def _hide_empty_grade(self, handler):
@@ -398,6 +410,8 @@ class ToolCallRecord(BaseModel):
             row.pop("violations", None)
         if len(self.provenance) == 0:           # [bong][2026-12-25] DA-023
             row.pop("provenance", None)
+        if len(self.masked) == 0:               # [bong][2027-01-01] DA-048
+            row.pop("masked", None)
         if self.result_count == 0:              # [bong][2026-12-28] DA-032
             row.pop("result_count", None)
         if len(self.extraction) == 0:           # [bong][2026-12-28] DA-031
@@ -569,3 +583,13 @@ class FieldSearchResult(BaseModel):
     matches:list[FieldMatch] = []
     stale_titles:list[str] = []                 # 저장한 뒤 문서가 바뀌어 뺀 것
     unknown_titles:list[str] = []               # 값이 없거나 정규화하지 못해 모르는 것
+
+
+#######################################################################################################
+# [bong][2027-01-01] 다 그린 그림을 살펴본 결과 (DA-045 US5) => 알리는 데만 쓰고, 저절로 지우거나 다시 그리지 않음
+#######################################################################################################
+class ImageCheck(BaseModel):
+    seen:str = ""                               # 모델이 본 것
+    has_text:bool | None = None                 # 글자처럼 보이는 것이 있는지 (None = 못 봄)
+    fits:bool | None = None                     # 부탁한 그림과 맞는지 (None = 못 봄)
+    reason:str = ""                             # 못 본 까닭 ('' 이면 봤음)

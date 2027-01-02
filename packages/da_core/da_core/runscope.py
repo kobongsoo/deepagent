@@ -31,6 +31,9 @@ class RunScope:
     tokens_in:int = 0
     tokens_out:int = 0
     limit_reason:str = ""                                           # 상한에 걸렸으면 이유
+    has_source:bool = False                     # [bong][2027-01-01] 문서에 적을 자료가 있다고 확인했는지 (DA-009 US15)
+    held_save:object = None                     # [bong][2027-01-01] 표지 그림을 만드는 동안 미뤄 둔 저장 (모델 응답) => 그림 다음에 이어서 함 (DA-009 US16)
+    cover_asks:int = 0                          # [bong][2027-01-01] 표지 그림을 부탁한 횟수 (DA-009 US16)
     is_answer_without_tool:bool = False         # [bong][2026-12-23] 레시피인데 되돌려도 도구를 쓰지 않고 답함 (DA-013)
     excluded_sec:float = 0.0                                        # 시간 상한에서 뺄 시간 (긴 색인)
     long_running:int = 0                                            # 지금 돌고 있는 '시간 상한 밖' 도구 수
@@ -51,7 +54,8 @@ class RunScope:
 
     # [bong][2026-12-31] 이 질문에 붙인 파일의 조각들 (DA-010 US4) => 답 전용 단계가 색인에서 찾은 것보다 앞에 놓음
     attached_hits:list[SearchHit] = field(default_factory=list)
-    attachment:object | None = None             # 붙인 파일 (da_agent 의 Attachment)
+    attachments:list = field(default_factory=list)                 # 붙인 파일들 (da_agent 의 Attachment). [bong][2027-01-01] 여럿 (US6)
+    files_only:bool = False                     # [bong][2027-01-01] 붙인 파일에서만 찾음 (US6)
 
     # [bong][2026-12-25] 답 전용 단계가 실제로 본 근거 (같은 절로 넓힌 글) => 그 답을 썼을 때만 채움. 비어 있으면 hits 가 답의 근거 (DA-022)
     answer_hits:list[SearchHit] = field(default_factory=list)
@@ -62,6 +66,11 @@ class RunScope:
 
     # [bong][2027-01-01] 이 질문에서 저장한 파일 [{'path', 'text', 'stamp'}] => 웹 답 아래의 [열기] · [미리보기] (DA-010 FR-026)
     saved_files:list[dict] = field(default_factory=list)
+
+    audio_count:int = 0                                             # [bong][2027-01-02] 이 질문에서 만들기 시작한 음성 수 (DA-049)
+    audio_refused:list[str] = field(default_factory=list)           # [bong][2027-01-02] 부탁한 길이와 달라 돌려보낸 음성 대본 => 두 번까지만 (DA-049)
+    source_texts:dict[str, tuple] = field(default_factory=dict)     # [bong][2027-01-02] 음성으로 읽을 자료 {번호: (이름, 글 전체, 까닭)} => 승인 · 등급 검사 · 만들기가 같은 글을 봄 (DA-049)
+    image_count:int = 0                                             # [bong][2027-01-01] 이 질문에서 그리기 시작한 그림 수 (DA-045 FR-012)
 
     # [bong][2026-12-23] 이 질문에 넣을 사용자 지침 (없으면 '', DA-016)
     memory_text:str = ""
@@ -146,6 +155,9 @@ class RunScope:
     # [bong][2026-12-25] 승인을 물을 때 본 출처도 같은 열쇠로 (DA-023)
     approved_provenances:dict[str, list[ProvenanceNote]] = field(default_factory=dict)
 
+    # [bong][2027-01-01] 원래 인자의 열쇠 → 사용자가 승인한 가린 인자 (DA-048)
+    masked_args:dict[str, list[dict]] = field(default_factory=dict)
+
     def note_approved(self, name:str, args:dict, grade:GradeNote | None=None, provenance:ProvenanceNote | None=None):
         key = approval_key(name=name, args=args)
         self.approved_calls[key] = self.approved_calls.get(key, 0) + 1
@@ -153,6 +165,14 @@ class RunScope:
             self.approved_grades.setdefault(key, []).append(grade)
         if provenance is not None:
             self.approved_provenances.setdefault(key, []).append(provenance)
+
+    # [bong][2027-01-01] 사용자가 승인한 가린 인자 => 가드가 도구를 부르기 직전에 꺼내 바꿈 (없으면 None, 한 번 꺼내면 지움, DA-048)
+    def note_masked(self, name:str, args:dict, masked_args:dict):
+        self.masked_args.setdefault(approval_key(name=name, args=args), []).append(masked_args)
+
+    def take_masked(self, name:str, args:dict)->dict | None:
+        rows = self.masked_args.get(approval_key(name=name, args=args), [])
+        return rows.pop(0) if len(rows) > 0 else None
 
     # [bong][2026-12-25] 승인을 물을 때 본 출처 (없으면 None, 한 번 꺼내면 지움, DA-023)
     def take_provenance(self, name:str, args:dict)->ProvenanceNote | None:
@@ -185,12 +205,19 @@ class RunScope:
 
 
     # [bong][2027-01-01] 저장한 파일 적기 (DA-010 FR-026) -in : text = 저장한 글 (양식을 채운 파일이라 글과 모양이 다르면 '')
-    def add_saved_file(self, path:str, text:str):
+    # [bong][2027-01-01] -option : picture = 만든 그림이면 다시 그릴 때 쓸 값 {'description', 'prompt_en', 'shape'} (DA-045 US3)
+    # [bong][2027-01-02] -option : audio = 만든 음성이면 {'seconds': 165.2} (DA-049 US4)
+    def add_saved_file(self, path:str, text:str, picture:dict | None=None, audio:dict | None=None):
         try:
             stamp = file_stamp(path)
         except OSError:                             # 저장하자마자 사라짐 => 열 수 없으므로 적지 않음
             return
-        self.saved_files.append({"path": path, "text": text, "stamp": stamp})
+        file = {"path": path, "text": text, "stamp": stamp}
+        if picture is not None:
+            file["picture"] = picture
+        if audio is not None:
+            file["audio"] = audio
+        self.saved_files.append(file)
 
     # [bong][2026-12-25] 아직 알리지 않은 빠진 기능 (꺼내면 알린 것으로 침)
     def take_new_degraded(self)->list[str]:

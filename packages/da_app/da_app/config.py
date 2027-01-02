@@ -5,6 +5,9 @@
 # - [bong][2026-12-23] 관리자 정책(policy.toml)이 있으면 맨 마지막에 덮는다 (DA-014)
 #----------------------------------------------------------------------
 import os
+import platform
+import shutil
+import sys
 import tomllib
 from datetime import date
 
@@ -22,6 +25,8 @@ DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "config", "config.toml")
 LOCAL_CONFIG_NAME = "config.local.toml"
 MEDIA_TOOL = "media"            # [bong][2026-12-24] 도면 · 사진 찾기 블록의 이름 [tools.media] (UI-001 2단계)
 EXTRACT_TOOL = "extract"        # [bong][2026-12-28] 서식 문서 항목 추출 블록의 이름 [tools.extract] (DA-031)
+IMAGE_TOOL = "image"            # [bong][2027-01-01] 말로 그림 만들기 블록의 이름 [tools.image] (DA-045)
+AUDIO_TOOL = "audio"            # [bong][2027-01-02] 글을 음성 파일로 만들기 블록의 이름 [tools.audio] (DA-049)
 GRADE_TOOL = "grade"            # [bong][2026-12-23] 문서 등급 확인 블록의 이름 [tools.grade] (DA-018)
 ENV_PREFIX = "env:"
 # [bong][2026-12-22] 평가(deepagent eval)가 하위 프로세스에만 넣는 값 => 설정 파일을 고치지 않고 모델만 바꿔 잼 (DA-012)
@@ -35,6 +40,7 @@ PATH_KEYS = [(["parser"], "lib_path"), (["parser", "chunk"], "tokenizer"),
              (["trace"], "dir"), (["store", "uni"], "lib_path"), (["store", "uni"], "dir"),     # [bong][2026-12-24] UNI-INDEX (UI-001)
              (["store", "uni", "media"], "worker_python"), (["store", "uni", "media"], "worker"), (["store", "uni", "media"], "dwg2dxf"),
              (["store", "uni", "media", "av"], "worker"), (["store", "uni", "media", "av"], "ffmpeg"),        # [bong][2026-12-24] 3단계
+             (["web", "recording"], "worker_python"), (["web", "recording"], "worker"), (["web", "recording"], "ffmpeg"),       # [bong][2027-01-01] DA-047
              (["guard", "volume"], "holidays_dir"),                                              # [bong][2026-12-29] DA-036
              (["web_form"], "holidays_dir"),                                                     # [bong][2026-12-25] DA-026
              (["tools", "extract"], "schema_dir"),                                               # [bong][2026-12-28] DA-031
@@ -464,6 +470,170 @@ def _prepare_extract_tool(config:dict):
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-01] 말로 그림 만들기 도구의 설정 맞추기 (DA-045)
+# - 꺼져 있으면 도구를 모델에 보이지 않음. 켰는데 쓸 수 없는 컴퓨터면 까닭을 off_reason 에 두고 뺌 => doctor 가 보여 줌
+# - 꺼져 있어도 값이 틀렸으면 알림. 모델은 저절로 받지 않음 (FR-008)
+#----------------------------------------------------------------------
+IMAGE_DEFAULTS = {"steps": 4, "max_images": 3, "min_free_gb": 10, "timeout_sec": 180}
+IMAGE_RANGES = {"steps": (1, 50), "max_images": (1, 10), "min_free_gb": (7, 512), "timeout_sec": (10, 1800)}      # min_free_gb 의 아래 끝 = 그릴 때 실제로 쓰는 6.1GB 보다 큰 값
+IMAGE_WHOLE_NUMBERS = ["steps", "max_images"]
+IMAGE_MODEL_FOLDERS = ["transformer", "text_encoder", "tokenizer", "vae"]      # 변환한 모델 폴더에 있어야 하는 것
+
+
+def _prepare_image_tool(config:dict):
+    tools = config.get("tools", {})
+    enabled = tools.get("enabled")
+    settings = tools.get(IMAGE_TOOL)
+    if not isinstance(enabled, list) or settings is None:
+        return
+    if not isinstance(settings, dict):
+        raise ConfigError("[tools.image] 는 절이어야 함")
+
+    # 1) 값 검사
+    for key in ["enabled", "visible_mark", "check"]:
+        value = settings.setdefault(key, key == "visible_mark")
+        if not isinstance(value, bool):
+            raise ConfigError(f'[tools.image].{key} 는 true · false 여야 함:{value!r}')
+    for key, (low, high) in IMAGE_RANGES.items():
+        value = settings.setdefault(key, IMAGE_DEFAULTS[key])
+        kinds = int if key in IMAGE_WHOLE_NUMBERS else (int, float)
+        if isinstance(value, bool) or not isinstance(value, kinds) or not low <= value <= high:
+            raise ConfigError(f'[tools.image].{key} 는 {low} ~ {high} 여야 함:{value!r}')
+    for key in ["python", "model_path"]:
+        value = settings.get(key, "")
+        if not isinstance(value, str):
+            raise ConfigError(f'[tools.image].{key} 는 경로여야 함:{value!r}')
+        settings[key] = os.path.expanduser(value.strip())
+
+    # 2) 쓸 수 있는 상태인지
+    if IMAGE_TOOL not in enabled:
+        return
+    off_reason = "[tools.image].enabled = false"
+    if settings["enabled"]:
+        off_reason = _image_off_reason(settings)
+    if off_reason != "":
+        tools["enabled"] = [name for name in enabled if name != IMAGE_TOOL]
+        settings["off_reason"] = off_reason
+
+
+# 켰는데 쓸 수 없는 까닭 ('' 이면 쓸 수 있음)
+def _image_off_reason(settings:dict)->str:
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return "애플 실리콘 맥에서만 쓸 수 있음"
+    guide = "bash scripts/setup_image_model.sh 를 한 번 실행하세요"
+    if not os.path.isabs(settings["python"]) or not os.access(settings["python"], os.X_OK):
+        return f'그리는 파이썬이 없음: {settings["python"]} — {guide}'
+    has_model = os.path.isabs(settings["model_path"])
+    for name in IMAGE_MODEL_FOLDERS:
+        has_model = has_model and os.path.isdir(os.path.join(settings["model_path"], name))
+    if not has_model:
+        return f'모델 파일이 없음: {settings["model_path"]} — {guide}'
+    return ""
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 글을 음성 파일로 만들기 도구의 설정 맞추기 (DA-049)
+# - 그림 도구와 같은 규칙 : 꺼져 있으면 모델에 보이지 않음. 켰는데 쓸 수 없는 컴퓨터면 까닭을 off_reason 에 두고 뺌
+# - 되받아 적어 살펴보기(check)의 서버 주소와 ffmpeg 는 비어 있으면 [web.recording] 의 것을 씀
+#----------------------------------------------------------------------
+AUDIO_DEFAULTS = {"max_chars": 12_000, "min_free_gb": 14, "timeout_sec": 1500}
+AUDIO_RANGES = {"max_chars": (100, 30_000), "min_free_gb": (13, 512), "timeout_sec": (30, 7200)}      # min_free_gb 의 아래 끝 = 만들 때 실제로 쓰는 12.1GB 보다 큰 값
+FFMPEG_PLACES = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+
+
+def _prepare_audio_tool(config:dict):
+    from da_tool_audio.reading import read_readings
+    from .mpower_setup import is_internal_address
+
+    tools = config.get("tools", {})
+    enabled = tools.get("enabled")
+    settings = tools.get(AUDIO_TOOL)
+    if not isinstance(enabled, list) or settings is None:
+        return
+    if not isinstance(settings, dict):
+        raise ConfigError("[tools.audio] 는 절이어야 함")
+
+    # 1) 값 검사
+    for key in ["enabled", "spoken_notice", "check"]:
+        value = settings.setdefault(key, False)
+        if not isinstance(value, bool):
+            raise ConfigError(f'[tools.audio].{key} 는 true · false 여야 함:{value!r}')
+    for key, (low, high) in AUDIO_RANGES.items():
+        value = settings.setdefault(key, AUDIO_DEFAULTS[key])
+        kinds = int if key == "max_chars" else (int, float)
+        if isinstance(value, bool) or not isinstance(value, kinds) or not low <= value <= high:
+            raise ConfigError(f'[tools.audio].{key} 는 {low} ~ {high} 여야 함:{value!r}')
+    for key, default in [("python", ""), ("model_path", ""), ("ffmpeg", ""), ("readings", ""), ("voice_female", "sohee"), ("voice_male", "aiden")]:
+        value = settings.setdefault(key, default)
+        if not isinstance(value, str):
+            raise ConfigError(f'[tools.audio].{key} 는 글이어야 함:{value!r}')
+        is_path = not key.startswith("voice_")
+        settings[key] = os.path.expanduser(value.strip()) if is_path else value.strip()
+    recording = config.get("web", {}).get("recording", {})
+    if settings["ffmpeg"] == "":
+        settings["ffmpeg"] = str(recording.get("ffmpeg") or "") or _find_ffmpeg()
+    settings["model_path"] = _downloaded_model(settings["model_path"])
+
+    # 2) 쓸 수 있는 상태인지
+    if AUDIO_TOOL not in enabled:
+        return
+    off_reason = "[tools.audio].enabled = false"
+    if settings["enabled"]:
+        off_reason = _audio_off_reason(settings)
+    if off_reason != "":
+        tools["enabled"] = [name for name in enabled if name != AUDIO_TOOL]
+        settings["off_reason"] = off_reason
+        return
+
+    # 3) 읽는 법 파일 (US5)
+    if settings["readings"] != "":
+        try:
+            with open(settings["readings"], encoding="utf-8") as f:
+                settings["reading_words"] = read_readings(f.read())
+        except (OSError, ValueError) as e:
+            raise ConfigError(f'[tools.audio].readings 를 읽을 수 없음:{settings["readings"]} ({e})') from None
+
+    # 4) 살펴보기에 쓸 받아쓰기 서버 => 이 컴퓨터나 사내 주소일 때만
+    if settings["check"]:
+        url = str(recording.get("url") or "")
+        if not is_internal_address(url=url, internal_hosts=config.get("mpower", {}).get("internal_hosts", [])):
+            raise ConfigError("[tools.audio].check 를 켜려면 [web.recording].url 이 이 컴퓨터나 사내 주소여야 함")
+        settings["stt_url"], settings["stt_model"] = url, str(recording.get("model") or "")
+
+
+# 깔린 ffmpeg 찾기 -out: 경로 ('' = 없음)
+def _find_ffmpeg()->str:
+    for path in [shutil.which("ffmpeg")] + FFMPEG_PLACES:
+        if path and os.access(path, os.X_OK):
+            return path
+    return ""
+
+
+#----------------------------------------------------------------------
+# 받아 둔 모델의 실제 폴더 -in : '…/models--mlx-community--Qwen3-TTS-…' (허깅페이스가 받은 모양) -out: 그 안의 쓰는 판 폴더. 다른 모양이면 그대로
+#----------------------------------------------------------------------
+def _downloaded_model(path:str)->str:
+    try:
+        with open(os.path.join(path, "refs", "main"), encoding="utf-8") as f:
+            return os.path.join(path, "snapshots", f.read().strip())
+    except OSError:
+        return path
+
+
+# 켰는데 쓸 수 없는 까닭 ('' 이면 쓸 수 있음)
+def _audio_off_reason(settings:dict)->str:
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return "애플 실리콘 맥에서만 쓸 수 있음"
+    if not os.path.isabs(settings["python"]) or not os.access(settings["python"], os.X_OK):
+        return f'mlx-audio 를 깐 파이썬이 없음: {settings["python"]}'
+    if not os.path.isabs(settings["model_path"]) or not os.path.isfile(os.path.join(settings["model_path"], "config.json")):
+        return f'음성 모델 폴더가 없음: {settings["model_path"]}'
+    if not os.access(settings["ffmpeg"], os.X_OK):
+        return "ffmpeg 가 없음 ([tools.audio].ffmpeg)"
+    return ""
+
+
+#----------------------------------------------------------------------
 # [bong][2026-12-29] 뽑은 값을 색인에 저장 · 조건으로 찾기의 설정 [tools.extract.index] (DA-035)
 # -out: {'enabled', 'max_matches', 'off_reason'} => 켰는데 쓸 수 없으면 enabled = False 이고 off_reason 에 까닭
 #----------------------------------------------------------------------
@@ -531,6 +701,8 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     _prepare_grade_tool(config)
     _prepare_media_tool(config)                         # [bong][2026-12-24] UI-001 2단계
     _prepare_extract_tool(config)                       # [bong][2026-12-28] DA-031
+    _prepare_audio_tool(config)                         # [bong][2027-01-02] DA-049
+    _prepare_image_tool(config)                         # [bong][2027-01-01] DA-045
 
     # 3) 꼭 있어야 하는 값 확인
     for section_name, key in REQUIRED_KEYS:
@@ -561,6 +733,12 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     folders = create.get("picture_dirs")
     if isinstance(folders, list) and all(isinstance(folder, str) and folder.strip() != "" for folder in folders):
         create["picture_dirs"] = [os.path.normpath(os.path.join(root, os.path.expanduser(folder))) for folder in folders]
+        # [bong][2027-01-01] 만든 그림을 발표자료에 넣을 수 있게 그림 폴더도 찾음 (DA-045 US4)
+        if IMAGE_TOOL in config["tools"]["enabled"]:
+            made_dir = str(config["tools"][IMAGE_TOOL].get("output_dir") or "").strip()
+            made_dir = os.path.normpath(os.path.expanduser(made_dir)) if made_dir != "" else ""
+            if os.path.isabs(made_dir) and made_dir not in create["picture_dirs"]:
+                create["picture_dirs"].append(made_dir)
     design = create.get("pptx_design")
     if isinstance(design, str) and design.strip() != "":
         create["pptx_design"] = os.path.normpath(os.path.join(root, os.path.expanduser(design.strip())))

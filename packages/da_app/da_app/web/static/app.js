@@ -25,7 +25,9 @@ const questionBox = document.getElementById("question");
 const sendButton = document.getElementById("send");
 const stopButton = document.getElementById("stop");
 const recipeRow = document.getElementById("recipe-row");              // [bong][2026-12-24] 레시피 고르기 (DA-013)
-const recipeBox = document.getElementById("recipe");
+const recipeName = document.getElementById("recipe-name");            // [bong][2027-01-01] 고르는 칸 대신 이름표 (DA-044 US15)
+const recipeChip = document.getElementById("recipe-chip");
+let chosenRecipe = "";          // [레시피] 탭에서 골라 온 레시피 이름 ('' = 적은 말로 찾음)
 const recipeHint = document.getElementById("recipe-hint");
 const newChatButton = document.getElementById("new-chat");
 const linkState = document.getElementById("link-state");
@@ -69,7 +71,6 @@ function setBusy(busy) {
   isBusy = busy;
   sendButton.disabled = busy;
   stopButton.disabled = !busy;
-  recipeBox.disabled = busy;
   newChatButton.disabled = busy;      // 답하는 중에 잘못 눌러 대화를 잃지 않게 (먼저 [멈춤])
 }
 
@@ -90,7 +91,7 @@ function newTurn(question) {
   turn.appendChild(make("div", "bubble-q", question));
 
   const progress = make("details", "progress");
-  const summary = make("summary", "", "생각하는 중…");
+  const summary = make("summary", "", "진행 기록 (눌러서 보기)");      // [bong][2027-01-01] FR-027 : 지금 하는 일은 맨 아래 진행 줄에
   const list = make("ul");
   progress.appendChild(summary);
   progress.appendChild(list);
@@ -98,15 +99,19 @@ function newTurn(question) {
 
   const body = make("div", "turn-body");
   turn.appendChild(body);
+  const workBox = make("div", "turn-work");            // [bong][2027-01-01] 늘 맨 아래에서 지금 하는 일 · 시간을 보임 (FR-027)
+  turn.appendChild(workBox);
   logBox.appendChild(turn);
+  const work = startWork(workBox, "생각하는 중", { hasTotal: true });
   scrollDown();
-  return { element: turn, summary: summary, list: list, body: body, notices: [], toolCount: 0, live: null, liveText: "" };
+  return { work: work, element: turn, summary: summary, list: list, body: body, notices: [], toolCount: 0, runningTools: 0, live: null, liveText: "" };
 }
 
 // 질문 없이 온 이벤트(연결 바뀜 안내 등)를 담을 조각
 function ensureTurn() {
   if (currentTurn === null) {
     currentTurn = newTurn("(알림)");
+    currentTurn.work.stop();                           // [bong][2027-01-01] 답을 기다리는 것이 아님
   }
   return currentTurn;
 }
@@ -115,15 +120,31 @@ function ensureTurn() {
 //----------------------------------------------------------------------
 // 진행 알림 (도구 시작 · 끝 · 그 밖)
 //----------------------------------------------------------------------
+// [bong][2027-01-01] 지금 하는 일 바꾸기 (FR-027) => 승인 카드가 열려 있으면 '승인을 기다리는 중' 을 그대로 둠 (다른 도구가 함께 돌 때)
+function showWork(turn, text, note) {
+  if (turn.body.querySelector(".approval:not(.closed)") === null) turn.work.change(text, note);
+}
+
 function addProgress(kind, text) {
   const turn = ensureTurn();
+  // [bong][2027-01-01] FR-027 => 도구 여럿이 함께 돌면 모두 끝나야 다음으로
+  if (kind === "tool_start") {
+    turn.runningTools += 1;
+    showWork(turn, toolWork(text));
+  }
+  if (kind === "tool_end") {
+    turn.runningTools = Math.max(0, turn.runningTools - 1);
+    if (turn.runningTools === 0) showWork(turn, "결과를 읽고 다음 할 일을 생각하는 중");
+  }
+  const notice = kind === "progress" ? noticeWork(text) : null;
+  if (notice !== null) showWork(turn, notice.text, notice.note);
   const item = make("li", "", text.trim());
   if (kind === "tool_end") {
     item.className = text.includes(" 실패 · ") ? "fail" : "end";
   }
   if (kind === "tool_start") {
     turn.toolCount += 1;
-    turn.summary.textContent = "도구 " + turn.toolCount + "번 부르는 중… (눌러서 보기)";
+    turn.summary.textContent = "도구 " + turn.toolCount + "번 (눌러서 보기)";
   }
   turn.list.appendChild(item);
   scrollDown();
@@ -142,7 +163,8 @@ const TABLE_RULE_PATTERN = /^\s*\|(\s*:?-+:?\s*\|)+\s*$/;     // '| --- | :-: |'
 const BOLD_PATTERN = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;       // '**굵게**' · [bong][2027-01-01] '`경로`'
 
 // 한 줄 안의 근거 번호 → 버튼, 그 밖은 글
-function appendCites(container, text) {
+// [bong][2027-01-01] -option : open = 눌렀을 때 부를 함수 (docId, button) (없으면 답의 근거 보기, FR-039)
+function appendCites(container, text, open) {
   let last = 0;
   CITE_PATTERN.lastIndex = 0;
   let match = CITE_PATTERN.exec(text);
@@ -154,7 +176,7 @@ function appendCites(container, text) {
     const button = make("button", "cite", "[" + docId + "]");
     button.type = "button";
     button.title = "근거 원문 보기";
-    button.addEventListener("click", function () { showEvidence(docId, button); });
+    button.addEventListener("click", function () { (open || showEvidence)(docId, button); });
     container.appendChild(button);
     last = match.index + match[0].length;
     match = CITE_PATTERN.exec(text);
@@ -259,6 +281,7 @@ function growAnswer(text) {
   const turn = ensureTurn();
   const wasAtBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;   // 위로 올려 읽는 중이면 끌어내리지 않음
   if (turn.live === null) {
+    turn.work.change("답을 쓰는 중");                    // [bong][2027-01-01] FR-027
     turn.live = make("div", "answer live");
     turn.live.setAttribute("aria-live", "off");        // 화면 읽기 프로그램이 글자마다 읽지 않게 (최종 답은 읽음)
     turn.body.appendChild(turn.live);
@@ -276,7 +299,10 @@ function growAnswer(text) {
 // 보이던 글이 답이 아니게 됨 · 최종 답으로 바뀜 => 칸을 지움
 function dropLiveAnswer() {
   const turn = ensureTurn();
-  if (turn.live !== null) turn.live.remove();
+  if (turn.live !== null) {
+    turn.live.remove();
+    turn.work.change("생각하는 중");                     // [bong][2027-01-01] FR-027
+  }
   turn.live = null;
   turn.liveText = "";
 }
@@ -347,11 +373,19 @@ function showAnswer(data, isError) {
 //----------------------------------------------------------------------
 function showApproval(data) {
   const turn = ensureTurn();
+  turn.work.change("승인을 기다리는 중", "위의 내용을 보고 눌러 주세요");      // [bong][2027-01-01] FR-027
   const card = make("div", "approval");
   card.id = "approval-" + data.id;
   const title = make("div", "approval-title", "승인 필요 — " + data.tool);
   card.appendChild(title);
-  if (data.reason) card.appendChild(make("div", "approval-reason", data.reason));
+  // [bong][2027-01-02] 까닭에 긴 글(음성으로 읽을 글)이 딸려 있으면 빈 줄 뒤를 굴려 보는 칸에 (DA-049 FR-004)
+  const [reasonText, ...readingParts] = (data.reason || "").split("\n\n");
+  if (reasonText) card.appendChild(make("div", "approval-reason", reasonText));
+  if (readingParts.length > 0) {
+    const [readingName, ...readingLines] = readingParts.join("\n\n").split("\n");
+    card.appendChild(make("div", "approval-arg-name", readingName));
+    card.appendChild(make("pre", "", readingLines.join("\n")));
+  }
 
   // 짧은 인자는 한 줄, 줄바꿈이 든 긴 글은 따로
   const shortArgs = {};
@@ -371,7 +405,7 @@ function showApproval(data) {
   }
   for (const [name, text] of longTexts) {
     if (name === "content" && DOCUMENT_TOOLS.includes(data.tool)) {                    // [bong][2027-01-01] FR-025
-      card.appendChild(makeDocumentPreview(text, String(data.args.file_name || "")));
+      card.appendChild(makeDocumentPreview(text, String(data.args.file_name || ""), data.id));
       continue;
     }
     card.appendChild(make("div", "approval-arg-name", name + " (" + text.length + "자) — 끝까지 읽고 눌러 주세요"));
@@ -393,13 +427,14 @@ function showApproval(data) {
   }
 
   const buttons = make("div", "approval-buttons");
-  const approveButton = make("button", "", "승인");
+  const approveButton = make("button", data.mask ? "plain" : "", data.mask ? "그대로 승인" : "승인");      // [bong][2027-01-01] DA-048
   const rejectButton = make("button", "reject", "거절");
   const result = make("span", "approval-result", Math.round(data.timeout_sec / 60) + "분 안에 누르지 않으면 거절합니다");
   approveButton.type = "button";
   rejectButton.type = "button";
   approveButton.addEventListener("click", function () { sendDecision(data.id, "approve", card); });
   rejectButton.addEventListener("click", function () { sendDecision(data.id, "reject", card); });
+  if (data.mask) addMaskOffer(card, buttons, data);      // [bong][2027-01-01] [개인정보 가리고 승인] 을 맨 앞에 (DA-048)
   buttons.appendChild(approveButton);
   buttons.appendChild(rejectButton);
   buttons.appendChild(result);
@@ -408,11 +443,16 @@ function showApproval(data) {
   scrollDown();
 }
 
-async function sendDecision(approvalId, decision, card) {
+// [bong][2027-01-01] -option : maskId = 가린 글로 승인할 때 그 초안의 번호 (DA-048)
+async function sendDecision(approvalId, decision, card, maskId) {
   for (const button of card.querySelectorAll(".approval-buttons button")) button.disabled = true;      // [bong][2027-01-01] 원문 보기 단추는 그대로 둠
-  const response = await api("POST", "/api/approvals/" + encodeURIComponent(approvalId), { decision: decision });
+  const response = await api("POST", "/api/approvals/" + encodeURIComponent(approvalId), { decision: decision, mask_id: maskId || "" });
   if (response.status === 410) {
     closeApproval({ id: approvalId, decision: "reject", text: "이미 끝난 승인 요청입니다" });
+  } else if (response.status !== 204) {                  // [bong][2027-01-01] 눌러도 아무 일이 없는 것처럼 보이지 않게 (DA-048)
+    for (const button of card.querySelectorAll(".approval-buttons button")) button.disabled = false;
+    const places = card.querySelectorAll(".approval-result");      // 가린 글을 보는 중이면 그 칸의 것이 마지막
+    places[places.length - 1].textContent = "승인하지 못했습니다. 다시 눌러 주세요";
   }
 }
 
@@ -420,13 +460,17 @@ function closeApproval(data) {
   const card = document.getElementById("approval-" + data.id);
   if (!card) return;
   card.classList.add("closed");
+  closeMaskPanel(card, data.decision);                   // [bong][2027-01-01] DA-048
   for (const button of card.querySelectorAll(".approval-buttons button")) button.disabled = true;
   const result = card.querySelector(".approval-result");
   let text = data.text || "";
   if (text === "") {
-    text = data.decision === "approve" ? "승인했습니다" : "거절했습니다";
+    const texts = { approve: "승인했습니다", approve_masked: "개인정보를 가린 글로 승인했습니다" };      // [bong][2027-01-01] DA-048
+    text = texts[data.decision] || "거절했습니다";
   }
   result.textContent = text;
+  // [bong][2027-01-01] 누른 뒤에 멈춘 것처럼 보이지 않게 (FR-027)
+  if (currentTurn !== null) showWork(currentTurn, data.decision.startsWith("approve") ? "승인한 일을 시작하는 중" : "거절한 것을 알리고 이어서 하는 중");
 }
 
 
@@ -435,6 +479,7 @@ function closeApproval(data) {
 //----------------------------------------------------------------------
 function startForm() {
   formTurn = ensureTurn();
+  formTurn.work.change("화면을 여는 중");               // [bong][2027-01-01] FR-027
   formTurn.element.querySelector(".progress").hidden = true;      // 도구를 부르지 않으므로 줄을 바로 보임
 }
 
@@ -443,11 +488,15 @@ function formBody() {
 }
 
 function addFormLine(data) {
+  // [bong][2027-01-01] '[2/5] 제목 칸 채우기' 는 지금 하는 단계 (FR-027)
+  const step = /^\[(\d+)\/(\d+)\]\s*(.+)$/.exec(data.text.trim());
+  if (step !== null && formTurn !== null) formTurn.work.change(step[3] + " — 하는 중", step[2] + "단계 가운데 " + step[1] + "번째");
   formBody().appendChild(make("div", "form-line " + data.level, data.text));
   scrollDown();
 }
 
 function showFormQuestion(data) {
+  if (formTurn !== null) formTurn.work.change("답을 기다리는 중");               // [bong][2027-01-01] FR-027
   const isConfirm = data.kind === "confirm";
   const card = make("form", "approval form-question");
   card.id = "form-" + data.id;
@@ -496,6 +545,7 @@ async function sendFormAnswer(questionId, answer, card) {
 }
 
 function closeFormQuestion(data) {
+  if (formTurn !== null) formTurn.work.change("이어서 하는 중");                 // [bong][2027-01-01] FR-027
   const card = document.getElementById("form-" + data.id);
   if (!card) return;
   card.classList.add("closed");
@@ -507,16 +557,22 @@ function closeFormQuestion(data) {
 //----------------------------------------------------------------------
 // 근거 원문 보기 (오른쪽 칸)
 //----------------------------------------------------------------------
-async function showEvidence(docId, button) {
+// [bong][2027-01-01] -option : draft = {approvalId, near} 이면 저장할 글의 근거 => near(번호 앞 문장)와 가까운 조각 (FR-039)
+async function showEvidence(docId, button, draft) {
   stopPlayer();                                        // [bong][2026-12-27] 재생 중이면 멈춤 (DA-030) => 화면에서 사라진 재생기가 소리만 내지 않게
   for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
   button.classList.add("active");
-  evidenceBody.replaceChildren(make("p", "muted", "여는 중…"));
+  leaveFormLook();                                     // [bong][2027-01-01] 양식 미리보기였으면 제목 · 너비를 되돌림 (DA-044 US13)
+  showWaiting(evidenceBody, "원문을 여는 중");          // [bong][2027-01-01] FR-027
   evidenceClose.hidden = false;
 
   const turnBox = button.closest(".turn");
   const run = turnBox ? turnBox.dataset.run || "" : "";
-  const response = await api("GET", "/api/sessions/" + encodeURIComponent(sessionId) + "/evidence/" + encodeURIComponent(docId) + "?run=" + encodeURIComponent(run));
+  const base = "/api/sessions/" + encodeURIComponent(sessionId);
+  const response = draft
+    ? await api("POST", base + "/drafts/" + encodeURIComponent(draft.approvalId) + "/evidence", { doc_id: docId, near: draft.near })
+    : await api("GET", base + "/evidence/" + encodeURIComponent(docId) + "?run=" + encodeURIComponent(run));
+  if (!button.classList.contains("active")) return;    // [bong][2027-01-01] 기다리는 동안 다른 번호를 눌렀거나 칸을 닫음
   evidenceBody.replaceChildren();
   if (response.status !== 200) {
     evidenceBody.appendChild(make("p", "ev-note", response.data.error || "근거를 열 수 없습니다"));
@@ -550,7 +606,8 @@ async function showEvidence(docId, button) {
 }
 
 function closeEvidence() {
-  evidenceBody.replaceChildren(make("p", "muted", "답의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다."));
+  leaveFormLook();                                     // [bong][2027-01-01] DA-044 US13
+  evidenceBody.replaceChildren(make("p", "muted", "답이나 저장할 글의 근거 번호를 누르면 여기에 제목 · 절 · 원문 조각이 보입니다."));
   evidenceClose.hidden = true;
   for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
 }
@@ -565,8 +622,23 @@ function listen() {
   if (eventSource !== null) eventSource.close();       // [새 대화] => 앞 대화의 이벤트는 더 받지 않음
   const source = new EventSource("/api/sessions/" + encodeURIComponent(sessionId) + "/events?t=" + encodeURIComponent(TOKEN));
   eventSource = source;
-  source.onopen = function () { setLink("연결됨", "ok"); };
-  source.onerror = function () { setLink("연결 끊김 — 다시 붙는 중 (서버를 다시 켰으면 새로 고침)", "bad"); };
+  // [bong][2027-01-01] 연결이 끊겼는데 시간만 늘어 답이 오는 것처럼 보이지 않게 (FR-027)
+  let isCut = false;
+  source.onopen = function () {
+    setLink("연결됨", "ok");
+    if (isCut && currentTurn !== null) currentTurn.work.change("이어서 하는 중");
+    isCut = false;
+  };
+  source.onerror = function () {
+    setLink("연결 끊김 — 다시 붙는 중 (서버를 다시 켰으면 새로 고침)", "bad");
+    isCut = true;
+    if (currentTurn === null) return;
+    currentTurn.work.change("서버와 연결이 끊겨 다시 잇는 중");
+    if (source.readyState === EventSource.CLOSED) {      // 서버가 이 대화를 모름 => 더 기다려도 오지 않음
+      currentTurn.work.stop();
+      currentTurn.body.appendChild(make("div", "notice", "[중단] 서버와 연결이 끊겨 답을 받을 수 없습니다. 화면을 새로 고쳐 주세요"));
+    }
+  };
 
   function on(kind, handler) {
     source.addEventListener(kind, function (event) { handler(JSON.parse(event.data)); });
@@ -594,6 +666,13 @@ function listen() {
     turn.body.appendChild(make("div", "notice", data.text.trim()));
     scrollDown();
   });
+  // [bong][2027-01-01] 모델이 도구에 넘길 글을 쓰는 중 (FR-027) => 짧은 인자(찾을 말 등)는 글자 수를 적지 않음
+  on("writing", function (data) {
+    if (currentTurn === null) return;
+    const text = WRITING_WORK[data.tool];
+    if (text === undefined) return;
+    showWork(currentTurn, text, data.chars >= 100 ? "약 " + data.chars.toLocaleString("ko-KR") + "자" : "");
+  });
   on("answer_delta", function (data) { growAnswer(data.text); });
   on("answer_reset", dropLiveAnswer);
   on("approval", showApproval);
@@ -614,6 +693,7 @@ function listen() {
 }
 
 function finishTurn() {
+  if (currentTurn !== null) currentTurn.work.stop();   // [bong][2027-01-01] FR-027
   currentTurn = null;
   setBusy(false);
   loadRecipes();                                       // [bong][2026-12-24] 그사이 더한 · 고친 레시피를 보이게 (DA-013)
@@ -630,28 +710,18 @@ let recipes = [];               // [{name, description, tools, writes, error}]
 async function loadRecipes() {
   const response = await api("GET", "/api/recipes");
   if (response.status !== 200) return;
-  const chosen = recipeBox.value;
   recipes = response.data.recipes || [];
-  const plain = make("option", "", "없음 (보통 질문)");
-  plain.value = "";
-  const options = [plain];
-  recipes.forEach(function (recipe) {
-    const option = make("option", "", recipe.name + (recipe.error ? " — 쓸 수 없음" : ""));
-    option.value = recipe.name;
-    // [bong][2026-12-27] 막지 않음 => 고르면 쓸 수 없는 까닭이 아래에 보임 (보내기는 안 됨)
-    option.title = recipe.error;
-    options.push(option);
-  });
-  recipeBox.replaceChildren.apply(recipeBox, options);
-  const isStillThere = recipes.some(function (recipe) { return recipe.name === chosen; });
-  recipeBox.value = isStillThere ? chosen : "";
-  recipeRow.hidden = recipes.length === 0 && !response.data.error;
+  if (!recipes.some(function (recipe) { return recipe.name === chosenRecipe; })) chosenRecipe = "";
   showRecipeChoice(response.data.error);
 }
 
 // 고른 레시피가 무엇을 하는지 · 어떤 도구를 쓰는지 한 줄로
 function showRecipeHint(error) {
-  const recipe = recipes.find(function (item) { return item.name === recipeBox.value; });
+  const recipe = recipes.find(function (item) { return item.name === chosenRecipe; });
+  // [bong][2027-01-01] 골라 온 레시피가 있거나 레시피를 읽지 못했을 때만 보임 (DA-044 US15)
+  recipeRow.hidden = recipe === undefined && !error;
+  recipeChip.hidden = recipe === undefined;
+  recipeName.textContent = chosenRecipe;
   recipeHint.classList.toggle("wrong", recipe !== undefined && recipe.error !== "");
   if (recipe === undefined) {
     recipeHint.textContent = error || "";
@@ -685,11 +755,12 @@ function showRecipeHint(error) {
 // [bong][2026-12-31] 고른 레시피가 문서를 만드는 것이면 템플릿 칸을 보임 (DA-044 US8, run_template.js)
 async function showRecipeChoice(error) {
   showRecipeHint(error);
-  await showRunTemplate(recipes.find(function (item) { return item.name === recipeBox.value; }));
-  placeAttachment();                                   // [bong][2026-12-31] 붙인 파일의 쓰임도 레시피에 맞춤 (attach.js, DA-010 US4)
+  await showRunTemplate(recipes.find(function (item) { return item.name === chosenRecipe; }));
+  showAttachments();                                   // [bong][2026-12-31] 붙인 파일의 쓰임도 레시피에 맞춤 (attach.js, DA-010 US4)
 }
 
-recipeBox.addEventListener("change", function () {
+document.getElementById("recipe-drop").addEventListener("click", function () {
+  chosenRecipe = "";
   showRecipeChoice();
   questionBox.focus();
 });
@@ -703,7 +774,7 @@ async function sendQuestion(isPlain) {
   if (!canSendVoice()) return;                         // [bong][2027-01-01] 말하는 중이면 먼저 글로 (DA-010 US5)
   const question = questionBox.value.trim();
   let templateLine = "";
-  let recipe = recipeBox.value;                        // [bong][2026-12-24] '' = 보통 질문 (DA-013)
+  let recipe = chosenRecipe;                        // [bong][2026-12-24] '' = 보통 질문 (DA-013)
   if ((question === "" && recipe === "") || isBusy || isStartingChat || sessionId === "") return;
   let chosen = recipes.find(function (item) { return item.name === recipe; });
   if (chosen !== undefined && chosen.error !== "") {    // [bong][2026-12-27] 까닭은 목록 옆에 이미 보임. 적은 글은 지우지 않음
@@ -731,22 +802,18 @@ async function sendQuestion(isPlain) {
     template = picked.key;
     if (picked.name !== "") templateLine = "\n템플릿: " + picked.name;
   }
-  // [bong][2026-12-31] 붙인 파일 : 템플릿으로 썼으면 한 번으로 끝, 내용으로 쓰면 × 로 뺄 때까지 이어 씀 (DA-010 US4)
-  let attachment = "";
-  if (attached !== null && attached.place === "document") {
-    attachment = attached.key;
-    templateLine += "\n첨부: " + attached.name;
-  } else if (attached !== null) {
-    clearAttachment();
-  }
+  uploadedTemplate = null;                             // [bong][2027-01-01] 올린 템플릿은 한 번으로 끝 (DA-010 FR-029)
+  // [bong][2026-12-31] 붙인 파일의 내용은 × 로 뺄 때까지 이어 씀 (DA-010 US4)
+  const fileKeys = attachedFiles.map(function (one) { return one.key; });       // [bong][2027-01-01] 여럿 (US6)
+  if (fileKeys.length > 0) templateLine += "\n첨부: " + attachedFiles.map(function (one) { return one.name; }).join(", ");
   const pictureKeys = pictures.map(function (one) { return one.key; });         // [bong][2026-12-31] DA-009 US8
   if (pictures.length > 0) templateLine += "\n그림: " + pictures.map(function (one) { return one.name; }).join(", ");
   setBusy(true);
   currentTurn = newTurn(recipe === "" ? question + templateLine : "[레시피] " + recipe + (question === "" ? "" : "\n" + question) + templateLine);
   questionBox.value = "";
-  recipeBox.value = "";                                // 이번 한 번만 => 다음 질문은 보통 질문 (터미널 chat 과 같음)
+  chosenRecipe = "";                                   // 이번 한 번만 => 다음 질문은 보통 질문 (터미널 chat 과 같음)
   showRecipeChoice();
-  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe, plain: isPlain === true, template: template, attachment: attachment, pictures: pictureKeys });
+  const response = await api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/ask", { question: question, recipe: recipe, plain: isPlain === true, template: template, attachments: fileKeys, pictures: pictureKeys });
   if (response.status === 200 && response.data.suggest === "recipe") {      // [bong][2026-12-31] DA-044
     suggestRecipe(question);
     return;
@@ -777,7 +844,7 @@ function suggestRecipe(question) {
     line.remove();
     const draft = questionBox.value;                    // 그사이 적던 글은 지우지 않음
     questionBox.value = question;
-    recipeBox.value = "";
+    chosenRecipe = "";
     sendQuestion(true);
     questionBox.value = draft;
   });
@@ -804,6 +871,7 @@ questionBox.addEventListener("keydown", function (event) {
 
 stopButton.addEventListener("click", function () {
   if (!isBusy) return;
+  if (currentTurn !== null) currentTurn.work.change("멈추는 중");                 // [bong][2027-01-01] FR-027
   api("POST", "/api/sessions/" + encodeURIComponent(sessionId) + "/stop");
 });
 
@@ -824,6 +892,7 @@ async function start() {
   sessionId = response.data.session;
   listen();
   loadRecipes();                                       // [bong][2026-12-24] DA-013
+  loadRecording();                                     // [bong][2027-01-01] 회의 녹음 붙이기 (DA-047)
   loadVoice();                                         // [bong][2027-01-01] 마이크 버튼 (DA-010 US5)
   questionBox.focus();
 }
@@ -846,10 +915,12 @@ async function startNewChat() {
   if (sessionId === oldSessionId) return;              // 만들지 못함 => 앞 대화를 그대로 둠 (이유는 위쪽에 보임)
   currentTurn = null;
   formTurn = null;
-  clearAttachment();                                   // [bong][2026-12-31] DA-010 US4
+  clearAttachments();                                  // [bong][2026-12-31] DA-010 US4
   dropVoice();                                         // [bong][2027-01-01] DA-010 US5
   declinedRecipes.clear();                             // [bong][2026-12-31] DA-044 US11
   logBox.replaceChildren(welcomeBox);
+  dropMadeAudios();                                    // [bong][2027-01-02] DA-049 US4
+  dropMadePictures();                                  // [bong][2027-01-01] DA-045 US3
   closeEvidence();
   api("DELETE", "/api/sessions/" + encodeURIComponent(oldSessionId));
 }

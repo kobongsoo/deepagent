@@ -17,6 +17,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
+from .check_marks import HwpxCheckChars, split_checks       # [bong][2027-01-01] DA-046
 from .office_parts import ContentError, xml_text
 # [bong][2026-12-31] 워드 양식과 함께 쓰는 부품은 옮김 (DA-044)
 from .template_parts import CHARACTER, MARKER, TAG, TAG_NAME, apply_edits, copy_info, field_name
@@ -28,6 +29,7 @@ __all__ = ["HwpxTemplate"]
 #----------------------------------------------------------------------
 MAX_SECTION_BYTES = 20 * 1024 * 1024                                # 본문 XML 하나의 크기 상한 (압축을 푼 뒤) => 잘못 고른 큰 파일로 멈추지 않게
 SECTION_NAME = re.compile(r"^Contents/section\d+\.xml$")            # 본문 파일 'Contents/section0.xml'
+HEADER_NAME = "Contents/header.xml"                                 # 글자 모양 목록이 든 파일
 PREVIEW_NAME = "Preview/PrvText.txt"                                # 탐색기 미리보기용 글 (없을 수도 있음)
 CHAR_PROPERTY = re.compile(r'charPrIDRef="([^"]*)"')                # 조각의 글자 모양 번호
 PAGE_BREAK = re.compile(r'\b(pageBreak|columnBreak)="1"')           # 문단 앞에서 쪽 · 단 나누기
@@ -154,15 +156,34 @@ def _line_xml(line:str, prefix:str)->str:
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-01] 한 줄의 [확인 필요] 만 눈에 띄는 글자 모양으로 (DA-046)
+# => 표시 앞에서 조각을 닫고, 표시를 제 조각에 넣은 뒤, 원래 글자 모양의 조각을 다시 연다
+# -in : line = '담당: [확인 필요]', char_property = '7', chars = HwpxCheckChars
+#----------------------------------------------------------------------
+def _marked_line_xml(line:str, prefix:str, char_property:str, chars:HwpxCheckChars)->str:
+    parts:list = []
+    for piece, is_check in split_checks(line):
+        shown = _line_xml(line=piece, prefix=prefix)
+        if is_check:
+            close = f'</{prefix}t></{prefix}run>'
+            check_id = chars.id_for(char_property)
+            shown = (f'{close}<{prefix}run charPrIDRef="{check_id}"><{prefix}t>{shown}{close}'
+                     f'<{prefix}run charPrIDRef="{char_property}"><{prefix}t>')
+        parts.append(shown)
+    return "".join(parts)
+
+
+#----------------------------------------------------------------------
 # 둘째 줄부터 넣을 문단들 => 칸이 있던 문단의 문단 모양 · 글자 모양을 그대로 따름
 # -in : paragraph = 칸이 있던 문단, lines = ['2. 장소', ''], char_property = '7'
 #----------------------------------------------------------------------
-def _more_paragraphs(paragraph:_Paragraph, lines:list, char_property:str)->str:
+def _more_paragraphs(paragraph:_Paragraph, lines:list, char_property:str, chars:HwpxCheckChars)->str:
     prefix = paragraph.prefix
     open_tag = PAGE_BREAK.sub(r'\1="0"', paragraph.open_tag)        # 쪽 나누기는 첫 문단에만
     parts:list = []
     for line in lines:
-        parts.append(f'{open_tag}<{prefix}run charPrIDRef="{char_property}"><{prefix}t>{_line_xml(line=line, prefix=prefix)}'
+        parts.append(f'{open_tag}<{prefix}run charPrIDRef="{char_property}"><{prefix}t>'
+                     f'{_marked_line_xml(line=line, prefix=prefix, char_property=char_property, chars=chars)}'
                      f'</{prefix}t></{prefix}run></{prefix}p>')
     return "".join(parts)
 
@@ -172,7 +193,7 @@ def _more_paragraphs(paragraph:_Paragraph, lines:list, char_property:str)->str:
 # -in : values = {'제목': '교육 안내'} (없는 칸은 빈칸)
 # -out: edits:list = [(시작, 끝, 새 글), …] — 칸이 없는 문단이면 []
 #----------------------------------------------------------------------
-def _paragraph_edits(paragraph:_Paragraph, values:dict)->list:
+def _paragraph_edits(paragraph:_Paragraph, values:dict, chars:HwpxCheckChars)->list:
     text = paragraph.text()
     matches = list(MARKER.finditer(text))
     if len(matches) == 0:
@@ -186,12 +207,12 @@ def _paragraph_edits(paragraph:_Paragraph, values:dict)->list:
 
         # 1) 여러 줄일 때 => 칸만 있는 문단이면 줄마다 새 문단, 다른 글과 함께 있으면 그 자리에서 줄바꿈
         if is_alone and len(lines) > 1:
-            more = _more_paragraphs(paragraph=paragraph, lines=lines[1:], char_property=letters[0].char_property)
+            more = _more_paragraphs(paragraph=paragraph, lines=lines[1:], char_property=letters[0].char_property, chars=chars)
             edits.append((paragraph.end, paragraph.end, more))
             lines = lines[:1]
         line_parts:list = []
         for line in lines:
-            line_parts.append(_line_xml(line=line, prefix=paragraph.prefix))
+            line_parts.append(_marked_line_xml(line=line, prefix=paragraph.prefix, char_property=letters[0].char_property, chars=chars))
         new_text = f'<{paragraph.prefix}lineBreak/>'.join(line_parts)
 
         # 2) 칸의 첫 글자 자리에 넣고, 나머지 글자('{제목}}')는 지움
@@ -265,16 +286,26 @@ class HwpxTemplate:
     # -out: data:bytes = .hwpx 파일 내용 (넣을 수 없는 글자가 있으면 ValueError)
     #------------------------------------------------------------------
     def fill(self, values:dict)->bytes:
+        # [bong][2027-01-01] 본문을 먼저 채움 => [확인 필요] 에 쓸 글자 모양이 header.xml 에 더해지는데, 파일 안에서는 header 가 앞에 있음 (DA-046)
+        chars = HwpxCheckChars(header="")
+        for info, content in self.entries:
+            if info.filename == HEADER_NAME:
+                chars = HwpxCheckChars(header=content.decode("utf-8", "replace"))
+        new_sections:dict = {}
+        for name, (xml, paragraphs) in self.sections.items():
+            edits:list = []
+            for paragraph in paragraphs:
+                edits.extend(_paragraph_edits(paragraph=paragraph, values=values, chars=chars))
+            new_sections[name] = apply_edits(xml=xml, edits=edits).encode("utf-8")
+
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
             for info, content in self.entries:
                 new_content = content
-                if info.filename in self.sections:
-                    xml, paragraphs = self.sections[info.filename]
-                    edits:list = []
-                    for paragraph in paragraphs:
-                        edits.extend(_paragraph_edits(paragraph=paragraph, values=values))
-                    new_content = apply_edits(xml=xml, edits=edits).encode("utf-8")
+                if info.filename in new_sections:
+                    new_content = new_sections[info.filename]
+                elif info.filename == HEADER_NAME and len(chars.added) > 0:         # 더한 모양이 없으면 원본 그대로
+                    new_content = chars.header.encode("utf-8")
                 elif info.filename == PREVIEW_NAME:
                     new_content = self._preview(content=content, values=values)
 

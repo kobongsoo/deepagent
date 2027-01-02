@@ -174,7 +174,8 @@ async function finishVoice(take) {
   closeMic(take);
   if (take.isDropped) return;
   setVoiceState("writing");
-  tellVoice("글로 바꾸는 중…");
+  tellVoice("글로 바꾸는 중");                           // 칸을 보이게 한 뒤
+  showWaiting(voiceHint, "글로 바꾸는 중");              // [bong][2027-01-01] DA-010 FR-027
   let answer = { status: 0, data: { error: "소리를 보내지 못했습니다. 다시 눌러 주세요" } };
   try {
     answer = await askText(take);

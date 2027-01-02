@@ -37,14 +37,17 @@ class CuttableChatOpenAI(ChatOpenAI):
     # 답 만들기
     # -option : cut_text_chars = 60 이면 도구 호출 없이 글이 이보다 길어질 때 끊음 (default=0 → 끊지 않음)
     # -option : on_text = 조각을 받을 때마다 부를 함수 (지금까지의 글, 도구를 부르기 시작했는지) (default=None, DA-019)
+    # -option : on_call = [bong][2027-01-01] 도구 인자를 쓰는 동안 부를 함수 (도구 이름, 지금까지 쓴 인자의 글자 수) (default=None, DA-010 FR-027)
     # -out: ChatResult (끊었으면 finish_reason='draft_cut'. 서버가 토큰 수를 마지막에 주므로, 끊은 답은 토큰 수가 없음)
     #------------------------------------------------------------------
-    async def _agenerate(self, messages, stop=None, run_manager=None, cut_text_chars:int=0, on_text=None, **kwargs):
-        if cut_text_chars <= 0 and on_text is None:
+    async def _agenerate(self, messages, stop=None, run_manager=None, cut_text_chars:int=0, on_text=None, on_call=None, **kwargs):
+        if cut_text_chars <= 0 and on_text is None and on_call is None:
             return await super()._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
 
         whole = None                                            # 지금까지 받은 조각을 이은 것
         finish_reason:str = ""                                  # 모델이 끝낸 까닭 ('stop' · 'tool_calls' · 'length')
+        call_name:str = ""                                      # [bong][2027-01-01] 지금 인자를 쓰고 있는 도구 · 쓴 글자 수 (DA-010 FR-027)
+        call_chars:int = 0
         model_name:str = ""                                     # [bong][2027-01-01] 서버가 알려 준 모델 이름 (DA-019 FR-011)
         first_at = last_at = None                               # 첫 글자 · 마지막 글자를 받은 때
         chunks = self._astream(messages, stop=stop, stream_usage=True, **kwargs)
@@ -60,6 +63,13 @@ class CuttableChatOpenAI(ChatOpenAI):
                 has_tool_call = len(whole.tool_call_chunks) > 0
                 if on_text is not None:                         # [bong][2026-12-23] DA-019
                     on_text(str(whole.content), has_tool_call)
+                if on_call is not None:                         # [bong][2027-01-01] DA-010 FR-027 => 문서 글은 인자로 쓰이므로 이 길이가 진행 상황
+                    for piece in chunk.message.tool_call_chunks:
+                        if piece.get("name"):                   # 이름은 첫 조각에만 옴 => 새 도구의 시작
+                            call_name, call_chars = piece["name"], 0
+                        call_chars += len(piece.get("args") or "")
+                    if call_name != "" and len(chunk.message.tool_call_chunks) > 0:
+                        on_call(call_name, call_chars)
                 is_long_text = cut_text_chars > 0 and len(str(whole.content)) > cut_text_chars
                 # 서버가 도구 호출을 글로 흘린 경우('<tool_call>')는 끊지 않음 => guard 가 따로 다룸
                 if is_long_text and not has_tool_call and "<" not in str(whole.content):

@@ -7,7 +7,7 @@
 // - app.js 보다 먼저 읽힘. app.js 의 make · api · splitTableRow 등을 함께 씀. 글은 textContent 로만 넣음 (FR-007)
 //
 // 호출 예시
-// card.appendChild(makeDocumentPreview("# 안내\n- 첫째", "안내.docx"));
+// card.appendChild(makeDocumentPreview("# 안내\n- 첫째", "안내.docx", "a_…"));
 //----------------------------------------------------------------------
 "use strict";
 
@@ -17,6 +17,8 @@ const MAX_DOC_LIST_LEVEL = 3;                                   // 목록은 3�
 const DOC_HEADING = /^(#{1,6})\s+(\S.*)$/;                      // '## 제목'
 const DOC_LIST_ITEM = /^(\s*)([-*+]|[1-9]\d{0,2}\.)\s+(\S.*)$/; // '- 항목', '1. 항목'
 const DOC_TABLE_RULE = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/; // '|---|:--:|'
+// [bong][2027-01-01] '[확인 필요]' · '[담당자 확인 필요]' · '(확인 필요)' — check_marks.py 의 CHECK_TEXT 와 같은 규칙 (DA-046)
+const DOC_CHECK = /([\[［〔【][^\[\]［］〔〕【】\n]{0,40}확인\s?필요[^\[\]［］〔〕【】\n]{0,40}[\]］〕】]|\(확인\s?필요\))/;
 const DOC_BOLD = /\*\*(\S|\S.*?\S)\*\*/g;                       // '**굵게**'
 const DOC_CHART = /^\s*(?:[-*+]\s+)?\[\s*차트\s*[:：]\s*([^\]]*?)\s*\]\s*(.*?)\s*$/;    // '[차트: 막대] 매출' (파워포인트만)
 const DOC_PICTURE = /^\s*!\[([^\]]*)\]\(\s*<?(.*?)>?\s*\)\s*$/;                         // '![로고](로고.png)' (파워포인트만)
@@ -119,15 +121,26 @@ function parseDocument(text) {
   return blocks;
 }
 
+// [bong][2027-01-01] '[확인 필요]' 를 <mark> 로 => 저장한 문서에서도 같은 자리에 색이 들어감 (DA-046)
+function appendDocChecks(container, text) {
+  // 괄호로 묶어 나누면 홀수 번째가 찾은 표시
+  text.split(DOC_CHECK).forEach(function (piece, index) {
+    if (piece === "") return;
+    container.appendChild(index % 2 === 1 ? make("mark", "doc-check", piece) : document.createTextNode(piece));
+  });
+}
+
 // 한 줄 안의 **굵게** → <strong>, 나머지는 글자 그대로
 function appendDocText(container, text) {
   let last = 0;
   for (const match of text.matchAll(DOC_BOLD)) {
-    container.appendChild(document.createTextNode(text.slice(last, match.index)));
-    container.appendChild(make("strong", "", match[1]));
+    appendDocChecks(container, text.slice(last, match.index));
+    const strong = make("strong");
+    appendDocChecks(strong, match[1]);
+    container.appendChild(strong);
     last = match.index + match[0].length;
   }
-  container.appendChild(document.createTextNode(text.slice(last)));
+  appendDocChecks(container, text.slice(last));
 }
 
 // 문단 · 목록 항목의 줄들. 파워포인트면 차트 · 그림 줄을 알아보게 바꿔 보임
@@ -192,10 +205,43 @@ function renderDocument(container, text, isSlides) {
 }
 
 //----------------------------------------------------------------------
-// 승인 카드에 넣을 미리보기 (제목 줄 + 문서 모양, 단추로 원문과 바꿔 봄)
-// -in : text = 저장할 글, fileName = '안내.docx' (없으면 '')
+// [bong][2027-01-01] 저장할 글 속 근거 번호 [f_…] → 누르면 오른쪽 칸에 원문 조각이 열리는 단추 (FR-039)
+// - 다 그린 뒤 글자 마디에서 번호만 단추로 바꿈 (표 · 목록 · 굵은 글 어디에 있어도 됨)
+// -in : page = 그려 둔 미리보기, approvalId = 'a_…'
 //----------------------------------------------------------------------
-function makeDocumentPreview(text, fileName) {
+function linkDocCites(page, approvalId) {
+  const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  while (walker.nextNode()) {
+    if (walker.currentNode.data.search(CITE_PATTERN) >= 0) textNodes.push(walker.currentNode);
+  }
+  for (const node of textNodes) {
+    const parts = document.createDocumentFragment();
+    appendCites(parts, node.data, function (docId, button) {
+      showEvidence(docId, button, { approvalId: approvalId, near: textBeforeCite(button) });
+    });
+    node.replaceWith(parts);
+  }
+}
+
+// 번호가 가리키는 문장 => 같은 칸(문단 · 항목 · 표의 줄)에서 앞 번호 다음부터 이 번호까지. 비었으면 칸 전체
+function textBeforeCite(button) {
+  const block = button.closest("tr, .doc-item, .doc-heading, .doc-paragraph") || button.parentElement;
+  const range = document.createRange();
+  range.selectNodeContents(block);
+  const cites = Array.from(block.querySelectorAll(".cite"));
+  const number = cites.indexOf(button);
+  if (number > 0) range.setStartAfter(cites[number - 1]);
+  range.setEndBefore(button);
+  const before = range.toString().trim();
+  return before.replace(/[^0-9A-Za-z가-힣]/g, "").length >= 4 ? before : block.textContent;
+}
+
+//----------------------------------------------------------------------
+// 승인 카드에 넣을 미리보기 (제목 줄 + 문서 모양, 단추로 원문과 바꿔 봄)
+// -in : text = 저장할 글, fileName = '안내.docx' (없으면 ''), approvalId = 'a_…' [bong][2027-01-01] FR-039
+//----------------------------------------------------------------------
+function makeDocumentPreview(text, fileName, approvalId) {
   const name = fileName.toLowerCase();
   const box = make("div", "doc-preview");
   const head = make("div", "doc-preview-head");
@@ -211,6 +257,7 @@ function makeDocumentPreview(text, fileName) {
   const page = make("div", "doc-page");
   page.tabIndex = 0;                      // 키보드로도 끝까지 내려 볼 수 있게
   renderDocument(page, text, name.endsWith(".pptx"));
+  linkDocCites(page, approvalId);
   const source = make("pre", "", text);
   source.hidden = true;
   box.appendChild(page);
@@ -231,6 +278,14 @@ function makeDocumentPreview(text, fileName) {
 // -in : files = [{number: 1, name: '안내.docx', folder: '/…'}] (번호는 서버가 정함)
 function showSavedFiles(container, files) {
   for (const file of files) {
+    if (file.audio_sec) {                 // [bong][2027-01-02] 만든 음성 (DA-049 US4)
+      showMadeAudio(container, file);
+      continue;
+    }
+    if (file.is_picture) {                // [bong][2027-01-01] 만든 그림 (DA-045 US3)
+      showMadePicture(container, file);
+      continue;
+    }
     const row = make("div", "saved-file");
     const name = make("span", "saved-file-name", file.name);
     name.title = file.folder + "/" + file.name;
@@ -251,7 +306,7 @@ function showSavedFiles(container, files) {
 
 async function openSavedFile(address, button, state) {
   button.disabled = true;                 // 두 번 눌러 두 번 열리지 않게
-  state.textContent = "여는 중…";
+  showWaiting(state, "여는 중");          // [bong][2027-01-01] DA-010 FR-027
   const response = await api("POST", address + "/open").catch(function () { return { status: 0, data: {} }; });
   button.disabled = false;
   state.textContent = response.status === 204 ? "열었습니다" : response.data.error || "문서를 열지 못했습니다";
@@ -259,11 +314,9 @@ async function openSavedFile(address, button, state) {
 
 // 오른쪽 칸에 문서 모양으로
 async function previewSavedFile(address, state) {
-  stopPlayer();
-  for (const other of document.querySelectorAll(".cite.active")) other.classList.remove("active");
-  evidenceBody.replaceChildren(make("p", "muted", "여는 중…"));
-  evidenceClose.hidden = false;
+  const turn = startLook("문서 미리보기", "문서를 여는 중");          // [bong][2027-01-01] DA-010 FR-027 · FR-028
   const response = await api("GET", address).catch(function () { return { status: 0, data: {} }; });
+  if (turn !== lookTurn || !isLooking) return;          // 그사이 다른 것을 눌렀거나 닫음
   evidenceBody.replaceChildren();
   state.textContent = "";
   if (response.status !== 200) {
@@ -273,6 +326,13 @@ async function previewSavedFile(address, state) {
   const shown = response.data;
   evidenceBody.appendChild(make("div", "ev-title", shown.name));
   evidenceBody.appendChild(make("div", "ev-place", shown.folder));
+  // [bong][2027-01-01] 파워포인트 · 워드 · 한글은 실제 파일의 생김새로 (DA-010 FR-028)
+  if (shown.pages.length > 0) {
+    evidenceBody.appendChild(make("div", "ev-place", LOOK_NOTE + (shown.is_cut ? " 길어서 앞부분만 보입니다." : "")));
+    showLookPages(shown.pages);
+    fitLook();
+    return;
+  }
   evidenceBody.appendChild(make("div", "ev-place", shown.note + (shown.is_cut ? " 길어서 앞부분만 보입니다." : "")));
   const page = make("div", "doc-page saved-page");
   renderDocument(page, shown.text, shown.name.toLowerCase().endsWith(".pptx"));

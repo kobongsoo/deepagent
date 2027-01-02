@@ -23,7 +23,8 @@ from da_app.web import (STATIC_DIR, SavedFileError, SavedFiles, WebHub, build_we
                         make_routed_notify, progress_kind, section_snippet, web_settings)
 from da_app.web.recipes import WebRecipes                # [bong][2026-12-24] DA-013 2단계
 from da_app.web.session import CURRENT_TAB
-from da_core import AgentResult, ConfigError, Evidence, FileText, PortError, canonical_path, file_stamp
+from da_agent.attachment import make_attachment        # [bong][2027-01-01] FR-039
+from da_core import AgentResult, ConfigError, Evidence, FileText, PortError, SearchHit, canonical_path, file_stamp
 from da_index import Indexer
 from da_retrieve import Retriever
 from fakes import FakeEmbedder, FakeParser, FakeReranker, FakeStore, WriteToolBlock, call, scripted
@@ -545,6 +546,60 @@ async def test_http_events_disconnect_rejects_approval(setup):
         assert rejected == "rejected_user"
 
 
+# [bong][2027-01-01] 승인을 기다리는 동안, 저장할 글의 근거 번호를 누르면 그 문장과 가까운 조각 (FR-039)
+async def test_draft_evidence_while_waiting_for_approval(setup):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    doc_id = list(setup.store.documents)[0]
+    filler = "AI 기반 교육서비스는 교육 기술을 활용한다.\n" * 30
+    attachment = make_attachment(name="품목.pdf", text=f'개요 {filler}\n국가별 기술 수준은 한국 87.7%, 유럽연합 78.9% 이다.\n{filler}세계 시장은 2021년 1,073억 달러이다.\n{filler}')
+    file_id = attachment.file_id
+    made_up = "f_ffffffffffffffff"
+    content = f'# 보고\n시장은 1,073억 달러 [{file_id}]. 한국은 87.7% 수준 [{file_id}]. 한도는 7만원 [{doc_id}]. 지어냄 [{made_up}]'
+    hub = setup.hub(call("search_docs", query="숙박비 한도"), call("save_note", text=content), AIMessage(content=f'저장함 [{file_id}]'))
+    read_evidence = make_evidence_reader(doc_search=setup.retriever, groups=["all"])
+    async with RunningServer(hub, read_evidence=read_evidence) as running, httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN}) as client:
+        tab, other = hub.new_tab(), hub.new_tab()
+        run, _ = hub.start_ask(tab=tab, question="보고서 만들어 줘", files=[attachment])
+        approval = (await collect(tab, until="approval"))[-1]["data"]["id"]
+
+        async def look(doc_id, near, tab_id=tab.tab_id):
+            return await client.post(f'/api/sessions/{tab_id}/drafts/{approval}/evidence', json={"doc_id": doc_id, "near": near})
+        # 1) 같은 번호라도 문장마다 다른 조각
+        for near, wanted, other_text in [("세계 시장은 1,073억 달러", "1,073억", "87.7%"), ("한국은 87.7% 수준", "87.7%", "1,073억")]:
+            shown = (await look(file_id, near)).json()
+            assert wanted in shown["pieces"][0]["text"] and other_text not in shown["pieces"][0]["text"]
+            assert shown["note"] == "이 대화에 붙인 파일입니다."
+        # 2) 원문에 없는 말 => 가까운 조각은 보이되 알림
+        assert "꼭 맞는 조각을 찾지 못해" in (await look(file_id, "인간과 협업하여 교육 부담을 줄이고 우주로 진출한다")).json()["note"]
+        assert "앞부분만" in (await look(file_id, "!!")).json()["note"]
+        # 3) 색인한 문서, 지어낸 번호, 다른 탭, 틀린 요청
+        assert "7만원" in (await look(doc_id, "한도는 7만원")).json()["pieces"][0]["text"]
+        assert (await look(made_up, "지어냄")).status_code == 404
+        assert (await look(file_id, "시장", tab_id=other.tab_id)).status_code == 404
+        assert (await look(file_id, 3)).status_code == 400
+        # 4) 끝난 뒤에도 열리고, 답의 번호도 앞부분이 아니라 본 조각
+        assert hub.decide(approval_id=approval, decision="reject") == "ok"
+        await collect(tab, until="answer")
+        assert (await look(file_id, "한국은 87.7% 수준")).status_code == 200
+        tab.pieces[(run, file_id)] = [{"doc_id": file_id, "section_path": "", "page": None, "text": "본 조각"}]
+        shown = (await client.get(f'/api/sessions/{tab.tab_id}/evidence/{file_id}?run={run}')).json()
+        assert [piece["text"] for piece in shown["pieces"]] == ["본 조각"]
+
+
+# 볼 수 없게 된 색인 문서 · 문서중앙화 문서는 저장할 글에서 눌러도 글이 안 보임 (FR-006)
+async def test_draft_evidence_keeps_permissions(setup):
+    await setup.indexer.index(f'{setup.root}/규정', ["all"])
+    doc_id = list(setup.store.documents)[0]
+    hub = setup.hub()
+    async with RunningServer(hub, read_evidence=make_evidence_reader(doc_search=setup.retriever, groups=["인사팀"])) as running, \
+            httpx.AsyncClient(base_url=running.base, headers={"X-DA-Token": TOKEN}) as client:
+        tab = hub.new_tab()
+        for one in [doc_id, "m_0123456789abcdef"]:
+            tab.drafts["a_1"] = {"known": {one: {"doc_id": one, "title": "출장비"}}, "hits": [SearchHit(chunk_id="1", doc_id=one, title="출장비", text="한도는 7만원")]}
+            shown = (await client.post(f'/api/sessions/{tab.tab_id}/drafts/a_1/evidence', json={"doc_id": one, "near": "한도는 7만원"})).json()
+            assert "pieces" not in shown and shown["text"] == "" and "7만원" not in str(shown)
+
+
 async def test_http_evidence_only_from_this_tab(setup):
     hub = setup.hub()
     async def read_evidence(evidence):
@@ -588,7 +643,8 @@ async def test_saved_file_open_and_preview(setup, tmp_path):
 
         base = f'/api/sessions/{tab.tab_id}/files'
         shown = (await client.get(f'{base}/1')).json()
-        assert shown["name"] == "안내.docx" and "| 1 | 2 |" in shown["text"] and shown["is_cut"] is False
+        assert shown["name"] == "안내.docx" and shown["text"] == "" and shown["is_cut"] is False
+        assert '"text": "1"' in json.dumps(shown["pages"]) and shown["pages"][0]["label"] == "1쪽"      # [bong][2027-01-01] 실제 파일의 생김새 (DA-010 FR-028)
         assert (await client.post(f'{base}/1/open')).status_code == 204 and opened == [f'{folder}/안내.docx']
         # 이 대화에서 저장하지 않은 번호 · 다른 대화 · 토큰 없음 => 열리지 않음
         for path in [f'{base}/0', f'{base}/2', f'/api/sessions/{other.tab_id}/files/1']:
@@ -596,9 +652,10 @@ async def test_saved_file_open_and_preview(setup, tmp_path):
         assert (await client.post(f'{base}/1/open', headers={"X-DA-Token": "틀림".encode().hex()})).status_code == 403
         # 저장한 뒤 고친 파일 => 지금 파일을 읽음
         path = f'{folder}/안내.docx'
-        with open(path, "ab") as f:
-            f.write(b" ")
-        assert (await client.get(f'{base}/1')).json()["text"] == "# 고친 글"
+        with open(path, "wb") as f:                          # 그릴 수 없게 망가진 파일 => 글만
+            f.write(b"x")
+        changed = (await client.get(f'{base}/1')).json()
+        assert changed["text"] == "# 고친 글" and changed["pages"] == []
         # 지운 파일 · 바로가기로 바뀐 파일 => 까닭을 알림
         os.remove(path)
         response = await client.post(f'{base}/1/open')

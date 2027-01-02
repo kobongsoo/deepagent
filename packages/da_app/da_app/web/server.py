@@ -27,6 +27,9 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from da_agent.attachment import MAX_ATTACHMENTS         # [bong][2027-01-01] DA-010 US6
+from da_agent.cited_pieces import nearest_pieces        # [bong][2027-01-01] DA-010 FR-039
+
 from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
 from .compare import compare_routes                    # [bong][2026-12-25] DA-027
 from .attachments import attachment_routes, MAX_PICTURES        # [bong][2026-12-31] DA-010 US4
@@ -34,8 +37,11 @@ from .uploads import UploadError
 from .run_template import run_template_routes           # [bong][2026-12-31] DA-044 US8
 from .recipe_desk import recipe_routes                 # [bong][2026-12-31] DA-044
 from .media_routes import PLAY_PREFIX, media_routes   # [bong][2026-12-24] DA-024
+from .audios import audio_routes                  # [bong][2027-01-02] 만든 음성 듣기 (DA-049 US4)
+from .pictures import picture_routes              # [bong][2027-01-01] 만든 그림 보기 (DA-045 US3)
 from .saved_files import saved_file_routes        # [bong][2027-01-01] DA-010 FR-026
 from .session import WebHub
+from .recordings import recording_routes               # [bong][2027-01-01] DA-047
 from .voice import voice_routes                       # [bong][2027-01-01] DA-010 US5
 
 __all__ = ["STATIC_DIR", "TOKEN_HEADER", "GuardMiddleware", "build_web_app", "is_allowed_host"]
@@ -48,11 +54,13 @@ ALLOWED_HOST_NAMES = ["127.0.0.1", "localhost"]          # Host 머리에 올 �
 TOKEN_HEADER = "x-da-token"                              # API 를 부를 때 토큰을 넣는 머리
 PING_SEC = 15                                            # SSE 연결이 살아 있는지 이만큼(초)마다 빈 줄을 보냄
 WAIT_SEC = 0.5                                           # 이벤트를 기다리다 이만큼(초)마다 서버를 끄는 중인지 봄
+MAX_NEAR_CHARS = 2000                                    # [bong][2027-01-01] 조각과 견줄 문장의 글자 수 (FR-039)
 MAX_BODY_BYTES = 64 * 1024                               # 요청 본문 상한 (질문 · 결정만 받으므로 작게)
 # 화면이 이 서버 말고 다른 곳을 부르지 못하게 (외부 CDN · 추적 없음, FR-008)
+# [bong][2027-01-02] media-src blob: => 만든 음성을 답 아래에서 들으려고 (DA-049 US4). 없으면 재생 줄이 0:00 으로 막힘
 # [bong][2026-12-24] img-src 에 blob: => 미리보기 그림을 토큰 머리로 받아 붙이려고 (DA-024). 화면 코드가 스스로 만든 것만 가리킴
 SECURITY_HEADERS = {
-    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
+    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; "
                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",                    # 주소에 든 토큰이 다른 곳으로 새지 않게
@@ -179,14 +187,16 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         is_asked = recipe_name == "" and body.get("plain") is not True
         if is_asked and recipe_desk is not None and recipe_desk.is_make_request(question):
             return JSONResponse({"suggest": "recipe"})
-        # [bong][2026-12-31] {'attachment': 't_…'} 이면 그 파일의 내용도 근거로 (DA-010 US4)
+        # [bong][2026-12-31] {'attachments': ['t_…']} 이면 그 파일들의 내용도 근거로 (DA-010 US4). [bong][2027-01-01] 여럿 (US6)
         options:dict = {}
-        attachment_key = body.get("attachment", "")
-        if attachment_key != "":
-            if not isinstance(attachment_key, str) or attachments is None:
-                return JSONResponse({"error": "파일을 붙일 수 없습니다"}, status_code=400)
+        file_keys = body.get("attachments", [])
+        if not isinstance(file_keys, list) or any(not isinstance(key, str) for key in file_keys) or (len(file_keys) > 0 and attachments is None):
+            return JSONResponse({"error": "파일을 붙일 수 없습니다"}, status_code=400)
+        if len(file_keys) > MAX_ATTACHMENTS:
+            return JSONResponse({"error": f'파일은 {MAX_ATTACHMENTS}개까지 붙일 수 있습니다'}, status_code=400)
+        if len(file_keys) > 0:
             try:
-                options["attachment"] = attachments.get(attachment_key)
+                options["files"] = [attachments.get(key) for key in file_keys]
             except UploadError as e:
                 return JSONResponse({"error": str(e)}, status_code=e.status)
         # [bong][2026-12-31] {'pictures': ['p_…']} 이면 파워포인트에 넣을 수 있는 그림 (DA-009 US8)
@@ -274,12 +284,31 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         body, error = await _read_json(request)
         if error:
             return JSONResponse({"error": error}, status_code=400)
-        state = hub.decide(approval_id=request.path_params["approval"], decision=str(body.get("decision", "")))
+        state = hub.decide(approval_id=request.path_params["approval"], decision=str(body.get("decision", "")), mask_id=str(body.get("mask_id", "")))
         if state == "bad":
-            return JSONResponse({"error": "decision 은 approve 또는 reject"}, status_code=400)
+            return JSONResponse({"error": "decision 은 approve · approve_masked(mask_id 필요) · reject"}, status_code=400)
         if state == "gone":
             return JSONResponse({"error": "이미 끝났거나 시간이 지난 승인 요청입니다"}, status_code=410)
         return Response(status_code=204)
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] POST /api/approvals/{id}/mask — 개인정보를 가린 초안과 앞뒤 등급 (DA-048)
+    # -in : {'types': ['phone']} (없으면 찾은 것 모두) => 고른 종류로 가릴 것이 없으면 400, 끝난 요청이면 410
+    #------------------------------------------------------------------
+    async def mask_draft(request:Request):
+        body, error = await _read_json(request)
+        if error:
+            return JSONResponse({"error": error}, status_code=400)
+        types = body.get("types")
+        is_list = isinstance(types, list) and all(isinstance(name, str) for name in types)
+        if types is not None and not is_list:
+            return JSONResponse({"error": "types 는 글의 목록이어야 합니다"}, status_code=400)
+        data, state = await hub.make_masked(approval_id=request.path_params["approval"], types=types)
+        if state == "empty":
+            return JSONResponse({"error": "가릴 종류를 하나 이상 골라 주세요"}, status_code=400)
+        if state == "gone":
+            return JSONResponse({"error": "이미 끝났거나 시간이 지난 승인 요청입니다"}, status_code=410)
+        return JSONResponse(data)
 
     #------------------------------------------------------------------
     # [bong][2026-12-25] POST /api/sessions/{s}/form/{id} — 화면 레시피의 물음에 답 {'answer': '2'} => 204, 끝난 물음이면 410 (DA-026)
@@ -311,9 +340,39 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         if known is None:
             return JSONResponse({"error": "이 대화의 답에 나온 근거가 아닙니다"}, status_code=404)
         pieces = tab.pieces.get((request.query_params.get("run", ""), doc_id), [])
+        return JSONResponse(await _show_evidence(tab=tab, known=known, pieces=pieces))
+
+    # 근거 하나 → 화면에 보일 값 -in : known = 근거 값, pieces = 보일 조각들 (없으면 [])
+    async def _show_evidence(tab, known:dict, pieces:list[dict])->dict:
         shown = await read_evidence({**known, "pieces": pieces} if len(pieces) > 0 else known)
-        if doc_id in tab.attached:                      # [bong][2026-12-31] 이 대화에 붙인 파일 (DA-010 US4)
-            shown.update(text="\n".join(tab.attached[doc_id].pieces[:2]), note="이 대화에 붙인 파일입니다. 앞부분만 보입니다.")
+        attachment = tab.attached.get(known["doc_id"])
+        if attachment is not None:                      # [bong][2026-12-31] 이 대화에 붙인 파일 (DA-010 US4)
+            if len(pieces) > 0:                         # [bong][2027-01-01] 늘 앞부분이 아니라 본 조각을 (FR-039)
+                shown.update(pieces=[{name: piece[name] for name in ["section_path", "page", "text"]} for piece in pieces], note="이 대화에 붙인 파일입니다.")
+            else:
+                shown.update(text="\n".join(attachment.pieces[:2]), note="이 대화에 붙인 파일입니다. 앞부분만 보입니다.")
+        return shown
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] POST /api/sessions/{s}/drafts/{승인 id}/evidence — 저장할 글의 근거 보기 (FR-039)
+    # -in : {'doc_id': 'f_…', 'near': '번호 앞의 문장'} => 문장은 글이라 주소에 적지 않고 본문으로 받음
+    #------------------------------------------------------------------
+    async def draft_evidence(request:Request):
+        body, error = await _read_json(request)
+        if error:
+            return JSONResponse({"error": error}, status_code=400)
+        doc_id, near = body.get("doc_id"), body.get("near")
+        if not isinstance(doc_id, str) or not isinstance(near, str):
+            return JSONResponse({"error": "doc_id 와 near 는 글이어야 합니다"}, status_code=400)
+        tab = hub.tabs.get(request.path_params["session"])
+        draft = tab.drafts.get(request.path_params["approval"]) if tab is not None else None
+        known = draft["known"].get(doc_id) if draft is not None else None
+        if known is None:
+            return JSONResponse({"error": "이 대화에서 본 문서가 아닙니다. 번호가 틀렸을 수 있으니 이 문장은 직접 확인해 주세요"}, status_code=404)
+        pieces, is_close = nearest_pieces(near=near[:MAX_NEAR_CHARS], doc_id=doc_id, found=draft["hits"])
+        shown = await _show_evidence(tab=tab, known=known, pieces=pieces)
+        if "pieces" in shown and not is_close:
+            shown["note"] = "이 문장과 꼭 맞는 조각을 찾지 못해 가장 가까운 조각을 보입니다. 원문에 있는 말인지 확인해 주세요."
         return JSONResponse(shown)
 
     routes = [
@@ -325,11 +384,15 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         Route("/api/sessions/{session}/events", events, methods=["GET"]),
         Route("/api/sessions/{session}/stop", stop, methods=["POST"]),
         Route("/api/sessions/{session}/evidence/{doc_id}", evidence, methods=["GET"]),
+        Route("/api/sessions/{session}/drafts/{approval}/evidence", draft_evidence, methods=["POST"]),      # [bong][2027-01-01] FR-039
         Route("/api/sessions/{session}/form/{question}", answer_form, methods=["POST"]),
         Route("/api/approvals/{approval}", decide, methods=["POST"]),
+        Route("/api/approvals/{approval}/mask", mask_draft, methods=["POST"]),      # [bong][2027-01-01] DA-048
         Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
     ]
     routes += saved_file_routes(hub=hub)                # [bong][2027-01-01] DA-010 FR-026
+    routes += audio_routes(hub=hub)                     # [bong][2027-01-02] DA-049 US4
+    routes += picture_routes(hub=hub)                   # [bong][2027-01-01] DA-045 US3
     if desk is not None:                                # [bong][2026-12-24] DA-024
         routes += media_routes(desk=desk, read_json=_read_json)
     if compare_desk is not None:                        # [bong][2026-12-25] DA-027
@@ -340,6 +403,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         routes += attachment_routes(desk=attachments)
     if run_templates is not None:                       # [bong][2026-12-31] DA-044 US8
         routes += run_template_routes(desk=run_templates, read_json=_read_json)
+    routes += recording_routes(desk=None if attachments is None else attachments.recordings)       # [bong][2027-01-01] DA-047
     routes += voice_routes(desk=voice)                  # [bong][2027-01-01] DA-010 US5
     starlette_app = Starlette(routes=routes)
     return GuardMiddleware(app=starlette_app, token=token)

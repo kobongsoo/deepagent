@@ -19,7 +19,7 @@ from da_app.registry import load_blocks
 from da_core import ConfigError
 from da_tool_document.hwpx_template import HwpxTemplate
 from da_tool_document.office_parts import ContentError, make_zip
-from da_tool_document.template_store import TemplateStore, is_placeholder, plain_field_text, split_fields
+from da_tool_document.template_store import TemplateStore, is_placeholder, plain_field_text, split_fields, take_title
 from hwpx_samples import LAYOUT, PICTURE, make_template, official_letter, trip_report
 
 HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
@@ -136,6 +136,20 @@ def test_bad_template_files_say_why(data, reason):
 #----------------------------------------------------------------------
 # 칸 글 나누기
 #----------------------------------------------------------------------
+# [bong][2027-01-01] 맨 위 '# 문서 제목' 한 줄은 저장을 막지 않음. 제목 칸이 없거나 다른 글이 더 있으면 그대로 두어 거절됨
+@pytest.mark.parametrize("text, fields, title", [
+    ("# 교육 안내\n\n## 수신\n가", ["수신", "제목"], "교육 안내"), ("# 교육 안내\n## 수신\n가", ["수신"], ""),
+    ("# 교육 안내\n설명\n## 수신\n가", ["수신", "제목"], ""), ("## 제목\n가\n## 수신\n나", ["수신", "제목"], ""), ("# 교육 안내", ["제목"], "")])
+def test_take_title(text, fields, title):
+    found, rest = take_title(text=text, fields=fields)
+    assert found == title and (rest == text if title == "" else rest.strip().startswith("## 수신"))
+
+
+def test_lost_text_is_shown():
+    with pytest.raises(ContentError, match="교육 안내"):
+        split_fields("교육 안내\n## 수신\n가", ["수신"])
+
+
 def test_split_fields_keeps_inner_headings():
     text = "\n## 수신\n인사팀장\n\n## 본문\n1. 일시\n### 준비물\n- 노트북\n\n끝\n"
     assert split_fields(text, ["수신", "본문"]) == {"수신": "인사팀장", "본문": "1. 일시\n### 준비물\n- 노트북\n\n끝"}
@@ -208,6 +222,7 @@ async def test_create_document_fills_template(setup):
 @pytest.mark.parametrize("change, reason", [({"content": "## 본문\n가"}, "제목 칸이 비어"), ({"template": "보고서"}, "쓸 수 있는 양식: 공문"),
                                             ({"file_name": "가.docx"}, ".hwpx 로만"), ({"content": "그냥 글"}, "어느 칸"),
                                             ({"content": LETTER + "\u202e"}, "제어 글자"),
+                                            ({"content": LETTER + "\n\n[도식: 흐름] 절차\n1. 신청\n2. 승인"}, "차트 · 그림 · 도식을 넣을 수 없습니다"),      # [bong][2027-01-01] DA-009 FR-034
                                             ({"content": LETTER + "\n## 담당자\n(기입)"}, "'## 담당자' 줄까지 빼고")])
 async def test_wrong_calls_are_refused_without_asking(setup, change, reason):
     loaded = setup.load()

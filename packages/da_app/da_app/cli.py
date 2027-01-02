@@ -1062,12 +1062,15 @@ class Commands:
         from .app import view_groups
         from .compare_setup import compare_settings
         from .recipes.store import maker_settings
-        from .web import Attachments, CompareDesk, MediaDesk, RecipeDesk, RunTemplates, Voice, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, voice_settings, web_settings
+        from .recording_setup import make_note_desk, recording_settings
+        from da_recording import Listener
+        from .web import Attachments, CompareDesk, MediaDesk, RecipeDesk, Recordings, RunTemplates, Voice, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, voice_settings, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
         compare_settings(self.config)                   # [bong][2026-12-25] 틀린 값이면 서버를 띄우기 전에 알림 (DA-027)
         maker_settings(self.config)                     # [bong][2026-12-31] 위와 같음 (DA-044)
+        recording = recording_settings(self.config)     # [bong][2027-01-01] 회의 녹음 붙이기 (DA-047). 꺼져 있으면 None
         voice = voice_settings(self.config)             # [bong][2027-01-01] 말로 입력하기 (DA-010 US5). 꺼져 있으면 None
         if self.args.port is not None:
             refuse_locked_argument(config=self.config, full_key="web.port", argument="--port")       # [bong][2026-12-23] DA-014
@@ -1098,6 +1101,10 @@ class Commands:
             recipe_desk = RecipeDesk(config=self.config, recorder=hub.recorder, parser=self.app.parser, model_slots=hub.agent.model_slots)     # [bong][2026-12-31] 레시피 탭 (DA-044)
             run_templates = RunTemplates(config=self.config, parser=self.app.parser, store=self.app.store, groups=groups, model_slots=hub.agent.model_slots, embedder=self.app.embedder)     # [bong][2026-12-31] DA-044 US8
             attachments = Attachments(config=self.config, parser=self.app.parser, scanner=self.app.scanner_for("web"))       # [bong][2026-12-31] 채팅에 붙인 파일 (DA-010 US4)
+            recordings = None
+            if recording is not None:                   # [bong][2027-01-01] DA-047
+                recordings = Recordings(settings=recording, attachments=attachments, listener=Listener(recording), scanner=self.app.scanner_for("web"))
+                hub.note_desk = make_note_desk(config=self.config, settings=recording, slots=hub.agent.model_slots)
             web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk,
                                     recipe_desk=recipe_desk, run_templates=run_templates, attachments=attachments, voice=None if voice is None else Voice(voice))
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
@@ -1125,6 +1132,8 @@ class Commands:
                 webbrowser.open(url)
             await task
             await compare_desk.aclose()
+            if recordings is not None:                  # [bong][2027-01-01] 받아쓰던 녹음을 멈추고 지움 (DA-047)
+                await recordings.aclose()
             attachments.aclose()
             await run_templates.aclose()                # [bong][2026-12-31] 붙이려고 올린 템플릿을 지움 (DA-044 US8)
             await recipe_desk.aclose()                  # [bong][2026-12-31] 돌던 시험을 멈추고 올린 문서를 지움 (DA-044)

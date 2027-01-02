@@ -25,6 +25,7 @@ class MpowerSaveBlock(ToolBlock):
                              review_arg="content",          # [bong][2026-12-23] DA-015
                              guarded_args=["file_name", "folder"])      # [bong][2026-12-25] DA-023
         return BlockInfo(name="mpower_save", description="문서중앙화의 내 폴더에 새 문서 저장", ports=["mpower_saver", "file_writer"],
+                         optional_ports=["rich_file_writer"],       # [bong][2027-01-01] DA-009 US17
                          tools=[save_spec])
 
     def prompt_rules(self)->str:
@@ -36,9 +37,13 @@ class MpowerSaveBlock(ToolBlock):
 
     def build_tools(self, context:BlockContext)->list:
         saver:MpowerSaver = context.ports["mpower_saver"]
-        # [bong][2026-12-31] .pptx 도 저장 (DA-009 T028) => 커넥터 0.9.0 부터 받음. 차트는 커넥터가 숫자를 확인 화면에 표로 보임. 낮은 판이거나 그림 · 회사 양식이 든 파일이면 커넥터가 까닭을 알리고 거절 (MC-009)
+        # [bong][2026-12-31] .pptx 도 저장 (DA-009 T028) => 커넥터 0.9.0 부터 받음. 낮은 판이면 커넥터가 까닭을 알리고 거절 (MC-009)
         # [bong][2026-12-21] 워드만 만들던 포트를 형식마다 고르는 포트로 바꿈 (.hwpx · .xlsx 추가, DA-009)
         write_file = context.ports["file_writer"]           # (이름, Markdown 글) → 파일 내용 (da_app 이 이어 줌)
+
+        # [bong][2027-01-01] 차트 · 그림 · 도식까지 넣는 변환 (DA-009 US17) => 커넥터가 0.10.0 이상일 때만 씀. 포트가 없으면 예전 변환
+        write_rich_file = context.ports.get("rich_file_writer")
+        takes_pictures = getattr(saver, "takes_pictures", None)
 
         # docstring 은 모델이 읽는 설명
         @tool
@@ -47,7 +52,7 @@ class MpowerSaveBlock(ToolBlock):
 
             Args:
                 file_name: 파일 이름만. 예: 출장비 정리.docx (.docx · .hwpx · .xlsx · .pptx · .md · .txt — 한글은 .hwpx, 엑셀은 .xlsx, 파워포인트는 .pptx — '# 제목' 한 번 뒤 '## ' 마다 슬라이드 한 장)
-                content: Markdown 내용 전체. 파워포인트에서는 숫자 표 바로 윗줄에 '[차트: 막대] 제목' 을 쓰면 차트가 된다(막대 · 가로막대 · 선 · 원, 확인된 숫자만). 그림은 넣지 못한다
+                content: Markdown 내용 전체. 워드 · 한글 · 파워포인트에서 쓸 수 있는 것: 숫자 표 바로 윗줄에 '[차트: 막대] 제목' 을 쓰면 차트가 된다(막대 · 가로막대 · 선 · 원, 확인된 숫자만). '[도식: 흐름] 제목' 바로 아래에 단계를 번호 목록으로 쓰면 화살표로 이은 상자가 된다. 사용자가 붙이거나 방금 만든 그림은 한 줄에 '![설명](파일이름)' 으로 넣는다
                 folder: 내 폴더나 그 아래. 예: '내 폴더/보고서'
             """
             name = file_name.strip()
@@ -56,7 +61,10 @@ class MpowerSaveBlock(ToolBlock):
             text = content.replace("\r\n", "\n")
             text = SOURCE_NUMBER.sub("", text).strip() + "\n"
             try:
-                data = write_file(name, text)
+                # [bong][2027-01-01] 엑셀에는 차트 · 그림이 없고 커넥터가 색이 든 엑셀을 거절하므로 늘 예전 변환으로 (DA-046)
+                is_excel = name.lower().endswith(".xlsx")
+                is_rich = not is_excel and write_rich_file is not None and takes_pictures is not None and await takes_pictures()
+                data = write_rich_file(name, text) if is_rich else write_file(name, text)
             except ValueError as e:                         # 파일에 넣을 수 없는 글자 (제어 글자 · 짝이 깨진 이모지)
                 # [bong][2026-12-21] 사용자에게 보여도 되는 까닭(만들 수 없는 형식 · 엑셀 칸 글자 수)이 있으면 그 글을 알림
                 user_message = getattr(e, "user_message", "")

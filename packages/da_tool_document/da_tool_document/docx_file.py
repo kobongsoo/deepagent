@@ -18,6 +18,7 @@ from docx.oxml.ns import qn
 from docx.shared import Mm
 
 # [bong][2026-12-21] 공용 파서 (DA-009)
+from .check_marks import mark_docx_runs       # [bong][2027-01-01] DA-046
 from .md_blocks import MAX_LIST_LEVEL, Heading, ListItem, Paragraph, Table, parse_markdown, split_bold
 
 __all__ = ["markdown_to_docx"]
@@ -170,20 +171,24 @@ class _DocxWriter:
     #------------------------------------------------------------------
     def write(self, text:str):
         for block in parse_markdown(text=text):
-            #-------------------------------------------------------------------
-            if isinstance(block, Heading):
-                paragraph = self.document.add_heading(level=block.level)
-                _add_text(paragraph=paragraph, text=block.text)
-            #-------------------------------------------------------------------
-            elif isinstance(block, Table):
-                self._add_table(rows=block.rows)
-            #-------------------------------------------------------------------
-            elif isinstance(block, ListItem):
-                self._add_list_item(item=block)
-            #-------------------------------------------------------------------
-            elif isinstance(block, Paragraph):
-                paragraph = self.document.add_paragraph()
-                _add_lines(paragraph=paragraph, lines=block.lines)
+            self.write_block(block)
+
+    # [bong][2027-01-01] 블록 하나 옮기기 => 차트 · 그림 · 도식을 넣는 docx_extras.py 도 쓰게 나눔 (DA-009 US10)
+    def write_block(self, block):
+        #-------------------------------------------------------------------
+        if isinstance(block, Heading):
+            paragraph = self.document.add_heading(level=block.level)
+            _add_text(paragraph=paragraph, text=block.text)
+        #-------------------------------------------------------------------
+        elif isinstance(block, Table):
+            self._add_table(rows=block.rows)
+        #-------------------------------------------------------------------
+        elif isinstance(block, ListItem):
+            self._add_list_item(item=block)
+        #-------------------------------------------------------------------
+        elif isinstance(block, Paragraph):
+            paragraph = self.document.add_paragraph()
+            _add_lines(paragraph=paragraph, lines=block.lines)
 
 
 #----------------------------------------------------------------------
@@ -194,6 +199,7 @@ class _DocxWriter:
 def markdown_to_docx(text:str)->bytes:
     writer = _DocxWriter()
     writer.write(text=text)
+    mark_docx_runs(writer.document.element.body)            # [bong][2027-01-01] [확인 필요] 를 눈에 띄게 (DA-046)
     buffer = io.BytesIO()
     writer.document.save(buffer)
     return buffer.getvalue()

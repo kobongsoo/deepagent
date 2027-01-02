@@ -13,7 +13,7 @@
 import json
 from datetime import datetime
 
-from da_core import ARG_NAMES, VIOLATION_NAMES                       # [bong][2026-12-25] 인자의 화면 이름 (DA-023)
+from da_core import ARG_NAMES, VIOLATION_NAMES, counts_text                       # [bong][2026-12-25] 인자의 화면 이름 (DA-023)
 
 __all__ = ["run_schema", "call_approval", "find_run", "filter_runs", "format_run", "format_list", "format_candidates",
            "as_json_lines", "MIN_RUN_PREFIX", "STATUS_VALUES"]
@@ -24,7 +24,7 @@ __all__ = ["run_schema", "call_approval", "find_run", "filter_runs", "format_run
 MIN_RUN_PREFIX = 4                              # run_id 를 앞 몇 자부터 받을지
 STATUS_VALUES = ["ok", "degraded", "limit", "error"]
 # 승인 결정 → 화면 글
-APPROVAL_TEXTS = {"none": "", "approved": "승인(사용자)", "rejected_user": "거절(사용자)",
+APPROVAL_TEXTS = {"none": "", "approved": "승인(사용자)", "approved_masked": "개인정보 가리고 승인", "auto_grade": "묻지 않음(공개 등급)", "rejected_user": "거절(사용자)",
                   "rejected_no_approver": "거절(승인 불가 실행)", "unknown": "승인 기록 없음"}
 REJECTED_VALUES = ["rejected_user", "rejected_no_approver"]
 BRANCH_NAMES = {"local": "내 PC 색인", "mpower": "문서중앙화"}       # [bong][2026-12-31] DA-043
@@ -48,6 +48,16 @@ def call_approval(tool_call:dict)->str:
     if value in APPROVAL_TEXTS:
         return value
     return "unknown"
+
+
+# [bong][2027-01-01] 개인정보 가림 (DA-048) -out: ' · 가림 전화번호 2 · 이름 1 (S → O)' (가리지 않았으면 '')
+def _masked_text(call:dict)->str:
+    masked = call.get("masked")
+    if not isinstance(masked, dict) or not isinstance(masked.get("counts"), dict):
+        return ""
+    names = {"unknown": "확인 못 함", "skipped": "검사 안 함"}
+    before, after = masked.get("before", "?"), call.get("grade", "?")
+    return f' · 가림 {counts_text(masked["counts"])} ({names.get(before, before)} → {names.get(after, after)})'
 
 
 # [bong][2026-12-23] 저장 전에 본 등급 -out: ' · 등급 S(0.82)' | ' · 등급 확인 못 함' | '' (검사하지 않은 호출, DA-015)
@@ -345,6 +355,7 @@ def format_run(row:dict, uses:list[dict])->str:
             if APPROVAL_TEXTS[approval] != "":
                 mark += f' · {APPROVAL_TEXTS[approval]}'
         mark += _grade_text(call)                       # [bong][2026-12-23] DA-015
+        mark += _masked_text(call)                      # [bong][2027-01-01] DA-048
         mark += _provenance_text(call)                  # [bong][2026-12-25] DA-023
         mark += _hook_text(call)                        # [bong][2026-12-30] DA-037
         mark += _volume_text(call)                      # [bong][2026-12-29] DA-036

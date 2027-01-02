@@ -32,12 +32,15 @@ pytest-asyncio==1.5.0
 -e packages/da_adapters
 -e packages/da_index
 -e packages/da_scan
+-e packages/da_recording
 -e packages/da_retrieve
 -e packages/da_tool_rag
 -e packages/da_tool_index
 -e packages/da_tool_shell
 -e packages/da_tool_document
 -e packages/da_tool_extract
+-e packages/da_tool_image
+-e packages/da_tool_audio
 -e packages/da_tool_mpower
 -e packages/da_guide
 -e packages/da_app_recipe

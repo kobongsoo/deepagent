@@ -29,9 +29,17 @@ ERROR_TEXTS = {"BUSY": "등급 서버가 바쁨", "MODEL_TIMEOUT": "등급 서�
                "TEXT_API_DISABLED": "등급 서버의 텍스트 판정이 꺼져 있음"}
 
 
+# [bong][2027-01-01] 이 오류면 한 번 더 물음 => 쉬던 모델은 첫 답만 늦음 (실제로 3.3초, 바로 다음은 0.5초). 다른 오류는 다시 물어도 같음
+RETRY_CODES = ["MODEL_TIMEOUT", "BUSY"]
+
+
 # 조각 하나를 판정하지 못함 (이 파일 안에서만 씀)
 class _GradeError(Exception):
-    pass
+
+    # -option : can_retry = 한 번 더 물어볼 만한 오류인지
+    def __init__(self, text:str, can_retry:bool=False):
+        super().__init__(text)
+        self.can_retry = can_retry
 
 
 #----------------------------------------------------------------------
@@ -76,9 +84,10 @@ class MoaiGradeChecker:
     # -option : chunk_chars = 조각 글자 수, max_chunks = 앞에서부터 보낼 조각 수
     # -option : total_timeout_sec = 조각을 모두 합친 제한 시간
     # -option : warn_grades = 경고할 등급들, transport = 시험용 가짜 연결
+    # [bong][2027-01-01] -option : auto_approve = 공개(O) 등급이면 묻지 않고 진행할 도구들 ['create_image'] (DA-045 US7)
     #------------------------------------------------------------------
-    def __init__(self, base_url:str, api_key:str="", chunk_chars:int=1500, max_chunks:int=4, total_timeout_sec:float=3.0,
-                 warn_grades:list[str]=("C",), transport=None):
+    def __init__(self, base_url:str, api_key:str="", chunk_chars:int=1500, max_chunks:int=4, total_timeout_sec:float=8.0,
+                 warn_grades:list[str]=("C",), transport=None, auto_approve:list[str]=()):
         assert base_url, f'base_url is empty'
         self.url = base_url.rstrip("/") + "/classify/text"
         self.api_key = api_key
@@ -86,6 +95,7 @@ class MoaiGradeChecker:
         self.max_chunks = max_chunks
         self.total_timeout_sec = total_timeout_sec
         self.warn_grades = list(warn_grades)
+        self.auto_approve = list(auto_approve)
         # trust_env=False : HTTP_PROXY 환경변수가 있으면 글이 프록시를 거쳐 나가므로 쓰지 않음. 다른 주소로 넘기는 응답(redirect)도 따라가지 않음
         self.client = httpx.AsyncClient(timeout=total_timeout_sec, trust_env=False, follow_redirects=False, transport=transport)
 
@@ -100,12 +110,20 @@ class MoaiGradeChecker:
         if body == "":
             return GradeNote(grade="skipped", reason="검사할 글 없음")
 
-        # 1) 앞에서부터 차례로 => 하나라도 실패하면 멈추고, 그때까지 받은 것만 씀 (다시 시도하지 않음)
+        # 1) 앞에서부터 차례로 => 하나라도 실패하면 멈추고, 그때까지 받은 것만 씀
+        # [bong][2027-01-01] 모델이 늦거나 바쁠 때만, 글 하나에 한 번 더 물음 (전체 제한 시간 안에서)
+        retries_left = 1
         note = GradeNote(grade="unknown", total_chars=len(body))
         try:
             async with asyncio.timeout(self.total_timeout_sec):
                 for chunk in split_text(text=body, chunk_chars=self.chunk_chars, max_chunks=self.max_chunks)[:self.max_chunks]:
-                    result = await self._classify(text=chunk, client_ref=client_ref)
+                    try:
+                        result = await self._classify(text=chunk, client_ref=client_ref)
+                    except _GradeError as e:
+                        if not e.can_retry or retries_left == 0:
+                            raise
+                        retries_left -= 1
+                        result = await self._classify(text=chunk, client_ref=client_ref)
                     self._merge(note=note, chunk=chunk, result=result)
         except TimeoutError:
             note.reason = f'{self.total_timeout_sec:g}초 안에 답이 없음'
@@ -134,17 +152,17 @@ class MoaiGradeChecker:
         if response.status_code == 401:
             raise _GradeError("등급 서버의 API 키가 없거나 틀림")
         if response.status_code != 200:
-            raise _GradeError(self._error_text(response))
+            raise self._response_error(response)
         return response.json()
 
     # 오류 응답 → 이유 (서버가 준 글은 화면에 그대로 옮기지 않음)
-    def _error_text(self, response)->str:
+    def _response_error(self, response)->_GradeError:
         code = ""
         try:
             code = str((response.json().get("error") or {}).get("code", ""))
         except (ValueError, AttributeError):
             pass                                        # JSON 이 아닌 응답 (주소가 다른 서버를 가리킬 때)
-        return ERROR_TEXTS.get(code, f'등급 서버 오류 {response.status_code}')
+        return _GradeError(ERROR_TEXTS.get(code, f'등급 서버 오류 {response.status_code}'), can_retry=code in RETRY_CODES)
 
     # 조각 결과 합치기 => 더 높은 등급이면 그 조각의 확률 · 낱말로 바꿈 (같은 등급이면 확률이 큰 쪽)
     def _merge(self, note:GradeNote, chunk:str, result:dict):

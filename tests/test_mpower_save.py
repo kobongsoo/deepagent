@@ -2,15 +2,17 @@
 # 문서중앙화 저장 도구 시험 (커넥터의 MC-001) — 커넥터 없이 도구와 안내만
 #----------------------------------------------------------------------
 import io
+import zipfile
 
 from docx import Document
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from da_agent import DocAgent
 from da_agent.guard import _with_write_notice
-from da_app.app import _write_file
+from da_app.app import _make_rich_writer, _write_file
 from da_app.registry import load_blocks
-from da_adapters.mpower_link import ConnectorLink
+from da_adapters import ConnectorHome
+from da_adapters.mpower_link import ConnectorLink, RunningConnector
 from fakes import call, scripted
 
 SETTINGS = {"enabled": ["mpower_save"], "mpower_save": {"block": "da_tool_mpower.save_block:MpowerSaveBlock"}}
@@ -89,3 +91,40 @@ async def test_warning_comes_before_save_request():
     await agent.ask("정리해서 올려줘", session_id="s")
     warnings = [index for index, text in enumerate(events) if "주의: 폴더 '내 폴더/외부 공유' 는" in text]
     assert len(warnings) == 1 and warnings[0] < events.index("저장 요청") and events.count("저장 요청") == 2
+
+
+# [bong][2027-01-01] 커넥터가 받을 수 있으면 차트가 든 파일을, 아니면 예전의 단순한 파일을 보냄 (DA-009 US17)
+async def test_rich_file_only_when_the_connector_takes_it():
+    content = "# 매출\n\n[차트: 막대] 월별 매출\n| 월 | 매출 |\n|---|---|\n| 1월 | 120 |\n| 2월 | 150 |\n"
+    for can_take in [True, False]:
+        saver = FakeSaver()
+
+        async def takes_pictures(answer=can_take):
+            return answer
+        saver.takes_pictures = takes_pictures
+        ports = {"mpower_saver": saver, "file_writer": _write_file, "rich_file_writer": _make_rich_writer(create={}, notify=print)}
+        loaded = load_blocks(tools_config=SETTINGS, ports=ports, groups=[], index_groups=[], notify=print)[0]
+        assert await loaded.tools[0].ainvoke({"file_name": "매출.docx", "content": content}) == "저장했습니다"
+        names = zipfile.ZipFile(io.BytesIO(saver.calls[0][2])).namelist()
+        assert any("chart" in name for name in names) == can_take
+
+
+# 커넥터의 판으로 정함. 알 수 없는 판 · 꺼진 커넥터는 못 받는 것으로 봄
+def test_connector_version_decides(tmp_path):
+    link = ConnectorLink(home=ConnectorHome(str(tmp_path)), program="deepagent")
+    link.start_if_needed = lambda: ""
+    for version, can_take in [("0.10.0", True), ("0.11.2", True), ("1.0.0", True), ("0.9.0", False), ("0.2", False), ("", False), ("새것", False)]:
+        link._find_running = lambda version=version: RunningConnector(url="", key="", version=version, contract=1)
+        assert link.takes_pictures() == can_take, version
+    link._find_running = lambda: None
+    assert not link.takes_pictures()
+
+
+# 커넥터가 '확인 없이 바로 저장'이라고 답하면 브라우저를 열지 않음. 그런 말이 없는 예전 커넥터면 열음
+def test_browser_opens_only_when_asked(tmp_path):
+    for confirm, count in [({"confirm": False}, 0), ({"confirm": True}, 1), ({}, 1)]:
+        opened, notices = [], []
+        link = ConnectorLink(home=ConnectorHome(str(tmp_path)), program="deepagent", notify=notices.append, open_browser=lambda url: opened.append(url) or True)
+        link._call_save = lambda action, data: {"request": "r", "path": "/내 폴더/a.md", "url": "http://127.0.0.1:1/save", **confirm}
+        link.save_start(folder="", name="a.md", data=b"x")
+        assert len(opened) == count and ("확인 없이" in notices[0]) == (count == 0)

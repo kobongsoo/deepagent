@@ -44,7 +44,9 @@ STANDARD_BLOCKS = {"rag": "RagToolBlock", "index": "IndexToolBlock", "shell": "S
                    "create": "CreateToolBlock", "mpower": "MpowerToolBlock", "mpower_save": "MpowerSaveBlock",
                    "grade": "GradeToolBlock",          # [bong][2026-12-23] DA-018
                    "media": "MediaToolBlock",          # [bong][2026-12-24] UI-001 2단계
-                   "extract": "ExtractToolBlock"}      # [bong][2026-12-28] DA-031
+                   "extract": "ExtractToolBlock",      # [bong][2026-12-28] DA-031
+                   "audio": "AudioToolBlock",           # [bong][2027-01-02] DA-049
+                   "image": "ImageToolBlock"}          # [bong][2027-01-01] DA-045
 SECRET_WORDS = ["uri", "key", "secret", "password", "token"]     # 이런 말이 든 키의 값은 화면에 보이지 않음 (비밀번호가 들 수 있음)
 
 
@@ -429,7 +431,18 @@ def _apply_output(config:dict, policy:PolicyFile, report:PolicyReport):
     report.output_within = [_policy_folder(path=policy.path, text=item) for item in section["within"]]
     sections = dict(_tool_sections(config))
     for name in config.get("tools", {}).get("enabled", []):         # 켜지 않은 저장 도구 때문에 멈추지는 않음
+        #==============================================================
+        # [bong][2027-01-01] 그림 도구는 목록에 늘 적혀 있고 [tools.image].enabled 로 켬 (DA-045) => 꺼 둔 것 때문에 멈추지 않게
+        # => 이 이름은 config.py 가 enabled 를 보고 도구에서 빼므로, 건너뛰어도 밖에 저장할 길이 생기지 않음
+        #==============================================================
+        if name in ["image", "audio"] and sections.get(name, {}).get("enabled") is not True:
+            continue
         output_dir = sections.get(name, {}).get("output_dir")
+        # [bong][2027-01-01] 기본으로 켜져 있어, 사용자가 켠 적이 없어도 걸림 => 멈추지 않고 그 도구만 뺌. [bong][2027-01-02] 음성도 같음 (DA-049) (밖에 저장할 길은 없음)
+        if name in ["image", "audio"] and isinstance(output_dir, str) and not _is_within(folder=output_dir, limits=report.output_within):
+            config["tools"]["enabled"] = [kept for kept in config["tools"]["enabled"] if kept != name]
+            report.removed_tools.append({"name": name, "reason": "저장 폴더가 관리자가 정한 범위 밖"})
+            continue
         if isinstance(output_dir, str) and output_dir.strip() != "":
             check_output_dir(report=report, output_dir=output_dir, label=f'[tools.{name}].output_dir')
 

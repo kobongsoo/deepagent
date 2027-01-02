@@ -1,0 +1,18 @@
+#----------------------------------------------------------------------
+# da_tool_image — 도구 블록 — 말로 그림 만들기 (DA-045)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_image
+# - 그림을 그리는 mflux 는 여기에 적지 않는다 => 따로 떼어 놓은 환경에 깐다 (scripts/setup_image_model.sh)
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_image"
+version = "0.1.0"
+description = "deepagent 도구 블록 — 말로 그림 만들기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core", "pillow"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_image"]

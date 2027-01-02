@@ -89,6 +89,23 @@ html, body {
 .progress li.end { color: var(--ok); }
 .progress li.fail { color: var(--bad); }
 
+/* [bong][2027-01-01] 지금 하는 일 · 걸린 시간 (FR-027) */
+.work-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 14px; }
+.work-label { color: var(--text); }
+.work-clock { font-variant-numeric: tabular-nums; }
+.work-spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: work-spin 1s linear infinite;
+}
+@keyframes work-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .work-spinner { animation: none; } }
+.turn-work:not(:empty) { margin-top: 12px; }
+
 /* 답 */
 .answer {
   padding: 14px 16px;
@@ -158,6 +175,12 @@ html, body {
 .saved-file button { flex: none; padding: 4px 12px; font: inherit; font-size: 13px; color: var(--accent); background: #fff; border: 1px solid var(--accent); border-radius: 6px; cursor: pointer; }
 .saved-file button:disabled { opacity: .5; cursor: default; }
 .saved-file-state { font-size: 13px; color: var(--muted); }
+/* [bong][2027-01-02] 만든 음성 (DA-049 US4) */
+.made-audio { margin-top: 12px; }
+.made-audio-frame audio { display: block; width: min(100%, 560px); }
+.made-audio-link { padding: 2px 10px; font-size: 12px; color: var(--accent); background: #fff; border: 1px solid var(--line); border-radius: 6px; text-decoration: none; }
+.made-picture { margin-top: 12px; }      /* 만든 그림 (DA-045 US3) */
+.made-picture-frame img { display: block; max-width: min(100%, 560px); max-height: 420px; border: 1px solid var(--line); border-radius: 8px; }
 .saved-page { max-height: none; margin-top: 12px; padding: 16px; }
 .doc-page[hidden], .doc-preview pre[hidden] { display: none; }
 .doc-page > :first-child { margin-top: 0; }
@@ -171,6 +194,7 @@ html, body {
 .doc-level2 { margin-left: 44px; }
 .doc-marker { flex: none; min-width: 12px; }
 .doc-item-text { min-width: 0; white-space: pre-wrap; }
+.doc-check { padding: 0 2px; font-weight: 700; color: #c2410c; background: #fff176; border-radius: 2px; }      /* [bong][2027-01-01] 고쳐야 할 곳 (DA-046) */
 .doc-extra { display: inline-block; padding: 2px 10px; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: 6px; }
 .doc-table { border-collapse: collapse; margin: 4px 0 14px; font-size: 13.5px; }
 .doc-table th, .doc-table td { padding: 6px 12px; text-align: left; vertical-align: top; border: 1px solid var(--line); }
@@ -181,7 +205,7 @@ html, body {
 .approval.closed { opacity: 0.75; }
 
 /* [bong][2026-12-25] 화면 레시피 (DA-026) */
-.recipe-row label { flex: none; white-space: nowrap; }      /* 설명이 길어도 글자가 꺾이지 않게 */
+.recipe-row label, .row-label { flex: none; white-space: nowrap; }      /* 설명이 길어도 글자가 꺾이지 않게 */
 .form-line { margin-top: 4px; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
 .form-line.warn { color: var(--warn); }
 .form-line.error { color: var(--bad); }
@@ -199,6 +223,21 @@ html, body {
 .approval.grade-warn { border-color: var(--bad); }
 .approval.grade-warn .grade-line + .grade-line { color: var(--bad); font-weight: 600; }
 .approval.grade-warn .approval-buttons button:not(.reject) { background: #fff; color: var(--accent); }
+
+/* [bong][2027-01-01] 개인정보 가리고 승인 (DA-048) */
+.approval-buttons { flex-wrap: wrap; }
+.approval button.mask-button, .approval.grade-warn .approval-buttons button.mask-button { background: var(--accent); color: #fff; }
+.mask-found { margin-top: 10px; font-size: 13px; }
+.approval .approval-buttons button.plain { background: #fff; color: var(--accent); }
+.approval.masking > :not(.approval-title):not(.mask-panel) { display: none; }      /* 가린 글을 보는 동안 원래 글 · 단추는 숨김 */
+.mask-panel { margin-top: 10px; }
+.mask-types { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; font-size: 13px; }
+.mask-types label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mask-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; font-size: 14px; }
+.mask-change .grade-badge { margin-left: 0; }
+.mask-note { font-size: 13px; color: var(--muted); }
+.mask-error { margin-top: 8px; font-size: 13px; color: var(--bad); }
+.doc-masked { padding: 0 2px; background: var(--accent-soft); color: inherit; border-radius: 2px; }
 
 /* 입력 */
 .ask {
@@ -221,6 +260,9 @@ html, body {
   color: var(--text);
   font: inherit;
 }
+/* [bong][2027-01-01] 고른 레시피 · 템플릿 이름표 (DA-044 US15) */
+.attach-chip[hidden] { display: none; }
+#recipe-name, #run-template-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recipe-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recipe-hint.wrong { white-space: normal; }          /* [bong][2026-12-27] 쓸 수 없는 까닭은 자르지 않고 모두 보임 */
 /* [bong][2026-12-31] 파일 첨부 (DA-010 US4) */
@@ -228,6 +270,13 @@ html, body {
 .ask-line textarea { flex: 1; min-width: 0; }
 #attach { flex: none; width: 44px; height: 44px; padding: 0; font-size: 22px; line-height: 1; }
 .attach-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 60%; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text); }
+/* [bong][2027-01-01] 붙인 파일마다 이름표, 안에 [템플릿으로] · [자료로] (DA-010 FR-029 · US6) */
+#attach-row { flex-wrap: wrap; }
+#attach-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
+#attach-chips .attach-chip { max-width: 340px; }
+.attach-chip.bad { border-color: #c62828; }
+.chip-button { flex: none; padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; background: none; color: var(--accent); font-size: 12px; line-height: 1.5; }
+.chip-button[hidden] { display: none; }
 /* [bong][2027-01-01] 말로 입력하기 (DA-010 US5) */
 #voice { flex: none; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
 #voice[hidden], #voice-level[hidden] { display: none; }
@@ -237,8 +286,11 @@ html, body {
 /* [bong][2026-12-31] 붙인 그림들 (DA-009 US8) */
 #picture-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 70%; }
 #picture-chips .attach-chip { max-width: 220px; }
-#attach-name, .picture-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#attach-drop, .picture-drop { flex: none; width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--muted); font-size: 16px; line-height: 1; }
+/* [bong][2027-01-01] 녹음을 어디까지 글로 바꿨는지 (DA-047) */
+.attach-status { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.attach-status:empty { display: none; }
+.attach-name, .picture-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picture-drop, #recipe-drop, #run-template-drop { flex: none; width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--muted); font-size: 16px; line-height: 1; }
 
 .ask textarea {
   resize: vertical;
@@ -300,6 +352,19 @@ button.link { padding: 0; border: none; background: none; color: var(--accent); 
 }
 .muted { color: var(--muted); }
 
+/* [bong][2027-01-01] 양식 미리보기 (DA-044 US13) — 종이는 어두운 화면에서도 흰색 */
+.evidence-actions { display: flex; gap: 14px; }
+.layout.look-wide { grid-template-columns: minmax(0, 1fr) minmax(380px, 55vw); }
+.paper-sheet { margin: 14px 0 0; }
+.paper-label { margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+.paper-label.used { font-weight: 600; color: var(--accent); }
+.paper-frame { position: relative; overflow: hidden; background: #fff; border: 1px solid var(--line); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
+.paper-page { position: absolute; top: 0; left: 0; box-sizing: border-box; overflow: hidden; isolation: isolate; transform-origin: 0 0;
+  background: #fff; color: #000; font-family: "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; font-size: 10px; line-height: 1.3; white-space: pre-wrap; overflow-wrap: break-word; }
+.paper-page table { border-collapse: collapse; table-layout: fixed; }
+.paper-page td { overflow: hidden; text-indent: 0; }
+.paper-page img { display: inline-block; }
+
 /* [bong][2026-12-29] 채팅의 도면 · 사진 미리보기 (DA-024 FR-025) */
 .answer-pictures, .ev-pictures { margin-top: 12px; }
 .picture-card { margin: 0 0 10px; }
@@ -322,7 +387,7 @@ button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top
 .tab:hover { background: var(--bg); }
 .tab.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .work { min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 24px; }
-.work.dropping { outline: 3px dashed var(--accent); outline-offset: -8px; }
+.chat.dropping, .work.dropping { outline: 3px dashed var(--accent); outline-offset: -8px; }
 .work > div { max-width: 960px; margin: 0 auto; }
 .work h2 { font-size: 16px; margin: 22px 0 8px; }
 .work h3 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); font-weight: 600; }
@@ -459,7 +524,7 @@ button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top
 .work button.chip-remove:not(.hit):not(.look) { padding: 0 3px; color: var(--muted); background: none; border: none; }
 .criteria { margin: 0; padding-left: 20px; }
 .maker-doing { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; padding: 10px 14px; font-size: 14px; background: var(--accent-soft); border-radius: 8px; }
-.maker-doing span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.maker-doing > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .maker-box h3 { margin: 0 0 8px; }
 .sample-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .sample-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -509,6 +574,14 @@ button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top
   .tabs { min-width: 0; overflow-x: auto; }
   .tab { padding-left: 9px; padding-right: 9px; white-space: nowrap; }
   .link-state { white-space: nowrap; }
-  .layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+  .layout, .layout.look-wide { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
   .evidence { border-left: none; border-top: 1px solid var(--line); max-height: 40vh; }
 }
+
+/* [bong][2027-01-01] 팝업 (DA-010 FR-037) */
+.popup { width: min(440px, calc(100vw - 32px)); padding: 20px 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2); }
+.popup::backdrop { background: rgba(0, 0, 0, 0.35); }
+.popup h2 { margin: 0 0 12px; font-size: 17px; }
+.popup p { margin: 0 0 8px; line-height: 1.5; overflow-wrap: anywhere; }
+.popup .refusal-file { font-weight: 600; }
+.popup-buttons { display: flex; justify-content: flex-end; margin-top: 16px; }

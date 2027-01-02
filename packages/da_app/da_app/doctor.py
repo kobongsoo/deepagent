@@ -16,7 +16,7 @@ from da_adapters import VllmEmbedder, VolumeStore, find_missing_file
 from da_core import PortError
 
 from .app import App
-from .config import EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, av_settings, hooks_settings, media_settings, scan_settings, store_backend, volume_settings
+from .config import AUDIO_TOOL, EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, IMAGE_TOOL, av_settings, hooks_settings, media_settings, scan_settings, store_backend, volume_settings
 from .grade_setup import check_grade_server
 from .memory_file import load_memory, memory_path, memory_settings
 from .mpower_setup import check_text_stays_inside
@@ -104,6 +104,19 @@ async def _check_voice(app:App)->str:
     return await _try_stt(url=voice["url"], model=voice["model"], language=voice["language"])
 
 
+# [bong][2027-01-01] 회의 녹음 붙이기 (DA-047) — 자르는 프로그램과 받아쓰기 서버
+async def _check_recording(app:App)->str:
+    from .recording_setup import missing_program, recording_settings
+
+    recording = recording_settings(app.config)
+    if recording is None:
+        return "꺼짐"
+    missing = missing_program(recording)
+    if missing != "":
+        raise PortError("recording", missing)
+    return await _try_stt(url=recording["url"], model=recording["model"], language=recording["language"])
+
+
 # 조용한 소리 1초를 받아쓰기 서버에 보내 봄 -out: 모델 이름
 async def _try_stt(url:str, model:str, language:str)->str:
     sound = io.BytesIO()
@@ -147,6 +160,43 @@ async def _check_extract(app:App)->str:
             index_text = "색인에 저장 · 조건으로 찾기 켜짐" if index["enabled"] else f'색인에 저장 꺼짐 ({index["off_reason"]})'
             return f'칸 목록 {len(loaded.block.schemas)}개{f" ({names})" if names else ""} · {saves} · {index_text}'
     return "꺼짐"
+
+
+# [bong][2027-01-01] 말로 그림 만들기 (DA-045) => 기본이 켜짐이라, 모델이 없어 못 쓰는 것은 오류가 아니라 까닭만 알림. 그림을 그려 보지는 않음 (메모리를 많이 씀)
+async def _check_image(app:App)->str:
+    from da_tool_image import free_memory_gb
+
+    settings = app.config["tools"].get(IMAGE_TOOL, {})
+    if settings.get("enabled") is not True:
+        return "꺼짐 ([tools.image].enabled)"
+    if IMAGE_TOOL not in app.config["tools"]["enabled"]:
+        reason = settings.get("off_reason", '[tools].enabled 에 "image" 가 없거나 관리자 정책이 막음')
+        return f'쓸 수 없음 — {reason}'
+    free_gb = await free_memory_gb()
+    detail = f'{os.path.basename(settings["model_path"])} · 지금 남은 메모리 {free_gb:.0f}GB'
+    if free_gb < settings["min_free_gb"]:
+        detail += f' — 주의: {settings["min_free_gb"]:g}GB 보다 적어 지금은 그리지 않음'
+    checker = app.make_image_checker()                  # 살펴보기 (US5)
+    if checker is not None:
+        detail += f' · 살펴보기 {getattr(checker, "reason", "켜짐")}'
+    return detail
+
+
+# [bong][2027-01-02] 글을 음성 파일로 만들기 (DA-049) => 소리를 만들어 보지는 않음 (메모리를 많이 씀)
+async def _check_audio(app:App)->str:
+    from da_core import free_memory_gb
+
+    settings = app.config["tools"].get(AUDIO_TOOL, {})
+    if settings.get("enabled") is not True:
+        return "꺼짐 ([tools.audio].enabled)"
+    if AUDIO_TOOL not in app.config["tools"]["enabled"]:
+        reason = settings.get("off_reason", '[tools].enabled 에 "audio" 가 없거나 관리자 정책이 막음')
+        return f'쓸 수 없음 — {reason}'
+    free_gb = await free_memory_gb()
+    detail = f'정상 · {settings["voice_female"]}(여자) · {settings["voice_male"]}(남자) · 지금 남은 메모리 {free_gb:.0f}GB'
+    if free_gb < settings["min_free_gb"]:
+        detail += f' — 주의: {settings["min_free_gb"]:g}GB 보다 적어 지금은 만들지 않음'
+    return detail + (" · 살펴보기 켜짐" if settings["check"] else " · 살펴보기 꺼짐")
 
 
 async def _check_parser(app:App)->str:
@@ -406,7 +456,7 @@ async def _check_guide_elements(app:App)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("말로 입력하기", _check_voice), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("말로 입력하기", _check_voice), ("회의 녹음 붙이기", _check_recording), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("그림 만들기", _check_image), ("음성 만들기", _check_audio), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
     checks.append(("프로그램 레시피", _check_app_recipe))       # [bong][2026-12-25] DA-029

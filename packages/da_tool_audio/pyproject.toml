@@ -1,0 +1,18 @@
+#----------------------------------------------------------------------
+# da_tool_audio — 도구 블록 — 글을 음성 파일로 만들기 (DA-049)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_tool_audio
+# - 소리를 만드는 mlx-audio 는 여기에 적지 않는다 => 따로 떼어 놓은 환경에 깐다 ([tools.audio].python)
+#----------------------------------------------------------------------
+[project]
+name = "da_tool_audio"
+version = "0.1.0"
+description = "deepagent 도구 블록 — 글을 음성 파일로 만들기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "langchain-core", "httpx"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_tool_audio"]

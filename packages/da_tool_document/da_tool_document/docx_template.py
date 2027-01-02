@@ -18,6 +18,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
+from .check_marks import marked_word_properties, split_checks       # [bong][2027-01-01] DA-046
 from .office_parts import ContentError, xml_text
 from .template_parts import CHARACTER, MARKER, TAG, TAG_NAME, apply_edits, copy_info, field_name
 
@@ -164,6 +165,24 @@ def _line_xml(line:str, prefix:str)->str:
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-01] 한 줄의 [확인 필요] 만 눈에 띄는 글자 모양으로 (DA-046)
+# => 표시 앞에서 조각을 닫고, 표시를 제 조각에 넣은 뒤, 원래 글자 모양의 조각을 다시 연다
+# -in : line = '담당: [확인 필요]', run_properties = '<w:rPr>…</w:rPr>' 또는 ''
+#----------------------------------------------------------------------
+def _marked_line_xml(line:str, prefix:str, run_properties:str)->str:
+    parts:list = []
+    for piece, is_check in split_checks(line):
+        shown = _line_xml(line=piece, prefix=prefix)
+        if is_check:
+            close = f'</{prefix}t></{prefix}r>'
+            marked = marked_word_properties(properties=run_properties, prefix=prefix)
+            shown = (f'{close}<{prefix}r>{marked}<{prefix}t{KEEP_SPACE}>{shown}{close}'
+                     f'<{prefix}r>{run_properties}<{prefix}t{KEEP_SPACE}>')
+        parts.append(shown)
+    return "".join(parts)
+
+
+#----------------------------------------------------------------------
 # 둘째 줄부터 넣을 문단들 => 칸이 있던 문단의 문단 모양 · 글자 모양을 그대로 따름
 # -in : paragraph = 칸이 있던 문단, lines = ['2. 장소', ''], run_properties = '<w:rPr>…</w:rPr>'
 #----------------------------------------------------------------------
@@ -173,7 +192,8 @@ def _more_paragraphs(paragraph:_Paragraph, lines:list, run_properties:str, prefi
     letter_properties = dropped.sub("", run_properties)
     parts:list = []
     for line in lines:
-        parts.append(f'<{prefix}p>{paragraph_properties}<{prefix}r>{letter_properties}<{prefix}t{KEEP_SPACE}>{_line_xml(line=line, prefix=prefix)}'
+        parts.append(f'<{prefix}p>{paragraph_properties}<{prefix}r>{letter_properties}<{prefix}t{KEEP_SPACE}>'
+                     f'{_marked_line_xml(line=line, prefix=prefix, run_properties=letter_properties)}'
                      f'</{prefix}t></{prefix}r></{prefix}p>')
     return "".join(parts)
 
@@ -201,7 +221,7 @@ def _paragraph_edits(xml:str, paragraph:_Paragraph, values:dict, prefix:str)->li
             lines = lines[:1]
         line_parts:list = []
         for line in lines:
-            line_parts.append(_line_xml(line=line, prefix=prefix))
+            line_parts.append(_marked_line_xml(line=line, prefix=prefix, run_properties=letters[0].run_properties))
         new_text = f'</{prefix}t><{prefix}br/><{prefix}t{KEEP_SPACE}>'.join(line_parts)
 
         # 2) 칸의 첫 글자 자리에 넣고, 나머지 글자('{제목}}')는 지움

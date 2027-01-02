@@ -7,12 +7,7 @@
 # settings = voice_settings(config)                 # 꺼져 있으면 None
 # text = await Voice(settings).write_down(wav)      # '연차 이월 규정 알려줘'
 #----------------------------------------------------------------------
-import array
 import asyncio
-import io
-import re
-import sys
-import wave
 
 import httpx
 from starlette.requests import ClientDisconnect, Request
@@ -20,6 +15,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from da_core import ConfigError
+from da_recording.hearing import BYTES_PER_SEC, QUIET_LEVEL, measure_wav, text_of      # [bong][2027-01-01] 회의 녹음과 함께 쓰게 옮김 (DA-047)
 
 from ..mpower_setup import is_internal_address
 
@@ -29,17 +25,8 @@ __all__ = ["Voice", "VoiceError", "voice_routes", "voice_settings"]
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 SECTION = "web.voice"
-SAMPLE_RATE = 16000                 # 받아쓰기 서버가 받는 소리 : 1초에 16,000개, 모노, 16비트
-BYTES_PER_SEC = SAMPLE_RATE * 2
 HEADER_BYTES = 4096                 # WAV 머리 몫의 여유
 MIN_SEC = 0.3                       # 이보다 짧으면 잘못 누른 것으로 봄
-BLOCK_SAMPLES = SAMPLE_RATE // 10   # 소리 크기를 재는 단위 (0.1초)
-QUIET_LEVEL = 0.003                 # 가장 큰 0.1초의 크기(0~1)가 이보다 작으면 말이 없는 소리 => 모델이 글을 지어내므로 보내지 않음
-MIN_LOGPROB = -1.0                  # 글 전체에 대한 확신이 이보다 낮으면 엉뚱하게 들은 것으로 봄 (Whisper 의 기본 문턱과 같음)
-STEADY_RATIO = 3.0                  # 가장 큰 0.1초가 조용한 0.1초의 이 배가 안 되면 내내 고른 소리(잡음) => 말은 사이사이가 비어 훨씬 큼
-# 말이 없을 때 모델이 지어내는 글 (자막에서 배운 말, 2027-01-01 잡음 5개에서 확인). 모델이 주는 '말이 아님' 확률은 늘 0 이라 쓰지 못함
-CAPTION_PHRASE = re.compile(r"(다음 영상에서 (만나요|봬요|뵙겠습니다)|(시청|구독).{0,12}(감사합니다|부탁드립니다|부탁드려요)|한글 ?자막.*|자막 제공.*)[.!]?")
-THANKS_PHRASE = re.compile(r"감사합니다[.!]?")      # 진짜로 말할 수도 있어 고른 잡음일 때만 버림
 
 
 # 화면에 보일 까닭
@@ -93,47 +80,14 @@ def voice_settings(config:dict)->dict | None:
 #----------------------------------------------------------------------
 def check_wav(data:bytes, max_sec:float)->tuple[float, bool]:
     try:
-        with wave.open(io.BytesIO(data)) as sound:
-            shape = (sound.getnchannels(), sound.getsampwidth(), sound.getframerate())
-            frames = sound.readframes(sound.getnframes())
-    except (wave.Error, EOFError):
-        raise VoiceError("소리를 읽을 수 없습니다") from None
-    if shape != (1, 2, SAMPLE_RATE):
-        raise VoiceError("소리의 모양이 맞지 않습니다 (16kHz 모노 16비트)")
-    if len(frames) < MIN_SEC * BYTES_PER_SEC:
+        seconds, loudest, is_steady = measure_wav(data)
+    except ValueError as e:
+        raise VoiceError(str(e)) from None
+    if seconds < MIN_SEC:
         raise VoiceError("너무 짧습니다. 버튼을 누르고 말한 뒤 다시 눌러 주세요")
-    if len(frames) > (max_sec + 1) * BYTES_PER_SEC:
+    if seconds > max_sec + 1:
         raise VoiceError(f'한 번에 {max_sec:g}초까지 말할 수 있습니다', status=413)
-
-    samples = array.array("h")
-    samples.frombytes(frames[:len(frames) // 2 * 2])
-    if sys.byteorder == "big":                          # WAV 는 작은 자리부터 적힘
-        samples.byteswap()
-    levels:list = []
-    for start in range(0, len(samples), BLOCK_SAMPLES):
-        block = samples[start:start + BLOCK_SAMPLES]
-        power = sum(sample * sample for sample in block) / len(block)
-        levels.append(power ** 0.5 / 32768.0)
-    levels.sort()
-    quiet = levels[len(levels) // 5]                    # 조용한 쪽에서 5분의 1 자리
-    return levels[-1], levels[-1] < quiet * STEADY_RATIO
-
-
-#----------------------------------------------------------------------
-# 받아쓰기 서버의 답 → 글 (지어냈거나 엉뚱하게 들은 글이면 '')
-# => 긴 말의 한 부분만 확신이 낮으면 그대로 둠. 일부가 말없이 빠지는 것보다 사용자가 보고 고치는 편이 나음
-# -in : answer = {'text': …, 'segments': [{'text', 'avg_logprob'}]}, is_steady = 내내 고른 소리였는지
-#----------------------------------------------------------------------
-def text_of(answer:dict, is_steady:bool)->str:
-    text = " ".join(str(answer.get("text", "")).split())
-    if CAPTION_PHRASE.fullmatch(text) or (is_steady and THANKS_PHRASE.fullmatch(text)):
-        return ""
-    segments = answer.get("segments")
-    if isinstance(segments, list) and len(segments) > 0:            # 조각을 주지 않는 서버도 있음
-        is_unsure = all(segment.get("avg_logprob", 0.0) < MIN_LOGPROB for segment in segments)
-        if is_unsure:
-            return ""
-    return text
+    return loudest, is_steady
 
 
 class Voice:

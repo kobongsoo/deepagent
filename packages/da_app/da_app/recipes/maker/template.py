@@ -26,7 +26,7 @@ from ..store import RecipeError, check_recipe_name, maker_settings
 from .criteria import MAX_HEADING_CHARS, MAX_HEADINGS, bare_heading, fact_mark
 
 __all__ = ["Outline", "OutlineItem", "TEMPLATE_EXTENSIONS", "clean_items", "find_items", "keep_items_in_text", "list_folder", "list_templates",
-           "locate_template", "open_named_template", "outline_from_design", "outline_from_file", "outline_from_text", "save_my_template"]
+           "locate_template", "named_form_path", "open_named_template", "outline_from_design", "outline_from_file", "outline_from_text", "save_my_template"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -343,6 +343,17 @@ def _my_form_path(folder:str)->str:
         if os.path.isfile(path) and not os.path.islink(path):
             return path
     return ""
+
+
+# [bong][2027-01-01] 목록에 있는 템플릿의 양식 파일 ('' 이면 항목 구성뿐, DA-044 US13) -in : template_id = 'registered:공문' | 'mine:주간보고'
+def named_form_path(config:dict, template_id:str)->str:
+    source, _, name = template_id.partition(":")
+    if source == "registered":
+        for raw_name, setting in config["tools"].get("create", {}).get("templates", {}).items():
+            if nfc(raw_name.strip()) == name:
+                return os.path.expanduser(str(setting.get("file", "")).strip())
+        return ""
+    return _my_form_path(_my_folder(config=config, name=name))
 
 
 # 목록에서 고른 것 열기 -in : template_id = 'registered:공문' | 'mine:주간보고'

@@ -99,7 +99,7 @@ def test_chart_labels_are_not_formulas():
             assert "<f>" not in sheet and "hyperlink" not in sheet
 
 
-# 코드 블록 안의 줄 · 다른 형식은 글자 그대로
+# 코드 블록 안의 줄 · 찾는 곳을 주지 않은 저장(문서중앙화)은 글자 그대로 ([bong][2027-01-01] 워드도 차트를 넣게 됨, DA-009 US10)
 def test_chart_line_stays_text_elsewhere():
     from da_tool_document.office_writer import write_file
     assert charts_of(markdown_to_pptx("## 가\n```\n[차트: 막대] 가\n```")) == []
@@ -137,6 +137,17 @@ def test_picture_places(tmp_path):
     with pytest.raises(ContentError, match="2개"):
         PictureFinder({}, [str(folder)]).find("로고.png")
 
+
+# [bong][2027-01-01] 확장자나 'AI생성' 을 빼고 적어도 하나뿐이면 찾음 · 둘이면 짐작하지 않음 (DA-009 US12)
+def test_picture_by_short_name(tmp_path):
+    path = make_picture(tmp_path / "표지_AI생성.png")
+    for finder in [PictureFinder({"표지_AI생성.png": path}, []), PictureFinder({}, [str(tmp_path)])]:
+        assert [finder.find(name) for name in ["표지", "표지.png", "표지_AI생성"]] == [path] * 3
+        with pytest.raises(ContentError):
+            finder.find("표")
+    make_picture(tmp_path / "표지_AI생성.jpg")
+    with pytest.raises(ContentError):
+        PictureFinder({}, [str(tmp_path)]).find("표지")
 
 def test_broken_picture_is_refused(tmp_path):
     (tmp_path / "가.png").write_bytes(b"<svg/>")
@@ -216,11 +227,11 @@ def test_design_is_used_and_samples_are_gone(tmp_path):
     assert "견본" not in shown and "목차" not in shown
     assert all(word in shown for word in ["새 보고", "영업팀", "매출", "많이 팔림", "일정", "감사합니다"])
     assert shown.count("가나다 주식회사") == 4
-    # 배경 · 로고는 따라오고 가운데 견본 그림은 빠짐. 글은 견본 글의 색
+    # 배경 · 로고는 따라오고 가운데 견본 그림은 빠짐. 글은 흰 카드 위의 짙은 글 ([bong][2027-01-01] US13)
     assert slides[1].background.fill.fore_color.rgb == RGBColor(0x10, 0x20, 0x40)
     assert [shape.left for shape in slides[1].shapes if shape.shape_type == 13] == [Pt(860)]
     [box] = [shape for shape in slides[1].shapes if shape.has_text_frame and "많이 팔림" in shape.text_frame.text]
-    assert box.text_frame.paragraphs[0].runs[0].font.color.rgb == RGBColor(0xFF, 0xEE, 0xDD)
+    assert box.text_frame.paragraphs[0].runs[0].font.color.rgb == RGBColor(0x1F, 0x29, 0x37)
     numbers = [shape.text_frame.text for slide in slides for shape in slide.shapes if shape.has_text_frame and shape.left == Pt(880)]
     assert numbers == ["1", "2", "3", "4"]
     # 파일 안 어디에도 견본 글 · 메모 · 링크 · 만든 사람이 없음. 원래 양식은 그대로
@@ -281,6 +292,19 @@ def test_design_setting(tmp_path):
     assert block.design.body == 2 and "'고른것.pptx' 의 디자인으로" in block.approval_reason("create_document", {"file_name": "가.pptx", "content": "# 가\n\n## 나\n- 다"}, [])
     block = load(str(tmp_path / "없음.pptx"))
     assert block.design is None and len(block.problems()) == 1 and "기본 모양" in notes[-1]
+
+
+# [bong][2027-01-01] 양식을 골랐는데 '.docx' 로 부르면 거절하지 않고 .pptx 로 (DA-009 FR-062). 양식이 없으면 부른 형식 그대로
+def test_design_fixes_extension(tmp_path):
+    values = {"block": "da_tool_document:CreateToolBlock", "output_dir": str(tmp_path / "out"), "extensions": [".pptx"]}
+
+    def reason(name, **more):
+        config = {"enabled": ["create"], "create": {**values, **more}}
+        [loaded] = load_blocks(tools_config=config, ports=None, groups=["all"], index_groups=["all"], notify=lambda text: None)
+        return loaded.block.approval_reason("create_document", {"file_name": name, "content": "# 가\n\n## 나\n- 다"}, [])
+    design = {"file": make_design(tmp_path), "body": 2, "name": "가.pptx"}
+    assert "보고서.pptx" in reason("보고서.docx", pptx_design=design)
+    assert reason("보고서.exe", pptx_design=design) == "" and reason("보고서.docx") == ""
 
 
 def test_design_for_recipe(tmp_path):

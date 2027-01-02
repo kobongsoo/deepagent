@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -93,6 +94,10 @@ class ConnectorHome:
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
+
+
+# [bong][2027-01-01] 차트 · 그림 · 도식이 든 파일을 받기 시작한 커넥터의 판 (커넥터 MC-010, DA-009 US17)
+PICTURE_VERSION = (0, 10)
 
 
 # 찾은 커넥터 (같은 자료 폴더를 보는 진짜인지 확인한 것)
@@ -438,12 +443,25 @@ class ConnectorLink:
         code = {403: "denied", 409: "refused"}.get(status, "failed")
         raise LinkError(code, answer.get("message", f'커넥터가 거절했습니다 ({status})'))
 
-    # 저장해 달라고 하고 확인 화면 열기 → {'request', 'path', 'url'}
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 차트 · 그림 · 도식이 든 파일을 받는 커넥터인지 (DA-009 US17)
+    # => 낮은 판은 그런 파일을 거절하므로 예전의 단순한 파일을 보내야 함. 판을 알 수 없으면 False
+    #------------------------------------------------------------------
+    def takes_pictures(self)->bool:
+        self.start_if_needed()
+        connector = self._find_running()
+        numbers = re.match(r"(\d+)\.(\d+)", connector.version) if connector is not None else None
+        return numbers is not None and (int(numbers.group(1)), int(numbers.group(2))) >= PICTURE_VERSION
+
+    # 저장해 달라고 하고 확인 화면 열기 → {'request', 'path', 'url', 'confirm'}
     def save_start(self, folder:str, name:str, data:bytes)->dict:
         content = base64.b64encode(data).decode("ascii")
         started = self._call_save(action="start", data={"folder": folder, "name": name, "content": content})
         if not started["url"].startswith("http://127.0.0.1:"):
             raise LinkError("failed", "확인 화면의 주소가 이 컴퓨터가 아니라 열지 않았습니다")
+        if started.get("confirm", True) is False:              # [bong][2027-01-01] 사용자가 커넥터에서 '확인 없이 바로 저장'을 골라 둠 (커넥터 MC-010)
+            self.notify(f'확인 없이 바로 저장합니다(커넥터 설정): {started["path"]}')
+            return started
         self.notify(f'브라우저에서 저장할 내용을 확인하고 정해 주세요: {started["path"]}')
         if not self.open_browser(started["url"]):
             self.notify(f'브라우저가 열리지 않으면 이 주소를 여세요: {started["url"]}')

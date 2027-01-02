@@ -94,7 +94,7 @@ base_url = ""               # config.local.toml 에: "http://등급서버:9100" 
 api_key = "env:MOAI_API_KEY"
 chunk_chars = 1500          # moai_decide 가 한 번에 판정하는 글자 수와 같게
 max_chunks = 4              # 앞에서부터 이만큼만 (약 6,000자)
-total_timeout_sec = 3.0
+total_timeout_sec = 8.0
 warn_grades = ["C"]
 on_higher = "warn"          # 1단계는 warn 만. deny 는 2단계(폴더 등급 필요)
 ```
@@ -127,7 +127,7 @@ decision = self.approver(name, args, reason, note=note)     # note 를 못 받�
 2. `config.local.toml` 에 `[guard.classify] enabled = true · base_url = "http://127.0.0.1:9100"`, `export MOAI_API_KEY=…`.
 3. `deepagent doctor` → `저장 전 등급 검사: 켜짐 · moai_decide 응답 0.3초 · 사내 주소` 확인.
 4. `deepagent chat` → "협력사 단가표가 들어간 안내문을 만들어 저장해줘" → 카드에 등급 줄 → 거절 → `deepagent history` 에 `거절 · 등급 …`.
-5. moai_decide 를 끄고 같은 질문 → 3초 안에 "확인 못 함" → 허락 → 저장됨.
+5. moai_decide 를 끄고 같은 질문 → 8초 안에 "확인 못 함" → 허락 → 저장됨.
 6. `deepagent web` 에서 4를 반복해 배지 확인.
 7. `python tests/eval/measure_grade_check.py --server http://127.0.0.1:9100` → SC 표.
 
@@ -142,7 +142,7 @@ decision = self.approver(name, args, reason, note=note)     # note 를 못 받�
 | 위험 | 대책 |
 |---|---|
 | 판정이 틀려 사용자가 등급을 믿고 잘못 저장 | 카드 문구를 "예상 등급"으로, 1단계는 경고만. 보고서에 moai_decide 정확도 출처를 적음 |
-| 공용 서버에 몰려 BUSY · 지연 | `total_timeout_sec` 3초 상한 + 실패해도 흐름 유지, doctor 에 지연 표시. 동시 4건 p95 1.31초 실측이 근거 |
+| 공용 서버에 몰려 BUSY · 지연 | `total_timeout_sec` 8초 상한 + 실패해도 흐름 유지, doctor 에 지연 표시. 동시 4건 p95 1.31초 실측이 근거 |
 | 본문이 회사 밖으로 나감 | 사내 주소 검사, 기본 꺼짐, moai_decide 원문 저장 기본 끔 확인 |
 | 기록에 기밀 낱말이 남음 | 근거 낱말은 `save_text` 일 때만, SC-004 grep 측정 |
 | approver 시그니처 변경으로 옛 시험 · 외부 approver 깨짐 | `note` 는 키워드 인자, 못 받는 함수는 빼고 부름(Phase 0-1) |

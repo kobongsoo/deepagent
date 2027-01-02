@@ -10,35 +10,49 @@
 # matcher = RecipeMatcher(config=config, embedder=embedder)
 # recipes = await matcher.find('카카오톡으로 홍길동에게 늦는다고 보내줘')      # [Recipe, …] (3개까지, 없으면 [])
 #----------------------------------------------------------------------
+import asyncio
 import math
 import re
+import time
 
 from da_core import PortError
 
 from .index_file import update_index
 from .store import Recipe, list_recipes
 
-__all__ = ["RecipeMatcher"]
+__all__ = ["QuickEmbedder", "RecipeMatcher"]
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 MAX_FOUND = 3
 MAX_QUESTION_CHARS = 1000
+EMBED_REST_SEC = 60                           # 못 붙었으면 이만큼은 다시 묻지 않음 => 보낼 때마다 5초씩 기다리지 않게
+EMBED_WAIT_SEC = 5                            # [bong][2027-01-01] 임베딩 서버가 끊겼을 때 보내기가 몇 분씩 멈추지 않게 (US14)
 MIN_SCORE = 0.42                              # 이름 · 설명과의 뜻 점수 문턱 (질문 63개로 정함)
 MIN_EXAMPLE_SCORE = 0.6                       # 부르는 말과의 뜻 점수 문턱
 MIN_SAME_CHARS = 3                            # 레시피 이름과 이어서 겹치는 글자 수
+PICTURE_WORDS = re.compile(r"그림|이미지|삽화|일러스트|그려")      # [bong][2027-01-01] 그림을 만드는 레시피는 이 말이 있을 때만 (DA-045)
+PICTURE_TEMPLATE = re.compile(r"(?:그림|이미지|삽화|일러스트)\s*(?:\d+\s*번?\s*)?(?:템플릿|탬플릿|템플렛|양식|서식)")          # [bong][2027-01-01] '일러스트 1번 템플릿' 은 템플릿 이름 => 그려 달라는 말이 아님 (US14)
+NO_PICTURE = re.compile(r"(?:그림|이미지|삽화|일러스트)\S*\s*(?:넣지|그리지|만들지|쓰지|빼|없이|말고|필요\s*없)")          # [bong][2027-01-01] '그림은 넣지 마' => 그림을 그리는 레시피가 아님 (DA-010 US6)
+AUDIO_MAKER = "create_audio"                  # [bong][2027-01-02] 음성 만들기 도구 (DA-049)
+# 음성을 만들어 달라는 말만 => '이 음성으로 회의록 만들어줘' 는 음성을 읽는 쪽 (DA-047)
+AUDIO_WORDS = re.compile(r"(?:음성|소리|목소리|오디오|녹음|mp3|m4a)\s*(?:파일|본|자료|버전)?\s*(?:으로|로)?\s*(?:좀\s*)?(?:\S+\s*분\S*\s*)?(?:만들|저장|바꿔|변환|읽어|들려|요약|뽑아|내\s?줘|해\s?줘|부탁)|읽어\s*(?:줘|주세요|줄래|달라)|낭독", re.IGNORECASE)
+AUDIO_SOURCE = re.compile(r"(?:이|그|저|붙인|첨부한?|올린|회의)\s*(?:음성|녹음|오디오)|(?:음성|녹음|오디오)\s*(?:파일)?\s*(?:을|를|에서|내용)|(?:회의록|보고서|문서|녹취록|글|텍스트)(?:을|를)?\s*(?:으로|로)?\s*(?:작성|만들|정리|써)", re.IGNORECASE)
+IMAGE_MAKER = "create_image"                  # [bong][2027-01-01] 그림 만들기 도구 (DA-045)
 READ_TOOLS = {"search_docs", "get_document", "read_document", "find_media"}
 NAME_NOISE = re.compile(r"초안|작성|문서|보고서|확인|쓰기")            # 레시피 이름에 흔히 붙는 말 => 이것만 겹치면 같은 이름이 아님
 
-# 말투 규칙
+# 말투 규칙 ([bong][2027-01-01] SAVE_WORDS 에 "그려 줘" 를 더함, DA-045)
 ORDER_END = r"(?:줘|주세요|줄래|주라|달라|부탁\S*|바랍니다|바람|하자|해라)"
-ORDER_WORDS = re.compile(ORDER_END + r"(?=$|[\s.,!?~])|작성(?:해|하기)?\s*[.!]?$")
+ORDER_WORDS = re.compile(ORDER_END + r"(?=$|[\s.,!?~])|작성(?:해|하기)?\s*[.!]?$|(?:템플릿|탬플릿|템플렛)(?:으로|에)\s*[.!]?$")          # [bong][2027-01-01] '경조사 규정을 ○○ 템플릿으로' (US14)
 TELL_WORDS = re.compile(r"(?:알려|보여|가르쳐|설명해|말해|비교해|답해|계산해|찾아봐)\s*(?:줘|주세요|줄래|주라|달라)")      # 답을 달라는 말 => 일을 시키는 말이 아님
 PASS_WORDS = re.compile(r"[다라냐자]고\s*(?:알려|말해)")                                           # '늦는다고 알려줘' 는 전하라는 말
-SAVE_WORDS = re.compile(r"저장|파일로|한글로|워드로|파워포인트로|피피티로|[Pp][Pp][Tt]로|문서로|작성|(?:초안|기안)\s*(?:해|부탁)|(?:만들어|써|적어|채워|꾸며)\s*(?:줘|주세요|달라|줄래|주라|줄\s*수)")
-ASKING_HOW = re.compile(r"작성\s*(?:방법|법|요령|기준)|어떻게|어디(?:에|서)|언제|누가|(?:파일|문서|양식|서식|템플릿)\S*\s*(?:찾아|어디)")
+SAVE_WORDS = re.compile(r"저장|파일로|한글로|워드로|파워포인트로|피피티로|[Pp][Pp][Tt]로|문서로|작성|(?:초안|기안)\s*(?:해|부탁)|(?:만들어|써|적어|채워|꾸며|그려)\s*(?:줘|주세요|달라|줄래|주라|줄\s*수)"
+                        r"|(?:템플릿|탬플릿|템플렛|양식|서식)(?:으로|에|대로)")          # [bong][2027-01-01] '○○ 템플릿으로 해줘' (US14)
+ASKING_HOW = re.compile(r"작성\s*(?:방법|법|요령|기준)|어떻게|어디(?:에|서)|언제|누가|(?:파일|문서|양식|서식|템플릿)\S*\s*(?:찾아(?!서)|어디)")          # [bong][2027-01-01] '템플릿은 알아서 찾아서 만들어줘' 는 시키는 말 (US14)
 CHANGE_WORDS = ["요약", "번역"]                # 있는 글을 바꾸는 말 => 레시피에도 그 말이 적혀 있을 때만
+CALLED_RECIPE = re.compile(r"\s*레시피\s*(?:로|를\s*(?:써|돌려|실행))")          # [bong][2027-01-01] 이름을 부르는 말 (US15)
 NOT_FOR_RECIPE = re.compile(r"^\s*/|레시피")   # 명령, 레시피 자체에 관한 말
 
 
@@ -76,6 +90,26 @@ def _cosine(first:list, second:list)->float:
     return 0.0 if size == 0 else sum(one * other for one, other in zip(first, second)) / size
 
 
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 오래 기다리지 않는 임베딩 (DA-044 US14) => 레시피 · 템플릿 찾기가 하나를 함께 씀
+# - 정한 시간 안에 답이 없거나 붙지 못하면 PortError, 그 뒤 1분은 묻지 않고 바로 PortError
+#----------------------------------------------------------------------
+class QuickEmbedder:
+
+    def __init__(self, embedder):
+        self.embedder = embedder
+        self.rest_until = 0.0
+
+    async def embed(self, texts:list[str])->list[list[float]]:
+        if time.monotonic() < self.rest_until:
+            raise PortError("embed", "조금 전에 붙지 못해 잠시 쉼")
+        try:
+            return await asyncio.wait_for(self.embedder.embed(texts), timeout=EMBED_WAIT_SEC)
+        except (PortError, TimeoutError):
+            self.rest_until = time.monotonic() + EMBED_REST_SEC
+            raise PortError("embed", "제때 답하지 않음") from None
+
+
 class RecipeMatcher:
 
     # -in : embedder = 임베딩 (embed(글 목록) → 벡터 목록). None 이면 글자만 봄
@@ -111,6 +145,10 @@ class RecipeMatcher:
     #------------------------------------------------------------------
     async def find(self, text:str)->list[Recipe]:
         text = text.strip()[:MAX_QUESTION_CHARS]
+        # [bong][2027-01-01] '숙박비확인 레시피로 해줘' => 이름을 부른 그 레시피만 (고르는 칸을 없앴으므로, US15)
+        called = CALLED_RECIPE.search(text)
+        if called is not None:
+            return [recipe for recipe in list_recipes(self.config) if re.sub(r"\s", "", text[:called.start()]).endswith(re.sub(r"\s", "", recipe.name))][:1]
         if text == "" or NOT_FOR_RECIPE.search(text) is not None:
             return []
         recipes = list_recipes(self.config)
@@ -128,7 +166,16 @@ class RecipeMatcher:
             is_saver = not is_outside and not is_reader
             own_words = " ".join([recipe.name, recipe.description] + recipe.examples)
             is_other_change = any(word in text and word not in own_words for word in CHANGE_WORDS)
-            if recipe.error != "" or is_other_change or (not is_reader and not is_order) or (is_saver and not is_saving):
+            if AUDIO_MAKER in recipe.allowed_tools and "audio" not in self.config["tools"]["enabled"]:
+                continue                                # [bong][2027-01-02] 음성 도구를 끈 곳에서는 권하지 않음 (DA-049)
+            is_audio = AUDIO_MAKER in recipe.allowed_tools
+            if is_audio and (AUDIO_WORDS.search(text) is None or AUDIO_SOURCE.search(text) is not None):
+                continue
+            if IMAGE_MAKER in recipe.allowed_tools and "image" not in self.config["tools"]["enabled"]:
+                continue                                # [bong][2027-01-01] 그림 도구를 끈 곳에서는 권하지 않음 => 눌러도 거절만 됨 (DA-045)
+            if IMAGE_MAKER in recipe.allowed_tools and PICTURE_WORDS.search(NO_PICTURE.sub(" ", PICTURE_TEMPLATE.sub(" ", text))) is None:
+                continue                                # [bong][2027-01-01] "발표자료 만들어줘" 만으로 그림발표자료를 함께 권하지 않음 (DA-045)
+            if recipe.error != "" or is_other_change or (not is_reader and not is_order) or (is_saver and not is_saving and not is_audio):          # [bong][2027-01-02] '읽어 줘' 도 음성을 만들어 달라는 말 (DA-049)
                 continue
             name_size = _same_run(name=NAME_NOISE.sub(" ", recipe.name), text=text)
             size = max([name_size if name_size >= MIN_SAME_CHARS else 0] + [_example_size(example=example, text=text) for example in recipe.examples])

@@ -159,7 +159,7 @@ async function runSearch(path, body, label) {
   searchTurn += 1;
   const turn = searchTurn;
   const box = $("find-results");
-  box.replaceChildren(make("p", "muted", "찾는 중…"));
+  showWaiting(box, "찾는 중");                                                  // [bong][2027-01-01] DA-010 FR-027
   const response = await api("POST", path, body);
   if (turn !== searchTurn) return;                                             // 그사이 새로 찾음
   previewUrls.forEach(function (url) { URL.revokeObjectURL(url); });
@@ -419,7 +419,9 @@ async function playAt(hit, startMs) {
   stopPlayer();
   evidenceBody.replaceChildren(make("div", "ev-title", hit.title));
   evidenceClose.hidden = false;
+  const work = startWork(evidenceBody, "재생을 준비하는 중");                      // [bong][2027-01-01] DA-010 FR-027
   const response = await api("POST", "/api/play", { doc_id: hit.doc_id });
+  work.stop();
   if (response.status !== 200) {
     evidenceBody.appendChild(make("div", "ev-note", (response.data.error || "재생할 수 없습니다") + "\n찾은 자리: " + clock(startMs)));
     showHitText(hit, startMs);
@@ -555,11 +557,15 @@ views.find.addEventListener("drop", function (event) {
   if (file && canUpload) uploadFile(file);
 });
 
-// 진행 줄 -in : ratio = 0 ~ 1 (모르면 null)
-function showProgress(text, ratio, onStop) {
+// 진행 줄 -in : ratio = 0 ~ 1 (모르면 null), startedAt = [bong][2027-01-01] 시작한 때 (Date.now() 값), note = 옆에 적을 말 (DA-010 FR-027)
+function showProgress(text, ratio, onStop, startedAt, note) {
   const box = $("file-state");
   box.hidden = false;
-  box.replaceChildren(make("span", "", text));
+  box.replaceChildren();
+  const notes = [];
+  if (note) notes.push(note);
+  if (ratio !== null) notes.push(Math.floor(ratio * 100) + "%");
+  startWork(box, text, { startedAt: startedAt }).note(notes.join(" · "));
   if (ratio !== null) {
     const bar = make("progress");
     bar.max = 1;
@@ -593,9 +599,12 @@ function uploadFile(file) {
   request.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
   request.setRequestHeader("Content-Type", "application/octet-stream");
   const stop = function () { request.abort(); };
-  showProgress(file.name + " 올리는 중", 0, stop);
+  const startedAt = Date.now();                                                // [bong][2027-01-01] DA-010 FR-027
+  showProgress(file.name + " 올리는 중", 0, stop, startedAt);
   request.upload.addEventListener("progress", function (event) {
-    if (event.lengthComputable) showProgress(file.name + " 올리는 중", event.loaded / event.total, stop);
+    if (!event.lengthComputable) return;
+    if (event.loaded < event.total) showProgress(file.name + " 올리는 중", event.loaded / event.total, stop, startedAt);
+    else showProgress("올린 파일을 확인하는 중", null, stop, startedAt);          // [bong][2027-01-01] DA-010 FR-027
   });
   request.addEventListener("load", function () {
     uploadRequest = null;
@@ -662,6 +671,8 @@ $("url-form").addEventListener("submit", async function (event) {
   const url = $("url-input").value.trim();
   if (url === "") return;
   dropPending();
+  fetchStartedAt = Date.now();
+  showProgress("주소에 접속하는 중", null, null, fetchStartedAt);
   const response = await api("POST", "/api/uploads/url", { url: url });
   if (response.status !== 202) {
     showFileError(response.data.error || "받지 못했습니다");
@@ -669,6 +680,8 @@ $("url-form").addEventListener("submit", async function (event) {
   }
   pollFetch();
 });
+
+let fetchStartedAt = 0;                 // [bong][2027-01-01] DA-010 FR-027
 
 async function pollFetch() {
   const response = await api("GET", "/api/uploads/url");
@@ -679,7 +692,7 @@ async function pollFetch() {
   const state = response.data.fetch;
   if (state.state === "running") {
     const ratio = state.size > 0 ? state.received / state.size : null;
-    showProgress((state.name || "파일") + " 받는 중 · " + sizeText(state.received), ratio, function () { api("POST", "/api/uploads/url/stop"); });
+    showProgress((state.name || "파일") + " 받는 중", ratio, function () { api("POST", "/api/uploads/url/stop"); }, fetchStartedAt, sizeText(state.received));
     setTimeout(pollFetch, POLL_MS);
   } else if (state.error) {
     showFileError(state.error);
@@ -719,8 +732,11 @@ function showJob(job, isFresh) {
   const stop = function () { api("POST", "/api/index/stop"); };
   if (job.state === "running") {
     const count = job.total > 0 ? job.current + "/" + job.total + " · " : "";
+    const startedAt = job.started_at * 1000;                                    // [bong][2027-01-01] DA-010 FR-027
     const text = count + job.line + (job.is_stopping ? " — 지금 파일까지만 하고 멈춥니다" : "");
-    box.appendChild(make("div", "job-line", text));
+    const line = make("div", "job-line");
+    box.appendChild(line);
+    startWork(line, job.kind === "upload" ? "준비하는 중" : "색인하는 중", { startedAt: startedAt }).note(text);
     if (job.total > 0) {
       const bar = make("progress");
       bar.max = job.total;
@@ -728,7 +744,7 @@ function showJob(job, isFresh) {
       box.appendChild(bar);
     }
     if (!job.is_stopping) box.appendChild(button("멈춤", "secondary", stop));
-    if (job.kind === "upload") showProgress(job.label + " · " + job.line, null, stop);
+    if (job.kind === "upload") showProgress(job.label + " 준비하는 중", null, stop, startedAt, job.line);
     return;
   }
 
@@ -973,9 +989,10 @@ async function toggleParse(doc, row, opener) {
 }
 
 async function loadParse(doc, box, offset) {
-  const waiting = make("p", "muted", "원본을 읽는 중…");
+  const waiting = make("p", "muted");
   waiting.setAttribute("aria-live", "polite");
   box.appendChild(waiting);
+  startWork(waiting, "원본을 읽는 중");                                         // [bong][2027-01-01] DA-010 FR-027
   const response = await api("GET", "/api/index/parse?doc_id=" + encodeURIComponent(doc.doc_id) + "&offset=" + offset + "&limit=50");
   waiting.remove();
   if (response.status !== 200) {

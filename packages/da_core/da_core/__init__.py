@@ -6,9 +6,11 @@ from .contracts import *
 from .degraded import *             # [bong][2026-12-25] 빠진 기능 → 화면 글
 from .errors import *
 from .grade import *                # [bong][2026-12-23] 저장 전 등급 검사 결과 → 화면 글 (DA-015)
+from .heavy_job import *            # [bong][2027-01-02] 그림 · 음성 모델을 한 번에 하나씩 (DA-045 · DA-049)
 from .hooks import *                # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .pathutil import *
 from .ports import *
+from .privacy import *              # [bong][2027-01-01] 개인정보 찾기 · 가리기 (DA-048)
 from .provenance import *           # [bong][2026-12-25] 저장할 이름의 출처 → 화면 글 (DA-023)
 from .runscope import *
 from .tempfiles import *

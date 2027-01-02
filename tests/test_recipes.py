@@ -551,3 +551,11 @@ def test_record_and_history(tmp_path):
     assert rows[0]["tool_calls"][0]["reason"] == "not_in_recipe" and "reason" not in rows[0]["tool_calls"][1]
     assert "레시피 확인 abc" in format_run(row=rows[0], uses=[]) and "레시피에 없는 도구라 실행 안 함" in format_run(row=rows[0], uses=[])
     assert "bash✗레시피밖" in format_list(rows)
+
+
+# [bong][2027-01-01] 문서도 마찬가지 => 저장에 실패했는데 저장했다고 하면 알림 (DA-009 US14)
+async def test_false_saved_document_is_corrected(setup):
+    answer = AIMessage(content="저장했습니다")
+    result = await setup.agent(call("create_document", file_name="a.pptx", content="# 가\n\n## 나\n![](없는그림.png)"), answer).ask("저장해 줘")
+    assert result.answer.endswith("문서는 저장되지 않았습니다.")
+    assert (await setup.agent(call("create_document", file_name="b.md", content="글"), answer).ask("저장해 줘")).answer == "저장했습니다"

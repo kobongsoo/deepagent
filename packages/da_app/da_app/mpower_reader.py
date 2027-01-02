@@ -148,6 +148,13 @@ class ConnectorReader:
     # -in : folder = '내 폴더/보고서', name = '정리.docx', data = 파일 내용
     # -out: text:str = 모델이 읽을 글
     #------------------------------------------------------------------
+    # [bong][2027-01-01] 차트 · 그림 · 도식이 든 파일을 받는 커넥터인지 (DA-009 US17) => 모르면 False, 까닭은 저장할 때 알림
+    async def takes_pictures(self)->bool:
+        try:
+            return self.link.has_key() and await _run_in_thread(self.link.takes_pictures)
+        except LinkError:
+            return False
+
     async def save_new(self, folder:str, name:str, data:bytes)->str:
         if not self.link.has_key():
             return NOT_CONNECTED.replace("문서 내용을 지어내지 말고", "저장했다고 말하지 말고")

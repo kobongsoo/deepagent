@@ -47,7 +47,7 @@ moai_decide 서버가 꺼져 있으면:
 **Acceptance Scenarios**:
 1. **Given** `[guard.classify].enabled = true` 이고 moai_decide 서버가 정상, **When** `create_document` 승인을 물을 때, **Then** 카드에 "예상 등급: <C|S|O> (확률 …) — 근거: …" 한 줄이 파일 정보 아래에 보인다.
 2. **Given** 같은 조건, **When** `mpower_save` 승인을 물을 때, **Then** 같은 줄이 보인다(.hwpx · .xlsx · .docx 모두 Markdown 본문 기준으로 검사).
-3. **Given** moai_decide 서버가 꺼져 있음, **When** 승인을 물을 때, **Then** 전체 시간 상한(`total_timeout_sec`, 기본 3초) 안에 "예상 등급: 확인 못 함 (이유)"이 보이고 승인 질문은 평소처럼 나온다.
+3. **Given** moai_decide 서버가 꺼져 있음, **When** 승인을 물을 때, **Then** 전체 시간 상한(`total_timeout_sec`, 기본 8초) 안에 "예상 등급: 확인 못 함 (이유)"이 보이고 승인 질문은 평소처럼 나온다.
 4. **Given** `enabled = false`(기본), **When** 승인을 물을 때, **Then** 지금과 똑같다(등급 줄 없음, 서버 호출 없음).
 
 ### User Story 2 — 웹 승인 버튼과 실행 기록에도 같은 등급 (Priority: P2)
@@ -78,7 +78,7 @@ moai_decide 서버가 꺼져 있으면:
 - 본문이 비었거나 공백뿐: 서버를 부르지 않고 등급 줄을 "검사할 글 없음"으로.
 - 본문이 `chunk_chars × max_chunks` 보다 김: 앞에서부터 `max_chunks` 조각만 보내고 "앞 6,000자만 검사(전체 18,400자)"처럼 적는다. 조각 하나라도 C 면 C.
 - 본문이 20,000자를 넘음: 조각으로 나눠 보내므로 `TEXT_TOO_LONG` 은 나지 않는다.
-- 서버가 `BUSY`(503) · `MODEL_TIMEOUT` · 401(API 키 틀림): 다시 시도하지 않고 "확인 못 함(서버 바쁨 · 키 틀림 …)". 이미 받은 조각 결과가 있으면 "일부만 검사"로 그 결과를 보인다.
+- 서버가 `BUSY`(503) · `MODEL_TIMEOUT` · 401(API 키 틀림): `BUSY` · `MODEL_TIMEOUT`이면 글 하나에 한 번만 더 묻고(2027-01-01 — 쉬던 모델의 첫 답이 3.3초로 서버 제한 3초를 넘었고, 깨어난 뒤에는 0.5초였음), 그래도 안 되거나 다른 오류면 "확인 못 함(서버 바쁨 · 키 틀림 …)". 이미 받은 조각 결과가 있으면 "일부만 검사"로 그 결과를 보인다.
 - 서버 주소가 사내 주소가 아님: 본문이 회사 밖으로 나가면 안 되므로 기능을 켜지 않고 doctor 가 오류로 알린다.
 - 같은 본문을 다시 저장(거절 뒤 재시도): moai_decide 캐시가 받아 0ms 에 가깝다. deepagent 는 따로 캐시하지 않는다.
 - 하위 에이전트 · 예약 실행(DA-011): 쓰기 도구가 없거나 approver 가 없어 승인을 묻지 않으므로 검사도 하지 않는다.
@@ -91,8 +91,9 @@ moai_decide 서버가 꺼져 있으면:
 - **FR-001**: `[guard.classify].enabled = true` 일 때, 승인이 필요한 도구 중 본문 인자를 밝힌 도구(`ToolSpec.review_arg`, 1단계: `create_document` · `mpower_save` 의 `content`)는 승인을 묻기 직전에 본문을 moai_decide `POST /classify/text` 로 판정해야 한다.
 - **FR-002**: 판정 결과(등급 C/S/O, 확률, 근거 낱말 최대 5개, 검사한 글자 수 / 전체 글자 수, 걸린 시간)를 터미널 승인 카드와 웹 승인 카드에 보여야 한다.
 - **FR-003**: 본문은 `chunk_chars`(기본 1,500) 이하 조각으로 문단 경계에서 나누어 앞에서부터 `max_chunks`(기본 4)까지 차례로 보내고, 가장 높은 등급(C > S > O)을 결과로 삼아야 한다. 검사하지 못한 뒤쪽이 있으면 그 사실을 카드에 적어야 한다.
-- **FR-004**: 서버 연결 실패 · 시간 초과(`total_timeout_sec`, 기본 3초) · 오류 응답이면 "확인 못 함"과 짧은 이유를 보이고, 승인 질문은 평소대로 진행해야 한다. 이 기능 때문에 저장이 막히거나 실행이 오류로 끝나면 안 된다.
+- **FR-004**: 서버 연결 실패 · 시간 초과(`total_timeout_sec`, 기본 8초) · 오류 응답이면 "확인 못 함"과 짧은 이유를 보이고, 승인 질문은 평소대로 진행해야 한다. 이 기능 때문에 저장이 막히거나 실행이 오류로 끝나면 안 된다.
 - **FR-005**: 판정 등급이 `warn_grades`(기본 `["C"]`)에 들면 경고 문구를 붙여야 한다. 1단계는 거부하지 않는다(`on_higher = "warn"` 만).
+  (2027-01-01 더함: 그림 만들기만 공개(O) 등급이면 승인을 묻지 않게 켤 수 있다. [DA-045](../DA-045-image-recipe/spec.md) FR-021)
 - **FR-006**: 실행 기록의 그 도구 호출(허락 · 거절 모두)에 `grade`(C/S/O/unknown/skipped) · `grade_confidence` · `grade_checked_chars` 를 남겨야 하고, `deepagent history` 에 보여야 한다. 본문과 근거 낱말은 `[trace].save_text = true` 일 때만 남긴다.
 - **FR-007**: moai_decide 주소는 `config.local.toml` 에, API 키는 `env:` 로만 둔다. 사내 주소가 아니면 기능을 켜지 않아야 한다.
 - **FR-008**: `enabled = false`(기본)이면 지금 동작과 기록 형식이 바뀌지 않아야 한다(기록에는 `grade` 칸을 쓰지 않음).

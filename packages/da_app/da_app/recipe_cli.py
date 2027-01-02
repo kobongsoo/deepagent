@@ -50,7 +50,8 @@ def format_recipes(config:dict)->str:
 
 # 실행하기 전에 보일 줄 => 어느 파일의 어느 판인지까지 (남이 둔 파일을 모르고 돌리지 않게)
 def recipe_line(recipe)->str:
-    return f'레시피 {recipe.name} — 쓸 수 있는 도구: {" · ".join(recipe.allowed_tools)}\n  파일: {recipe.path} (지문 {recipe.sha})'
+    extra = f' (있으면: {" · ".join(recipe.optional_tools)})' if len(recipe.optional_tools) > 0 else ""      # [bong][2027-01-01] DA-045 US6
+    return f'레시피 {recipe.name} — 쓸 수 있는 도구: {" · ".join(recipe.allowed_tools)}{extra}\n  파일: {recipe.path} (지문 {recipe.sha})'
 
 
 #----------------------------------------------------------------------

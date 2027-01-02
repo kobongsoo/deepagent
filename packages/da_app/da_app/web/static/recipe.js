@@ -245,6 +245,20 @@ function showStage(stage) {
   if (stage === "saved") $("maker-saved").scrollIntoView({ block: "start" });
 }
 
+// [bong][2027-01-01] 지금 하는 일 · 이 일을 한 시간 · 전체 시간 (DA-010 FR-027) => 0.5초마다 상태를 받으므로 같은 줄을 이어 씀
+let makerWork = null;
+
+function drawDoing(data) {
+  if (!data.is_busy) {
+    if (makerWork !== null) makerWork.stop();
+    makerWork = null;
+    return;
+  }
+  const doing = ((data.is_quick ? quickDoing(data) : data.doing) || "하는 중").replace(/…$/, "");
+  if (makerWork === null) makerWork = startWork($("maker-doing"), doing, { hasTotal: true, isMidway: true, startedAt: Date.now() - data.elapsed_sec * 1000 });
+  else makerWork.change(doing);
+}
+
 function showMaker(data) {
   const before = makerState;
   makerState = data;
@@ -257,9 +271,8 @@ function showMaker(data) {
   say($("maker-note"), data.note);
   drawMode(data);
   const isQuick = isQuickView(data);
-  const doing = (data.is_quick ? quickDoing(data) : data.doing) + (data.is_busy && data.elapsed_sec > 0 ? " · " + secondsText(data.elapsed_sec) : "");
   $("maker-doing-row").hidden = !data.is_busy;
-  $("maker-doing").textContent = doing !== "" ? doing : "하는 중";
+  drawDoing(data);
   say($("maker-problem"), data.error, true);
 
   $("maker-start-box").hidden = !isStart;
@@ -367,7 +380,7 @@ async function uploadTemplate(file) {
     say($("maker-error"), "파일이 너무 큽니다 (상한 " + limit + "MB)", true);
     return;
   }
-  say($("template-reading"), file.name + " 을(를) 읽는 중…");
+  showWaiting($("template-reading"), file.name + " 을(를) 읽는 중");      // [bong][2027-01-01] DA-010 FR-027
   let response = null;
   let data = {};
   try {
@@ -394,7 +407,7 @@ $("template-input").addEventListener("change", function () {
 async function readPath(name) {
   const path = $("template-path-text").value.trim();
   if (path === "") return;
-  say($("template-reading"), "읽는 중…");
+  showWaiting($("template-reading"), "읽는 중");         // [bong][2027-01-01] DA-010 FR-027
   const data = await sendMaker("/template/path", name === "" ? { path: path } : { path: path, name: name });
   say($("template-reading"), "");
   const box = $("template-names");
@@ -868,7 +881,7 @@ $("maker-use").addEventListener("click", async function () {              // 채
   const name = makerState.draft.name;
   showTab("chat");
   await loadRecipes();
-  recipeBox.value = name;
+  chosenRecipe = name;
   showRecipeChoice();
   questionBox.focus();
 });

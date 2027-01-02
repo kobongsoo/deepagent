@@ -82,8 +82,12 @@ async function addPictures(files) {
   if (files.length === 0 || isUploading) return;
   isUploading = true;
   say($("compare-error"), "");
+  const work = showWaiting($("compare-progress"), "그림을 넣는 중");               // [bong][2027-01-01] DA-010 FR-027
+  let fileCount = 0;
   try {
     for (const file of files) {
+      fileCount += 1;
+      work.note(files.length + "장 가운데 " + fileCount + "번째");
       const response = await fetch("/api/compare/images", { method: "POST", headers: { "X-DA-Token": TOKEN }, body: file });
       let data = {};
       try { data = await response.json(); } catch (e) { data = {}; }
@@ -146,7 +150,12 @@ function drawPictures(data) {
 function drawProgress(data) {
   let text = "";
   if (data.state === "reading") {
-    text = data.read_images + "장 가운데 " + data.reading_image + "번째 그림을 읽는 중 · 상품 " + data.products.length + "개 · " + Math.round(data.elapsed_sec) + "초";
+    // [bong][2027-01-01] DA-010 FR-027
+    const startedAt = Date.now() - data.elapsed_sec * 1000;
+    const work = showWaiting($("compare-progress"), "그림을 읽는 중", startedAt);
+    work.note(data.read_images + "장 가운데 " + data.reading_image + "번째 · 상품 " + data.products.length + "개");
+    say($("compare-message"), data.message);
+    return;
   } else if (data.state === "done" || data.state === "stopped") {
     text = "그림 " + data.read_images + "장에서 상품 " + data.products.length + "개를 읽었습니다 (" + Math.round(data.elapsed_sec) + "초)";
   }

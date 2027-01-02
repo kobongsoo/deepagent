@@ -19,7 +19,8 @@
     "json": {
       "request": "EXAMPLE-SAVE-1",
       "path": "/내 폴더/출장비_정리.md",
-      "url": "http://127.0.0.1:47615/save?request=EXAMPLE-SAVE-1"
+      "url": "http://127.0.0.1:47615/save?request=EXAMPLE-SAVE-1",
+      "confirm": true
     }
   }
 }

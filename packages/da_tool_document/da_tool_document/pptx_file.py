@@ -29,9 +29,12 @@ from pptx.opc.constants import RELATIONSHIP_TYPE
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Pt
 
+from .check_marks import mark_pptx_runs       # [bong][2027-01-01] DA-046
 from .md_blocks import Heading, ListItem, Table, parse_markdown, split_bold
 from .office_parts import xml_text
-from .pptx_extras import Chart, Picture, PictureFinder, find_extras, load_picture
+from .diagram import Diagram
+from .pptx_diagram import diagram_height, draw_diagram
+from .pptx_extras import AI_MADE_TEXT, Chart, Picture, PictureFinder, find_extras, load_picture
 
 __all__ = ["markdown_to_pptx"]
 
@@ -202,7 +205,7 @@ def _split_sections(text:str)->tuple[str, list, list]:
             sections.append(_Section(title=_plain(split_bold(block.text))))
             continue
         parts = sections[-1].parts
-        if isinstance(block, (Table, Chart, Picture)):
+        if isinstance(block, (Table, Chart, Picture, Diagram)):
             parts.append(block)
         elif len(parts) > 0 and isinstance(parts[-1], list):
             parts[-1].extend(_rows_of(block))
@@ -394,6 +397,8 @@ def _lay_out(section:_Section, space:_Space, load)->list:
                 pages.add_table(rows=part.rows, has_header=getattr(part, "has_header", True))
             elif isinstance(part, Chart):
                 pages.add_block(content=part, kind="chart", ideal=most)
+            elif isinstance(part, Diagram):                 # [bong][2027-01-01] DA-009 US10
+                pages.add_block(content=part, kind="diagram", ideal=min(space.height, diagram_height(part, width=space.width)))
             elif isinstance(part, Picture):
                 data = load(part)
                 pages.add_block(content=(part, data), kind="picture", ideal=min(most, _picture_height(picture=part, data=data, space=space)))
@@ -606,6 +611,7 @@ class _PptxWriter:
             labels = plot.data_labels
             labels.show_value = True
             labels.font.size, labels.font.color.rgb = Pt(CHART_SIZE - 2), INK
+            labels.number_format = formats[0]                                   # [bong][2027-01-01] 비워 두면 규격에 어긋난 차트가 됨 (DA-009 US12)
             labels.number_format_is_linked = True
             labels.position = XL_LABEL_POSITION.ABOVE if chart.kind == "선" else XL_LABEL_POSITION.OUTSIDE_END
 
@@ -617,7 +623,10 @@ class _PptxWriter:
         shown_height = shown_width * data.height / data.width
         shape = slide.shapes.add_picture(io.BytesIO(data.data), Pt(self.space.left + (self.space.width - shown_width) / 2), Pt(top), Pt(shown_width), Pt(shown_height))
         shape.name = f'그림: {picture.name}'
-        shape._element.nvPicPr.cNvPr.set("descr", picture.description or picture.name)
+        alt_text = picture.description or picture.name
+        if data.is_ai_made:                                     # [bong][2027-01-01] 넣을 때 파일 정보가 지워지므로 여기에도 표시 (DA-045 FR-018)
+            alt_text = f'{AI_MADE_TEXT} — {alt_text}'
+        shape._element.nvPicPr.cNvPr.set("descr", alt_text)
         if caption > 0:
             box = self._text_shape(slide, is_first=False)
             self._place(box, self.space.left, top + shown_height + 2, self.space.width, caption - 2)
@@ -684,6 +693,8 @@ class _PptxWriter:
                 self._add_table(slide, piece=piece, top=top, has_header=has_header)
             elif piece.kind == "chart":
                 self._add_chart(slide, chart=piece.content, top=top, height=piece.height)
+            elif piece.kind == "diagram":                   # [bong][2027-01-01] DA-009 US10
+                draw_diagram(slide, piece.content, left=self.space.left, top=top, width=self.space.width, height=piece.height, color=self.header_color)
             elif piece.kind == "picture":
                 self._add_picture(slide, picture=piece.content[0], data=piece.content[1], top=top, height=piece.height)
             else:
@@ -708,19 +719,25 @@ class _PptxWriter:
 #----------------------------------------------------------------------
 # Markdown 글 → 파워포인트 파일 내용
 # -in : text = '# 안내\n## 일정\n- 첫째'
-# -option : finder = 넣어도 되는 그림 찾기 (default=None → 그림을 넣을 수 없음)
+# -option : finder = 넣어도 되는 그림 찾기 (default=None → 그림을 넣을 수 없고 단순한 모양)
 # -option : design = PptxDesign (default=None → 기본 모양, pptx_design.py)
 # -out: data:bytes = .pptx 파일 내용 (넣을 수 없는 글자면 ValueError, 틀린 차트 · 없는 그림이면 ContentError)
 #----------------------------------------------------------------------
 def markdown_to_pptx(text:str, finder:PictureFinder | None=None, design=None)->bytes:
+    is_plain = finder is None                               # [bong][2027-01-01] 낮은 판 커넥터로 보내는 저장 (DA-009 US12 · US17)
     if finder is None:
         finder = PictureFinder(pictures={}, folders=[])
     if design is not None:
         from .pptx_design import DesignWriter               # 서로 불러 쓰므로 여기서
         writer = DesignWriter(finder=finder, design=design)
-    else:
+    elif is_plain:                                          # [bong][2027-01-01] 커넥터는 색 바탕 위의 흰 글 · 겹친 글을 '숨긴 글' 로 보고 거절함 => 예전의 단순한 모양
         writer = _PptxWriter(finder=finder)
+    else:
+        from .pptx_deck import DeckWriter                   # [bong][2027-01-01] 새 기본 디자인 (DA-009 US12)
+        writer = DeckWriter(finder=finder)
     writer.write(text=text)
+    for slide in writer.show.slides:                        # [bong][2027-01-01] [확인 필요] 를 눈에 띄게, 낮은 판 커넥터로 갈 것은 굵게만 (DA-046)
+        mark_pptx_runs(slide._element, has_color=not is_plain)
     buffer = io.BytesIO()
     writer.show.save(buffer)
     return buffer.getvalue()

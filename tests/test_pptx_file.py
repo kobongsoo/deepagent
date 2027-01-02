@@ -18,13 +18,18 @@ from da_app.recipes.run_template import WANTS_SLIDES
 from da_app.registry import load_blocks
 from da_tool_document.md_blocks import Table, parse_markdown
 from da_tool_document.office_writer import write_file
+from da_tool_document.pptx_extras import PictureFinder
 from da_tool_document.pptx_file import markdown_to_pptx
 
 SAMPLES = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "office", "*.md")))
 
 
-def slides_of(text):
-    return list(Presentation(io.BytesIO(markdown_to_pptx(text=text))).slides)
+# [bong][2027-01-01] 새 기본 디자인으로 만듦. finder=None 은 문서중앙화로 보내는 단순한 모양 (DA-009 US12)
+NO_PICTURES = PictureFinder(pictures={}, folders=[])
+
+
+def slides_of(text, finder=NO_PICTURES):
+    return list(Presentation(io.BytesIO(markdown_to_pptx(text=text, finder=finder))).slides)
 
 
 def title_of(slide):
@@ -37,26 +42,28 @@ def text_of(slide):
     for shape in slide.shapes:
         if shape.has_table:
             texts.extend(cell.text_frame.text for row in shape.table.rows for cell in row.cells)
-        elif "Slide Number" not in shape.name:
+        elif shape.has_text_frame and "Slide Number" not in shape.name and "꾸밈" not in shape.name:       # [bong][2027-01-01] 아이콘 · 바닥글은 뺌 (DA-009 US12)
             texts.append(shape.text_frame.text)
     return "\n".join(texts)
 
 
 def letters(text):
-    return re.sub(r"[\s*#|•\-]", "", text)
+    return re.sub(r"[\s*#|•\-:：]", "", text)         # [bong][2027-01-01] '상담: 설명' 은 제목과 설명으로 나뉨
 
 
 # 도형이 화면 안에 있고 서로 겹치지 않는지
-def check_places(text):
-    show = Presentation(io.BytesIO(markdown_to_pptx(text=text)))
+def check_places(text, finder=NO_PICTURES):
+    show = Presentation(io.BytesIO(markdown_to_pptx(text=text, finder=finder)))
     for slide in show.slides:
         ids = [shape.shape_id for shape in slide.shapes]
         assert len(ids) == len(set(ids))
-        bottom = 0
-        for shape in sorted((one for one in slide.shapes if "Slide Number" not in one.name), key=lambda one: one.top):
-            assert shape.left >= 0 and shape.left + shape.width <= show.slide_width
-            assert shape.top >= bottom and shape.top + shape.height <= show.slide_height
-            bottom = shape.top + shape.height
+        # [bong][2027-01-01] 카드가 옆으로도 놓이므로 둘씩 견줌. 꾸밈(아이콘 · 강조선)과 카드 안의 번호는 겹쳐도 됨 (DA-009 US12)
+        shapes = [one for one in slide.shapes if "Slide Number" not in one.name and not one.name.startswith(("꾸밈", "번호", "도식 화살표", "Connector", "Elbow"))]
+        for index, one in enumerate(shapes):
+            assert one.left >= 0 and one.left + one.width <= show.slide_width and one.top >= 0 and one.top + one.height <= show.slide_height
+            for other in shapes[index + 1:]:
+                assert (one.left + one.width <= other.left + 2 or other.left + other.width <= one.left + 2
+                        or one.top + one.height <= other.top + 2 or other.top + other.height <= one.top + 2), (one.name, other.name)
 
 
 def test_cover_and_one_slide_per_heading():
@@ -73,7 +80,7 @@ def test_without_cover():
 
 def test_short_items_become_one_table():
     slides = slides_of("# 보고\n\n## 교육명\n신입 교육\n\n## 장소\n[확인 필요]\n\n## 강사\n**홍길동**\n\n## 내용\n- 하나\n- 둘")
-    assert [title_of(slide) for slide in slides] == ["보고", "보고", "내용"]
+    assert [title_of(slide) for slide in slides] == ["보고", "보고", "내용", "감사합니다"]          # [bong][2027-01-01] 끝에 인사 장 (DA-009 US14)
     [table] = [shape.table for shape in slides[1].shapes if shape.has_table]
     assert [[cell.text_frame.text for cell in row.cells] for row in table.rows] == [["교육명", "신입 교육"], ["장소", "[확인 필요]"], ["강사", "홍길동"]]
 
@@ -92,12 +99,13 @@ def test_table_header_repeats():
 
 
 # 견본 글의 글자가 하나도 빠지지 않고 화면 안에 들어감
+@pytest.mark.parametrize("finder", [NO_PICTURES, None], ids=["새 디자인", "단순"])
 @pytest.mark.parametrize("path", SAMPLES, ids=os.path.basename)
-def test_samples_keep_all_text(path):
+def test_samples_keep_all_text(path, finder):
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    check_places(text)
-    shown = letters("\n".join(text_of(slide) for slide in slides_of(text)))
+    check_places(text, finder=finder)
+    shown = letters("\n".join(text_of(slide) for slide in slides_of(text, finder=finder)))
     for block in parse_markdown(text=text):
         parts = [cell for row in block.rows for cell in row] if isinstance(block, Table) else [line.text for line in getattr(block, "lines", [])] or [block.text]
         for part in parts:
@@ -106,8 +114,9 @@ def test_samples_keep_all_text(path):
 
 
 # 아주 긴 문단 · 칸 · 제목을 아무렇게나 섞어도 끝나고, 글자 수가 맞고, 화면을 넘지 않음
+@pytest.mark.parametrize("finder", [NO_PICTURES, None], ids=["새 디자인", "단순"])
 @pytest.mark.parametrize("seed", range(16))
-def test_random_documents(seed):
+def test_random_documents(seed, finder):
     rng = random.Random(seed)
 
     def words(count):
@@ -126,8 +135,8 @@ def test_random_documents(seed):
             rows = [[words(rng.choice([1, 1, 5, 20])) for _ in range(columns)] for _ in range(rng.randint(1, 12))]
             lines += ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * columns] + ["| " + " | ".join(row) + " |" for row in rows[1:]] + [""]
     text = "\n".join(lines)
-    check_places(text)
-    shown = letters("\n".join(text_of(slide) for slide in slides_of(text)))
+    check_places(text, finder=finder)
+    shown = letters("\n".join(text_of(slide) for slide in slides_of(text, finder=finder)))
     source = letters("\n".join(line for line in lines if not line.startswith("|---")))
     for letter in "가나다라마바사":                                 # 되풀이한 제목 · 머리줄 때문에 많을 수는 있어도 적으면 안 됨
         assert shown.count(letter) >= source.count(letter)

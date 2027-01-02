@@ -13,8 +13,11 @@ __all__ = ["make_grade_checker", "check_grade_server"]
 
 GRADES = ["C", "S", "O"]
 MAX_CHUNK_CHARS = 20000                 # 서버가 한 번에 받는 글자 수
-DEFAULT_SECTION = {"enabled": False, "base_url": "", "api_key": "", "chunk_chars": 1500, "max_chunks": 4, "total_timeout_sec": 3.0,
-                   "warn_grades": ["C"], "on_higher": "warn"}
+DEFAULT_SECTION = {"enabled": False, "base_url": "", "api_key": "", "chunk_chars": 1500, "max_chunks": 4, "total_timeout_sec": 8.0,
+                   "warn_grades": ["C"], "on_higher": "warn", "auto_approve": []}
+# [bong][2027-01-01] 공개(O) 등급이면 묻지 않고 진행해도 되는 도구 (DA-045 US7)
+# => 문서 저장 · 색인은 등급 말고 내용 · 대상이 맞는지도 사람이 봐야 하므로 적을 수 없음
+AUTO_APPROVE_TOOLS = ["create_image"]
 # doctor 가 연결을 볼 때 보내는 글 (문서 글을 쓰지 않음)
 TEST_TEXT = "deepagent 가 등급 서버 연결을 확인하는 글입니다."
 
@@ -57,6 +60,10 @@ def make_grade_checker(config:dict, max_chunks:int | None=None, total_timeout_se
     if not isinstance(warn_grades, list) or any(grade not in GRADES for grade in warn_grades):
         raise ConfigError(f'[guard.classify].warn_grades 에는 {" · ".join(GRADES)} 만 적을 수 있음:{warn_grades!r}')
 
+    auto_approve = section["auto_approve"]              # [bong][2027-01-01] DA-045 US7
+    if not isinstance(auto_approve, list) or any(name not in AUTO_APPROVE_TOOLS for name in auto_approve):
+        raise ConfigError(f'[guard.classify].auto_approve 에는 {" · ".join(AUTO_APPROVE_TOOLS)} 만 적을 수 있음:{auto_approve!r}')
+
     # 2) 주소 => 저장할 글이 그대로 가므로 회사 안이어야 함
     base_url = str(section["base_url"]).strip()
     if base_url == "":
@@ -65,7 +72,7 @@ def make_grade_checker(config:dict, max_chunks:int | None=None, total_timeout_se
         return UnavailableGradeChecker(reason="등급 서버 주소가 이 컴퓨터나 사내가 아니라 글을 보내지 않음")
 
     return MoaiGradeChecker(base_url=base_url, api_key=str(section["api_key"]), chunk_chars=chunk_chars, max_chunks=max_chunks,
-                            total_timeout_sec=float(timeout_sec), warn_grades=warn_grades)
+                            total_timeout_sec=float(timeout_sec), warn_grades=warn_grades, auto_approve=auto_approve)
 
 
 #----------------------------------------------------------------------
@@ -81,6 +88,8 @@ async def check_grade_server(config:dict, checker)->str:
     if note.grade == "unknown":
         raise ConfigError(f'켜져 있지만 확인 못 함 — {note.reason} (저장은 되지만 승인할 때 등급이 나오지 않음)')
     detail = f'켜짐 · {section["base_url"]} · 응답 {note.elapsed_ms / 1000:.1f}초 · 앞 {section["chunk_chars"] * section["max_chunks"]:,}자까지 검사'
+    if len(section["auto_approve"]) > 0:                # [bong][2027-01-01] DA-045 US7
+        detail += f' · 공개(O)면 묻지 않음: {", ".join(section["auto_approve"])}'
     if section["on_higher"] != "warn":
         detail += f' · 주의: on_higher = {section["on_higher"]!r} 는 아직 없음, 경고만 함 (warn)'
     return detail

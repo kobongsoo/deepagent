@@ -30,12 +30,16 @@ def _kind(recipe:Recipe)->str:
         return "웹 화면 채우기"
     if "create_document" in recipe.allowed_tools:
         return "문서 만들기"
+    if "create_image" in recipe.allowed_tools:          # [bong][2027-01-01] DA-045
+        return "그림 만들기"
+    if "create_audio" in recipe.allowed_tools:          # [bong][2027-01-02] DA-049
+        return "음성 만들기"
     return "찾아서 답하기"
 
 
 # -out: index.md 에 쓸 글
 def index_text(recipes:list[Recipe])->str:
-    lines = [MARK, "# 레시피 목록", "", "부르는 말은 레시피 폴더의 `SKILL.md` 머리말 `examples` 에 적는다. 채팅에서 비슷하게 말하면 그 레시피로 할지 묻는다.", "",
+    lines = [MARK, "# 레시피 목록", "", "부르는 말은 레시피 폴더의 `SKILL.md` 머리말 `examples` 에 적는다. 채팅에서 비슷하게 말하면 그 레시피를 찾아 쓴다.", "",
              "| 레시피 | 하는 일 | 종류 | 부르는 말 |", "|---|---|---|---|"]
     for recipe in recipes:
         description = recipe.description if recipe.error == "" else f"쓸 수 없음: {recipe.error}"

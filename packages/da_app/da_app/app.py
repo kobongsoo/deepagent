@@ -11,13 +11,15 @@
 import os
 from typing import Callable
 
-from da_adapters import (HookRunner, JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker,
+from da_adapters import (HookRunner, ImageModelChecker, JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker, UnavailableImageChecker,
                          SqliteFieldStore, UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker, VolumeStore,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
+from .audio_desk import AppAudioDesk              # [bong][2027-01-02] DA-049
+from .image_desk import AppImageDesk              # [bong][2027-01-01] DA-045
 from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, hooks_settings, media_settings, scan_settings, store_backend, uni_store_settings, volume_settings
 from .grade_setup import make_grade_checker
 from .parse_issues import ParseIssueBook
@@ -25,7 +27,7 @@ from .scan_record import RecordingScanner
 from .memory_file import load_memory, memory_settings, read_memory_file
 from .mpower_answer import IndexedReader
 from .mpower_reader import ConnectorReader
-from .mpower_setup import check_index_addresses, check_index_ready, check_text_stays_inside, index_mongo_uri
+from .mpower_setup import check_index_addresses, check_index_ready, check_text_stays_inside, index_mongo_uri, is_internal_address
 from .policy import arg_constraints
 from .registry import block_infos, load_blocks
 
@@ -111,6 +113,35 @@ def next_read_connection(read_connection:str, connection:str, tool_names:list[st
 def _write_file(name:str, text:str)->bytes:
     from da_tool_document.office_writer import write_file      # 저장할 때만 필요해 여기서 import
     return write_file(name=name, text=text)
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 차트 · 그림 · 도식까지 넣는 변환 만들기 (문서중앙화 저장용, DA-009 US17)
+# => 내 PC에 저장할 때(create_document)와 같은 그림 폴더 · 파워포인트 양식을 씀
+# -in : create = 설정 [tools.create] (레시피의 양식을 더한 사본일 수 있음), notify = 알림 함수
+# -out: 함수 (이름, Markdown 글) → 파일 내용
+#----------------------------------------------------------------------
+def _make_rich_writer(create:dict, notify:Callable[[str], None]):
+
+    def write_rich_file(name:str, text:str)->bytes:
+        from da_tool_document.create_block import _made_pictures   # 저장할 때만 필요해 여기서 import
+        from da_tool_document.office_writer import ContentError, write_file
+        from da_tool_document.pptx_extras import TURN_PICTURES, PictureFinder
+        # 1) 이 대화에 붙인 그림 · 방금 만든 그림 · 설정한 폴더의 그림만
+        finder = PictureFinder(pictures={**_made_pictures(), **TURN_PICTURES.get()}, folders=create.get("picture_dirs", []))
+        # 2) 파워포인트 양식 (못 쓰면 알리고 기본 디자인)
+        design = None
+        setting = create.get("pptx_design", "")
+        if setting != "" and name.lower().endswith(".pptx"):
+            from da_tool_document.pptx_design import open_design
+            values = {"file": setting} if isinstance(setting, str) else setting
+            try:
+                design = open_design(path=os.path.expanduser(values["file"]), body=values.get("body", 0))
+            except ContentError as e:
+                notify(f'[주의] 파워포인트 양식을 쓸 수 없어 기본 모양으로 만듭니다: {e}')
+        return write_file(name=name, text=text, finder=finder, design=design)
+
+    return write_rich_file
 
 
 class App:
@@ -248,6 +279,30 @@ class App:
                                 frames=look["frames"], max_side=look["max_side"], span_sec=look["around_sec"], timeout_sec=look["timeout_sec"])
 
     #------------------------------------------------------------------
+    # [bong][2027-01-02] 만든 음성을 되받아 적어 살펴보기 (DA-049 US3) => 주소가 사내인지는 config.py 가 이미 봄
+    # -out: 되받아 적는 것 | None = 꺼짐
+    #------------------------------------------------------------------
+    def make_audio_hearer(self):
+        settings = self.config["tools"].get("audio", {})
+        if "audio" not in self.config["tools"]["enabled"] or settings.get("check") is not True:
+            return None
+        from da_tool_audio import Hearer
+        return Hearer(url=settings["stt_url"], model=settings["stt_model"], ffmpeg=settings["ffmpeg"])
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 다 그린 그림 살펴보기 (DA-045 US5) => 그림은 이 컴퓨터나 사내 주소의 모델로만 보냄 (FR-019)
+    # -out: 살펴보개 | None = 꺼짐
+    #------------------------------------------------------------------
+    def make_image_checker(self)->ImageModelChecker | UnavailableImageChecker | None:
+        is_on = "image" in self.config["tools"]["enabled"] and self.config["tools"].get("image", {}).get("check") is True
+        if not is_on:
+            return None
+        llm = self.config["llm"]
+        if not is_internal_address(url=llm["base_url"], internal_hosts=self.config.get("mpower", {}).get("internal_hosts", [])):
+            return UnavailableImageChecker(reason="모델 주소가 이 컴퓨터나 사내가 아니라 그림을 보내지 않음")
+        return ImageModelChecker(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""))
+
+    #------------------------------------------------------------------
     # [bong][2026-12-28] 서식 문서 항목 추출에 줄 포트 (DA-031) => 켜져 있을 때만. 주소가 사내인지는 config.py 가 이미 봄
     # -out: {'field_reader': …, 'extract_desk': …} | {}
     #------------------------------------------------------------------
@@ -287,6 +342,9 @@ class App:
             tools_config = {**tools_config, "extract": {**tools_config["extract"], "can_save": False, "can_save_fields": False}}      # [bong][2026-12-29] 색인에 저장도 (DA-035)
         ports = {"doc_search": self.retriever, "doc_indexer": self.indexer, "doc_parser": self.parser,
                  "mpower": self.mpower_reader, "mpower_saver": self.mpower, "file_writer": _write_file,
+                 "rich_file_writer": _make_rich_writer(create=tools_config.get("create", {}), notify=self.notify),       # [bong][2027-01-01] DA-009 US17
+                 "audio_desk": AppAudioDesk(doc_search=self.retriever), "audio_hearer": self.make_audio_hearer(),      # [bong][2027-01-02] DA-049
+                 "image_desk": AppImageDesk(), "image_checker": self.make_image_checker(),      # [bong][2027-01-01] DA-045
                  "grade_checker": self.document_grade_checker,
                  "file_scanner": self.scanner_for("read") if self.scan_settings["check_read"] else None}      # [bong][2026-12-30] DA-039
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
@@ -325,7 +383,10 @@ class App:
             settings["collect_tool_texts"] = True              # [bong][2026-12-31] 레시피 시험 때만 : 읽기 도구가 돌려준 글을 결과에 담음 (DA-044)
         settings["shows_pictures"] = shows_pictures             # [bong][2026-12-29] 답 아래에 미리보기 그림을 붙이는 화면인지 (DA-024 FR-025)
         if recipe is not None:
-            settings["recipe"] = {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools}
+            from .recipes.store import fit_optional_tools
+            recipe = fit_optional_tools(config=self.config, recipe=recipe, is_usable=not read_only)      # [bong][2027-01-01] DA-045 US6
+            settings["recipe"] = {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools,
+                                  "needs_source": recipe.needs_source, "cover_picture": recipe.cover_picture}              # [bong][2027-01-01] DA-009 US15 · US16
             # 답 전용 단계는 검색 도구만 쓰는 레시피에만 (저장 · 다른 도구를 쓰는 레시피는 에이전트가 끝까지 함)
             is_search_recipe = set(recipe.allowed_tools) <= RAG_TOOLS
             uses_writer = settings.get("rag_answer", False) and settings.get("recipe_rag_answer", False) and is_search_recipe

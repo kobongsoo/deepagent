@@ -10,6 +10,7 @@
 #----------------------------------------------------------------------
 import os
 
+from .check_marks import mark_hwpx_file, mark_xlsx_file       # [bong][2027-01-01] DA-046
 from .hwpx_file import markdown_to_hwpx
 from .office_parts import ContentError
 from .xlsx_file import markdown_to_xlsx
@@ -26,6 +27,8 @@ WRITABLE_EXTENSIONS = [".md", ".txt", ".docx", ".hwpx", ".xlsx", ".pptx"]     # 
 # 이름 · 글 → 저장할 파일 내용
 # -in : name = '출장비.xlsx' (확장자로 형식을 고름), text = Markdown 글
 # [bong][2026-12-31] -option : finder = 넣어도 되는 그림 찾기, design = 파워포인트 양식 (.pptx 만 씀, DA-009 US8 · US9)
+# [bong][2027-01-01] 워드 · 한글은 finder 를 주었을 때만 차트 · 그림 · 도식을 만듦 (DA-009 US10)
+#   => [bong][2027-01-01] 문서중앙화 저장(mpower_save)은 커넥터가 0.10.0 이상일 때만 줌 (DA-009 US17). 낮은 판은 거절하므로 예전처럼 글로 남김
 # -out: data:bytes = 파일 내용
 #       넣을 수 없는 글자면 ValueError, 만들 수 없는 형식처럼 사용자에게 보여도 되는 까닭이면 ContentError
 #----------------------------------------------------------------------
@@ -34,14 +37,20 @@ def write_file(name:str, text:str, finder=None, design=None)->bytes:
     extension = os.path.splitext(name)[1].lower()
     #-------------------------------------------------------------------
     if extension == ".docx":
+        if finder is not None:                       # [bong][2027-01-01] 차트 · 그림 · 도식까지 (DA-009 US10)
+            from .docx_extras import rich_to_docx
+            return rich_to_docx(text=text, finder=finder)
         from .docx_file import markdown_to_docx      # python-docx 는 워드를 만들 때만 불러옴 (시작을 빠르게)
         return markdown_to_docx(text=text)
     #-------------------------------------------------------------------
     elif extension == ".hwpx":
-        return markdown_to_hwpx(text=text)
+        if finder is not None:                       # [bong][2027-01-01] DA-009 US10
+            from .hwpx_extras import rich_to_hwpx
+            return rich_to_hwpx(text=text, finder=finder)
+        return mark_hwpx_file(markdown_to_hwpx(text=text), has_color=False)          # [bong][2027-01-01] 낮은 판 커넥터는 검은 글자만 받음 (DA-046)
     #-------------------------------------------------------------------
     elif extension == ".xlsx":
-        return markdown_to_xlsx(text=text)
+        return mark_xlsx_file(markdown_to_xlsx(text=text), has_color=finder is not None)       # [bong][2027-01-01] 커넥터는 색이 든 엑셀을 거절 (DA-046)
     #-------------------------------------------------------------------
     elif extension == ".pptx":
         from .pptx_file import markdown_to_pptx      # python-pptx 도 만들 때만 불러옴

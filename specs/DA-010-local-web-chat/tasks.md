@@ -46,3 +46,8 @@
 - [x] T026 (2027-01-01) 근거를 누르면 답이 본 조각 보이기 (FR-024) — da_agent/cited_pieces.py · rag_answer.py · agent.py, web/session.py · server.py · evidence.py · static/app.js, 시험 tests/test_web.py · test_rag_answer.py
 - [x] T027 (2027-01-01) 승인 카드의 저장할 글을 문서 모양으로 (FR-025) — web/static/doc_preview.js · app.js · app.css · index.html, 시험 tests/test_web.py. 저장 변환기와 줄 나누기 비교: 섞은 글 600개 모두 같음
 - [x] T028 (2027-01-01) 저장한 문서 [열기] · [미리보기] (FR-026) — web/saved_files.py · session.py · server.py · static/doc_preview.js, da_tool_document/create_block.py · da_core/runscope.py, 시험 tests/test_web.py
+- [x] T036 (2027-01-01) 진행 줄 · 경과 시간 (FR-027) — web/static/progress.js(새로) · app.js · find.js · recipe.js · compare.js · attach.js · run_template.js · voice.js · doc_preview.js, web/session.py, da_agent/chat_model.py · answer_stream.py · guard.py, 시험 tests/test_web_progress.py
+- [x] T037 (2027-01-01) 첨부와 템플릿을 함께 (FR-029) — web/static/attach.js · run_template.js · app.js · app.css · index.html, web/session.py, 시험 tests/test_source_needed.py(화면 글의 이름 겹침 포함)
+- [x] T043 (2027-01-01) 템플릿은 pptx · hwpx · docx 만, 쓸 수 없으면 팝업 (FR-036 · FR-037) — 내용은 [spec-v5.md](spec-v5.md) 5절
+- [x] T044 (2027-01-01) 템플릿 폴더의 파일은 붙일 때 처음부터 템플릿으로 (FR-038) — 내용은 [spec-v5.md](spec-v5.md) 5절
+- [x] T045 (2027-01-01) 승인 카드의 근거 번호를 누르면 그 문장과 가까운 조각 (FR-039) — da_agent/cited_pieces.py, web/session.py · server.py · static/doc_preview.js · app.js · index.html, 시험 tests/test_web.py. 화면에서 실제 모델이 쓴 번호 27개를 모두 눌러 봄: 본문 21개는 그 말이 든 조각, 결론 · 제언 6개는 맞는 조각이 없다고 알림

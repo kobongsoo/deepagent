@@ -24,9 +24,12 @@ import shutil
 import time
 from typing import Callable
 
-from da_core import AgentResult, degraded_text, grade_lines, is_degraded_line, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines
+from da_core import PRIVATE_LABELS, AgentResult, PortError, counts_text, current_scope, degraded_text, grade_change_lines, grade_lines, is_degraded_line, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines
 
 from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
+from da_agent.attachment import missed_notices, pick_hits          # [bong][2027-01-01] DA-010 FR-039
+from da_agent.used_files import missing_file_lines                # [bong][2027-01-01] DA-010 US7
+from da_agent.citation import CITATION_PATTERN      # [bong][2027-01-01] DA-010 FR-039
 
 from ..app import is_mpower_connection_changed, next_read_connection
 from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
@@ -149,10 +152,13 @@ class Approval:
         self.reason = reason
         self.args = args
         self.deadline = time.monotonic() + timeout_sec                  # 이 시각까지 안 누르면 거절
-        self.future:asyncio.Future = asyncio.get_running_loop().create_future()    # 결정이 들어오면 True · False
+        self.future:asyncio.Future = asyncio.get_running_loop().create_future()    # 결정이 들어오면 True · False · MaskedDraft
+        self.mask = None                                                # [bong][2027-01-01] 가리기 제안 MaskOffer (없으면 None, DA-048)
+        self.masked:dict[str, object] = {}                              # 화면에 보인 가린 초안들 (번호 → MaskedDraft)
 
     # 결정 넣기 (이미 정해졌으면 아무것도 안 함) -out: done:bool = 이번에 넣었으면 True
-    def decide(self, is_approved:bool)->bool:
+    # [bong][2027-01-01] -in : is_approved = True · False · MaskedDraft(사용자가 보고 승인한 가린 초안, DA-048)
+    def decide(self, is_approved)->bool:
         if self.future.done():
             return False
         self.future.set_result(is_approved)
@@ -173,6 +179,7 @@ class WebTab:
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
         self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
         self.pieces:dict[tuple, list] = {}              # [bong][2027-01-01] (답 번호, doc_id) → 그 답이 본 조각들 (FR-024)
+        self.drafts:dict[str, dict] = {}                # [bong][2027-01-01] 승인 id → 저장할 글에 적힌 근거들 {'known', 'hits'} (FR-039)
         self.saved:list[dict] = []                      # [bong][2027-01-01] 이 탭에서 저장한 파일들 => 화면은 차례 번호로만 부름 (FR-026)
         self.evidence:dict[str, dict] = {}              # 이 탭의 답에 나온 근거 (doc_id → 값) => 근거 보기는 이 안에서만
         self.attached:dict = {}                         # [bong][2026-12-31] 이 대화에 붙인 파일들 (f_… → Attachment, DA-010 US4)
@@ -210,6 +217,7 @@ class WebHub:
         self.stream_answer = stream_answer
         self.agent = None                               # DocAgent — approver=self.approve 로 만든 뒤 넣는다
         self.find_named = None                          # [bong][2026-12-29] 답 글 → 이름이 적힌 도면 · 동영상들 (MediaDesk.named_in, DA-024 FR-027). None 이면 안 찾음
+        self.note_desk = None                           # [bong][2027-01-01] NoteDesk — 긴 녹음을 끝까지 읽기 (DA-047). 꺼져 있으면 None
         self.recipes = None                             # [bong][2026-12-24] WebRecipes — agent 를 만든 뒤 넣는다 (None 이면 레시피 없음, DA-013)
         self.saved_files = SavedFiles()                 # [bong][2027-01-01] 저장한 문서 열기 · 미리보기 (FR-026). 파서는 만든 뒤 넣는다
         self.tabs:dict[str, WebTab] = {}
@@ -240,10 +248,11 @@ class WebHub:
     # [bong][2026-12-24] -option : recipe_name = '규정근거확인' 이면 이번 한 번만 그 레시피로. question 은 덧붙일 말 ('' 도 됨, DA-013)
     # -out: (run_id:str, error:str) = 시작했으면 ('r_…', ''), 못 했으면 ('', 이유)
     #------------------------------------------------------------------
-    # [bong][2026-12-31] -option : attachment = 질문에 붙인 파일 (Attachment, DA-010 US4)
+    # [bong][2026-12-31] -option : files = 질문에 붙인 파일들 [Attachment] (DA-010 US4). [bong][2027-01-01] 여럿 (US6)
     # [bong][2026-12-31] -option : template = (구성, 임시 폴더) 이면 이번에만 그 템플릿으로. 폴더는 끝나면 지움 (DA-044 US8)
     # [bong][2026-12-31] -option : pictures = 붙인 그림 {'로고.png': 임시 파일 경로} (DA-009 US8)
-    def start_ask(self, tab:WebTab, question:str, recipe_name:str="", template:tuple | None=None, attachment=None, pictures:dict | None=None)->tuple[str, str]:
+    # [bong][2027-01-01] -option : full_question = 모델에는 이 글을 보냄. 화면 · 실행 기록에는 question 만 남음 (DA-045 [다시 그리기])
+    def start_ask(self, tab:WebTab, question:str, recipe_name:str="", template:tuple | None=None, files:list | None=None, pictures:dict | None=None, full_question:str="")->tuple[str, str]:
         question = question.strip()
         if question == "" and recipe_name == "":
             return "", "질문이 비어 있습니다"
@@ -262,13 +271,13 @@ class WebHub:
             except RecipeError as e:
                 return "", str(e)
         is_agentless = recipe is not None and (recipe.is_web_form or recipe.is_app_recipe)
-        if (attachment is not None or pictures) and is_agentless:     # [bong][2026-12-31] 모델에 묻는 길이 아님 (DA-010 US4)
+        if (files or pictures) and is_agentless:     # [bong][2026-12-31] 모델에 묻는 길이 아님 (DA-010 US4)
             return "", "이 레시피에는 파일을 붙일 수 없습니다"
         run_id = "r_" + secrets.token_hex(6)
         if recipe is not None and (recipe.is_web_form or recipe.is_app_recipe):   # [bong][2026-12-25] 에이전트 · 대화 저장소를 거치지 않음 (DA-026)
             tab.run_task = asyncio.create_task(self._run_web_form(tab=tab, text=question, run_id=run_id, recipe=recipe))
             return run_id, ""
-        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe, attachment=attachment, pictures=pictures))
+        tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe, files=files, pictures=pictures, full_question=full_question))
         if template is not None:
             tab.run_task.add_done_callback(lambda _: shutil.rmtree(template[1], ignore_errors=True))        # 멈춰도 지워지게
         return run_id, ""
@@ -277,7 +286,7 @@ class WebHub:
     # 질문 하나 돌리기 (탭마다 따로 만든 asyncio 작업 안)
     # [bong][2026-12-24] -in : agent = 답할 에이전트, recipe = 레시피로 돌리면 Recipe (아니면 None)
     #------------------------------------------------------------------
-    async def _run(self, tab:WebTab, question:str, run_id:str, agent, recipe=None, attachment=None, pictures:dict | None=None):
+    async def _run(self, tab:WebTab, question:str, run_id:str, agent, recipe=None, files:list | None=None, pictures:dict | None=None, full_question:str=""):
         CURRENT_TAB.set(tab)                            # 이 작업 안의 알림 · 승인은 이 탭으로 (다른 탭에는 안 보임)
         # 1) 문서중앙화 연결이 바뀌었으면 대화를 새로 (CLI chat 과 같은 규칙)
         connection = self.connection_of()
@@ -287,6 +296,7 @@ class WebHub:
             tab.read_connection = ""
             tab.evidence.clear()
             tab.pieces.clear()
+            tab.drafts.clear()
             tab.last_docs = []
             tab.push(kind="progress", data={"text": "문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다."})
 
@@ -294,15 +304,17 @@ class WebHub:
         start:dict = {"run": run_id, "question": question}
         options:dict = {"question": question}
         used_recipe:dict = {}                           # 실행 기록에 더 적을 것
+        if full_question != "":                         # [bong][2027-01-01] DA-045 US3
+            options = {"question": full_question, "topic": question}
         if recipe is not None:                          # [bong][2026-12-24] 터미널의 recipe run 과 같은 말 · 같은 기록 (DA-013)
             start["recipe"] = recipe.name
             options = {"question": recipe_question(recipe=recipe, extra=question), "topic": question}
             used_recipe["recipe"] = {"name": recipe.name, "sha": recipe.sha}
             if recipe.template_name != "":              # [bong][2026-12-31] 파일 이름은 남기지 않고 붙였다는 것만 (DA-044 US8)
                 used_recipe["recipe"]["template"] = "design" if len(recipe.design) > 0 else "form" if recipe.form_path != "" else "outline"
-        if attachment is not None:                      # [bong][2026-12-31] DA-010 US4
-            options["attachment"] = attachment
-            tab.attached[attachment.file_id] = attachment
+        if files:                                       # [bong][2026-12-31] DA-010 US4
+            options["attachments"] = files
+            tab.attached.update({attachment.file_id: attachment for attachment in files})
         # [bong][2026-12-31] 붙인 그림 => 저장 도구가 이 이름들만 찾음. 모델에는 이름만 알림 (그림 속은 보지 않음, DA-009 US8)
         TURN_PICTURES.set(dict(pictures or {}))
         if pictures:
@@ -311,12 +323,25 @@ class WebHub:
         tab.push(kind="start", data=start)
         if recipe is not None:
             template_lines = [f'템플릿: {recipe.template_name}'] if recipe.template_name != "" else []
+            if files:                                   # [bong][2027-01-01] 템플릿과 함께 붙였는지 보이게 (DA-010 FR-029)
+                template_lines.append(f'첨부: {", ".join(attachment.name for attachment in files)}')
             for text in [recipe_line(recipe)] + template_lines + [f'[주의] {notice}' for notice in recipe.notices]:
                 tab.push(kind="progress", data={"text": text})
         if self.stream_answer:                          # [bong][2026-12-23] 'answer_delta' = 이어 쓸 글, 'answer_reset' = 보인 글 버리기 (DA-019)
-            options["stream"] = AnswerStream(emit=lambda kind, text: tab.push(kind=f'answer_{kind}', data={"text": text}))
+            options["stream"] = AnswerStream(emit=lambda kind, text: tab.push(kind=f'answer_{kind}', data={"text": text}),
+                                             on_work=lambda name, chars: tab.push(kind="writing", data={"tool": name, "chars": chars}))      # [bong][2027-01-01] FR-027
         try:
-            result = await agent.ask(session_id=tab.agent_session_id, **options)
+            unread = ""
+            if files and self.note_desk is not None:    # [bong][2027-01-01] 긴 녹음은 묻기 전에 끝까지 읽어 둠 (DA-047)
+                try:
+                    options["attachments"] = await self.note_desk.prepare(files=files, question=question, has_recipe=recipe is not None,
+                                                                          notify=lambda text: tab.push(kind="progress", data={"text": text}))
+                except PortError as e:
+                    unread = e.message
+            if unread != "":                            # 반쪽만 읽고 온전한 회의록처럼 쓰지 않게 여기서 그만둠
+                result = AgentResult(session_id=tab.agent_session_id, run_id=run_id, status="error", error=unread)
+            else:
+                result = await agent.ask(session_id=tab.agent_session_id, **options)
         except asyncio.CancelledError:                  # [멈춤] => 이 질문만 멈춤 (CLI Ctrl+C 와 같음)
             tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                        tool_names=[], stopped=True)
@@ -405,7 +430,8 @@ class WebHub:
     #------------------------------------------------------------------
     # [bong][2026-12-23] -option : note = 저장할 글의 예상 등급 (GradeNote | None, DA-015)
     # [bong][2026-12-25] -option : provenance = 저장할 이름의 출처 (ProvenanceNote | None, DA-023)
-    async def approve(self, tool_name:str, args:dict, reason:str, note=None, provenance=None)->bool:
+    # [bong][2027-01-01] -option : mask = 개인정보 가리기 제안 (MaskOffer | None, DA-048) => 가린 글로 승인하면 True 대신 MaskedDraft 를 돌려줌
+    async def approve(self, tool_name:str, args:dict, reason:str, note=None, provenance=None, mask=None):
         tab = CURRENT_TAB.get()
         if tab is None:                                 # 어느 화면에서 물을지 모름 => 거절
             return False
@@ -413,14 +439,23 @@ class WebHub:
         approval = Approval(approval_id=approval_id, tab=tab, tool_name=tool_name, reason=reason,
                             args=_plain_args(args), timeout_sec=self.approval_timeout_sec)
         self.approvals[approval_id] = approval
+        draft = _draft_evidence(tab=tab, args=args)     # [bong][2027-01-01] 저장할 글의 근거 번호를 눌러 볼 수 있게 (FR-039)
+        if len(draft["known"]) > 0:
+            tab.drafts[approval_id] = draft
         tab.pending[approval_id] = approval
         data = {"id": approval_id, "tool": tool_name, "reason": reason, "args": approval.args,
                 "timeout_sec": self.approval_timeout_sec}
         if note is not None:
             data["grade"] = {"grade": note.grade, "warn": note.warn, "lines": grade_lines(note)}
         warning_lines = provenance_lines(note=provenance, args=args)
+        warning_lines += missed_notices(current_scope().attachments)        # [bong][2027-01-01] 녹음에서 읽지 못한 시간대 (DA-047 FR-013)
+        warning_lines += missing_file_lines(scope=current_scope(), args=args)      # [bong][2027-01-01] 붙였는데 글에 없는 파일 (DA-010 US7)
         if len(warning_lines) > 0:                      # 알릴 것이 있을 때만 칸이 생김
             data["provenance"] = {"lines": warning_lines}
+        if mask is not None:                            # [bong][2027-01-01] DA-048
+            approval.mask = mask
+            types = [{"type": name, "label": PRIVATE_LABELS[name], "count": number} for name, number in mask.counts.items()]
+            data["mask"] = {"types": types, "text": counts_text(mask.counts)}
         tab.push(kind="approval", data=data)
         try:
             return await asyncio.wait_for(asyncio.shield(approval.future), timeout=self.approval_timeout_sec)
@@ -443,17 +478,43 @@ class WebHub:
     # -in : approval_id = 'a_…', decision = 'approve' | 'reject'
     # -out: state:str = 'ok' | 'gone'(없거나 이미 끝남) | 'bad'(decision 이 이상함)
     #------------------------------------------------------------------
-    def decide(self, approval_id:str, decision:str)->str:
-        if decision not in ["approve", "reject"]:
+    # [bong][2027-01-01] decision = 'approve_masked' 이면 mask_id 의 가린 초안으로 승인 (DA-048)
+    def decide(self, approval_id:str, decision:str, mask_id:str="")->str:
+        if decision not in ["approve", "approve_masked", "reject"]:
             return "bad"
         approval = self.approvals.get(approval_id)
         if approval is None:
             return "gone"
         is_approved = decision == "approve"
+        if decision == "approve_masked":                # 화면이 보낸 글이 아니라 서버가 만들어 보여 준 초안만 (FR-007)
+            is_approved = approval.masked.get(mask_id)
+            if is_approved is None:
+                return "bad"
         if not approval.decide(is_approved):
             return "gone"
         approval.tab.push(kind="approval_closed", data={"id": approval_id, "decision": decision})
         return "ok"
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 개인정보를 가린 초안 만들기 (DA-048) => 등급을 다시 검사하므로 잠깐 걸림
+    # -in : approval_id = 'a_…', types = 가릴 종류들 ['phone'] (None 이면 모두)
+    # -out: (보낼 값:dict, 상태:str = 'ok' | 'gone'(끝난 요청이거나 가릴 것이 없던 요청) | 'empty'(고른 종류로 가릴 것이 없음))
+    #------------------------------------------------------------------
+    async def make_masked(self, approval_id:str, types:list | None)->tuple[dict, str]:
+        approval = self.approvals.get(approval_id)
+        if approval is None or approval.mask is None:
+            return {}, "gone"
+        draft = await approval.mask.make(types=types)
+        if draft is None:
+            return {}, "empty"
+        if approval.future.done():                      # 검사하는 사이에 거절 · 시간 초과
+            return {}, "gone"
+        mask_id = "m_" + secrets.token_hex(8)
+        # 체크를 빨리 바꾸면 여러 개를 함께 만들고 끝나는 차례도 뒤바뀜 => 모두 두고, 화면이 보이는 것의 번호로 고름
+        approval.masked[mask_id] = draft
+        change, text, grade_line = grade_change_lines(before=draft.before, after=draft.after)
+        return {"id": mask_id, "args": _plain_args(draft.args), "marks": draft.marks, "counts": counts_text(draft.counts),
+                "before": draft.before, "after": draft.after.grade, "change": change, "text": text, "grade_line": grade_line}, "ok"
 
     # 서버를 끔 (Ctrl+C) => 답하던 질문은 멈추고, 화면 연결은 닫게 표시
     # => 열린 SSE 가 남아 있으면 uvicorn 이 끝내기를 기다리다 오류 글을 남김
@@ -475,6 +536,28 @@ class WebHub:
         for approval_id, approval in list(tab.pending.items()):
             if approval.decide(False):
                 tab.push(kind="approval_closed", data={"id": approval_id, "decision": "reject", "text": text})
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-01] 저장할 글에 적힌 근거 번호 가운데 이 대화에서 실제로 본 문서들 (FR-039)
+# => 답이 나오기 전이라 tab.evidence 에는 아직 없음. 모델이 지어낸 번호는 여기서 빠짐
+# -in : args = 도구 인자 {'content': '… [f_…]'}
+# -out: {'known': {doc_id: 근거 값}, 'hits': 그 문서들에서 찾은 조각들}
+#----------------------------------------------------------------------
+def _draft_evidence(tab:WebTab, args:dict)->dict:
+    text = "\n".join(value for value in args.values() if isinstance(value, str))
+    cited = set(CITATION_PATTERN.findall(text))
+    scope = current_scope()
+    known = {doc_id: value for doc_id, value in tab.evidence.items() if doc_id in cited}
+    for evidence in scope.evidence:
+        if evidence.doc_id in cited:
+            known[evidence.doc_id] = evidence.model_dump()
+    hits = [hit for hit in scope.hits if hit.doc_id in known]
+    # 붙인 파일은 모델에 넘긴 부분만이 아니라 전체에서 찾음 => 사용자의 파일이고, 원문에 있는 말인지 보려는 것이라
+    for attachment in tab.attached.values():
+        if attachment.file_id in known:
+            hits += pick_hits(attachment=attachment, question="", room_chars=attachment.total_chars())
+    return {"known": known, "hits": hits}
 
 
 #----------------------------------------------------------------------

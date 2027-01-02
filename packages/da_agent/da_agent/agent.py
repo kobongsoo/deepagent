@@ -31,15 +31,16 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from openai import APIConnectionError      # langchain-openai 가 함께 설치함 (시간 초과 오류도 이것의 하위 종류)
 
-from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, Evidence, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope      # [bong][2026-12-21] 거절도 기록 (DA-008)
+from da_core import HOOK_LINE_START, RUN_SCOPE, AgentResult, Evidence, RunScope, ToolCallRecord, ToolSpec, UserMemory, check_constraint, current_scope, grade_lines, provenance_lines      # [bong][2026-12-21] 거절도 기록 (DA-008)
 
 from .answer_stream import AnswerStream                 # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from .branches import BRANCH_AGENT_PREFIX, BRANCH_RULE, COMPARE_SPEC, COMPARE_TOOL, adoption_check, branch_settings, make_compare_sources_tool, usable_sources      # [bong][2026-12-31] 자료원별 비교 (DA-043)
-from .attachment import Attachment, attached_query, attachment_message, goes_to_writer, pick_hits      # [bong][2026-12-31] 질문에 붙인 파일 (DA-010 US4)
+from .attachment import Attachment, attached_query, attachment_message, missed_notices, goes_to_writer, pick_all_hits, wants_files_only      # [bong][2026-12-31] 질문에 붙인 파일 (DA-010 US4)
 from .bookmark import LOAD_SPEC, LOAD_TOOL, BookmarkMiddleware, bookmark_settings, make_load_evidence_tool      # [bong][2026-12-31] 근거 책갈피 (DA-041)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
 from .cited_pieces import cited_pieces                  # [bong][2027-01-01] DA-010 FR-024
 from .citation import CITATION_PATTERN, check_citation_content, check_citations
+from .mask_offer import MaskedDraft, make_mask_offer          # [bong][2027-01-01] DA-048
 from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
 # [bong][2026-12-21] 답 고쳐 쓰기 (DA-001 T020b)
 # [bong][2026-12-22] RAG 답 전용 단계 (DA-001 T020h · T020i)
@@ -59,7 +60,9 @@ __all__ = ["DocAgent", "make_chat_model"]
 # 모델에 보이지 않게 할 deepagents 내장 도구
 HIDDEN_TOOLS = frozenset({"ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"})
 UNFINISHED_ANSWER = "(답을 끝까지 쓰지 못했습니다.)"      # [bong][2026-12-22] 끊은 답을 마저 못 썼을 때 대화 기록에 남길 글 (T020j)
+AUTO_MIN_CONFIDENCE = 0.9           # [bong][2027-01-01] 공개(O) 판정의 확률이 이보다 낮으면 물음 (DA-045 US7) => 공개 그림 설명 66개는 모두 0.97 이상, 민감한데 O 로 나온 것 하나는 0.59
 RECURSION_LIMIT = 200               # LangGraph 단계 상한 — RunGuard 상한이 먼저 걸리고, 이것은 마지막 안전망
+RECORDING_BUDGET_TIMES = 2          # [bong][2027-01-01] 회의 녹음을 붙인 질문의 시간 상한 = 보통의 몇 배 (DA-047)
 BRANCH_TIME_RATIO = 0.5             # [bong][2026-12-31] 가지 하나가 쓸 수 있는 시간 = 질문 시간 상한 × 이 값 (DA-043) => 나머지는 주 에이전트가 고르고 답할 몫
 RESERVED_MODEL_CALLS = 2            # 하위 에이전트가 주 에이전트 몫으로 남겨 둘 모델 호출 수
 
@@ -86,6 +89,12 @@ RECIPE_RULE = """
 {steps}"""
 
 # [bong][2026-12-23] 되돌려도 도구를 쓰지 않은 레시피 답 끝에 붙이는 말 (DA-013)
+# [bong][2027-01-01] 그림만 만드는 레시피 (DA-045) => 거절하는 답이 대부분이라 "다시 물어봐 주세요" 는 맞지 않음. 저장했다고 잘못 말한 경우도 이 글로 알 수 있음
+NO_PICTURE_NOTICE = "[알림] 이번에는 그림을 만들지 않았습니다. 저장된 파일이 없습니다."
+# [bong][2027-01-01] 그림 도구를 불렀지만 한 장도 저장하지 못함 (DA-045) => 모델이 저장했다고 답한 일이 있어 프로그램이 붙임
+PICTURE_FAILED_NOTICE = "[알림] 그림은 저장되지 않았습니다."
+# [bong][2027-01-01] 문서 저장을 불렀지만 하나도 저장하지 못함 (DA-009 US14) => "저장했습니다" 라고 답한 일이 있어 프로그램이 붙임
+DOCUMENT_FAILED_NOTICE = "[알림] 문서는 저장되지 않았습니다."
 NO_TOOL_ANSWER_NOTICE = "[주의] 이 답은 도구로 확인하지 않고 쓴 것이라 근거가 없습니다. 그대로 쓰지 말고 다시 물어봐 주세요."
 
 RESEARCHER_NAME = "researcher"
@@ -188,9 +197,11 @@ class DocAgent:
         self.read_memory = read_memory
         self.shown_notices:list = []                    # 이미 알린 지침 알림 => 같은 알림을 질문마다 되풀이하지 않음
         self.approver_takes_note = approver is not None and "note" in inspect.signature(approver).parameters
+        self.approver_takes_mask = approver is not None and "mask" in inspect.signature(approver).parameters      # [bong][2027-01-01] 가린 글로 승인할 수 있는 화면인지 (DA-048)
         self.check_provenance = check_provenance
         self.volume = volume
         self.hooks = hooks
+        self.write_blocks:dict[str, object] = {}        # [bong][2027-01-02] 승인받는 도구 이름 → 블록 (미리 할 일 prepare_call, DA-049)
         self.read_blocks:dict[str, object] = {}         # [bong][2026-12-29] 열람을 세는 도구 이름 → 블록 (DA-036)
         self.approver_takes_provenance = approver is not None and "provenance" in inspect.signature(approver).parameters
         self.provenance_by_action:dict[str, object] = {}        # 도구 이름 + 인자 → 출처 (승인을 물을 때 꺼냄)
@@ -237,6 +248,7 @@ class DocAgent:
                 if spec.for_subagents and spec.side_effect == "read":            # 하위 에이전트에는 읽기 도구만
                     subagent_tools.append(built_tool)
                 if spec.side_effect != "read":
+                    self.write_blocks[spec.name] = loaded.block         # [bong][2027-01-02] DA-049
                     interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"],
                                                "when": self._make_approval_check(loaded.block)}
                 #==============================================================
@@ -290,6 +302,7 @@ class DocAgent:
                              recipe_name=recipe["name"] if recipe is not None else "",
                              settings=self.settings, check_provenance=self.check_provenance,      # [bong][2026-12-25] DA-023
                              hooks=self.hooks,                                                    # [bong][2026-12-30] DA-037
+                             write_blocks=self.write_blocks,                                      # [bong][2027-01-02] DA-049
                              volume=self.volume, read_blocks=self.read_blocks,                    # [bong][2026-12-29] DA-036
                              recipe_steps=recipe["steps"] if recipe is not None else "", branch_tool_calls=branch_tool_calls)
 
@@ -465,8 +478,8 @@ class DocAgent:
     #           => 끝나면 stream.shown 은 result.answer 와 같음 (오류면 '')
     # -out: AgentResult (실패해도 예외 대신 status='error')
     #------------------------------------------------------------------
-    # [bong][2026-12-31] -option : attachment = 질문에 붙인 파일 (Attachment, DA-010 US4). default=None → 없음
-    async def ask(self, question:str, session_id:str="", topic:str | None=None, stream:AnswerStream | None=None, attachment:Attachment | None=None)->AgentResult:
+    # [bong][2026-12-31] -option : attachments = 질문에 붙인 파일들 [Attachment] (DA-010 US4). default=None → 없음. [bong][2027-01-01] 여럿 (US6)
+    async def ask(self, question:str, session_id:str="", topic:str | None=None, stream:AnswerStream | None=None, attachments:list[Attachment] | None=None)->AgentResult:
         assert question, f'question is empty'
         if session_id == "":
             session_id = uuid.uuid4().hex
@@ -476,25 +489,30 @@ class DocAgent:
         scope = RunScope(question=question if topic is None else topic, memory_text=memory.text)                 # [bong][2026-12-22] 질문 그대로도 검색 (DA-001 T020d)
         scope.answer_stream = stream
         scope.session_id, scope.shows_tables = session_id, True             # [bong][2026-12-28] DA-031
-        if attachment is not None:                                          # [bong][2026-12-31] DA-010 US4
-            scope.attachment = attachment
-            scope.attached_hits = pick_hits(attachment=attachment, question=scope.question or question)
-            scope.add_evidence(Evidence(doc_id=attachment.file_id, title=scope.attached_hits[0].title))
-            if len(scope.attached_hits) < len(attachment.pieces):
-                self.notify("[알림] 첨부 파일이 길어 질문과 가까운 부분만 읽습니다")
+        file_hits:list = []                                                 # [bong][2027-01-01] 파일마다 쓸 조각들 (US6)
+        if attachments:                                                     # [bong][2026-12-31] DA-010 US4
+            scope.attachments = list({attachment.file_id: attachment for attachment in attachments}.values())       # 내용이 같은 파일은 하나로
+            is_audio = "create_audio" in (self.settings.get("recipe") or {}).get("allowed_tools", [])      # [bong][2027-01-02] DA-049
+            scope.files_only = wants_files_only(scope.question or question, is_audio=is_audio)
+            file_hits = pick_all_hits(attachments=scope.attachments, question=scope.question or question)
+            for attachment, hits in zip(scope.attachments, file_hits):
+                scope.attached_hits += hits
+                scope.add_evidence(Evidence(doc_id=attachment.file_id, title=hits[0].title))
+                if len(attachment.notes) == 0 and len(hits) < len(attachment.pieces):       # [bong][2027-01-01] 녹음은 메모로 끝까지 읽음 (DA-047)
+                    self.notify(f"[알림] 첨부 파일 '{attachment.name}' 이 길어 질문과 가까운 부분만 읽습니다")
         if self.settings.get("collect_tool_texts", False):                  # [bong][2026-12-31] 레시피 시험 (DA-044)
             scope.tool_texts = result.tool_texts
         scope_token = RUN_SCOPE.set(scope)
         start_time = time.monotonic()
         state:dict | None = None
         try:
-            state = await self._run_until_done(question=question, session_id=session_id, scope=scope, attachment=attachment)
+            state = await self._run_until_done(question=question, session_id=session_id, scope=scope, file_hits=file_hits)
             result.answer = self._last_answer(state)
             if result.answer == "":
                 result.status = "error"
                 result.error = "모델이 빈 답을 보냄"
             elif scope.is_answer_without_tool:              # [bong][2026-12-23] 근거 없는 답임을 알림 (DA-013)
-                await self._replace_answer(answer=f'{result.answer}\n\n{NO_TOOL_ANSWER_NOTICE}', messages=state["messages"],
+                await self._replace_answer(answer=f'{result.answer}\n\n{self._no_tool_notice()}', messages=state["messages"],
                                            session_id=session_id, result=result)
             # [bong][2026-12-22] 문서 검색만 했으면 답 전용 단계로 (DA-001 T020h · T020i)
             elif scope.limit_reason == "" and await self._write_from_docs(
@@ -508,12 +526,23 @@ class DocAgent:
             elif self.settings.get("revise_answer", False) and scope.limit_reason == "":
                 await self._revise(state=state, question=question, session_id=session_id, result=result,
                                    scope=scope, start_time=start_time)
+            # [bong][2027-01-01] 그림을 저장하지 못했으면 답이 무엇이든 알림 (DA-045)
+            if result.answer != "" and self._has_only_failed_pictures(scope):
+                await self._replace_answer(answer=f'{result.answer}\n\n{PICTURE_FAILED_NOTICE}', messages=state["messages"],
+                                           session_id=session_id, result=result)
+            if result.answer != "" and self._has_only_failed_documents(scope):           # [bong][2027-01-01] 문서도 같은 까닭 (DA-009 US14)
+                await self._replace_answer(answer=f'{result.answer}\n\n{DOCUMENT_FAILED_NOTICE}', messages=state["messages"],
+                                           session_id=session_id, result=result)
+            missed_lines = missed_notices(scope.attachments)                             # [bong][2027-01-01] 녹음에서 읽지 못한 시간대 (DA-047 FR-013)
+            if result.answer != "" and len(missed_lines) > 0:
+                await self._replace_answer(answer="\n\n".join([result.answer] + missed_lines), messages=state["messages"],
+                                           session_id=session_id, result=result)
         except asyncio.CancelledError:                      # [bong][2026-12-23] 사용자가 멈춤 (DA-019)
             if state is not None:
                 await self._forget_stopped_answer(messages=state["messages"], session_id=session_id)
             raise
         except TimeoutError:
-            scope.limit_reason = f'시간 상한 {self.settings.get("time_budget_sec", 180)}초'
+            scope.limit_reason = f'시간 상한 {self._budget_sec(scope):g}초'
             result.answer = "시간 상한에 걸려 답을 끝내지 못했습니다. 질문을 나눠서 다시 물어봐 주세요."
         except APIConnectionError as e:
             result.status = "error"
@@ -601,11 +630,11 @@ class DocAgent:
     #------------------------------------------------------------------
     # 그래프를 돌리고, 승인이 필요하면 물은 뒤 이어서 돌림
     #------------------------------------------------------------------
-    async def _run_until_done(self, question:str, session_id:str, scope:RunScope, attachment:Attachment | None=None)->dict:
+    async def _run_until_done(self, question:str, session_id:str, scope:RunScope, file_hits:list | None=None)->dict:
         config = {"configurable": {"thread_id": session_id}, "recursion_limit": RECURSION_LIMIT}
         graph_input = {"messages": [HumanMessage(content=question)]}
-        if attachment is not None:                          # [bong][2026-12-31] 질문 바로 앞에 (DA-010 US4)
-            graph_input["messages"].insert(0, attachment_message(attachment=attachment, hits=scope.attached_hits))
+        attached_messages = [attachment_message(attachment=attachment, hits=hits, files_only=scope.files_only) for attachment, hits in zip(scope.attachments, file_hits or [])]
+        graph_input["messages"] = attached_messages + graph_input["messages"]            # [bong][2026-12-31] 질문 바로 앞에 (DA-010 US4)
         while True:
             state = await self._run_with_budget(graph_input=graph_input, config=config, scope=scope)
             interrupts = state.get("__interrupt__")
@@ -647,16 +676,39 @@ class DocAgent:
         # [bong][2026-12-23] 저장할 글의 등급을 먼저 보고 승인 화면에 함께 보임 (DA-015) => 실패해도 승인은 그대로 물음
         note = None
         if name in self.specs:
-            note = await review_grade(checker=self.grade_checker, spec=self.specs[name], args=args, scope=scope, notify=self.notify)
+            note = await review_grade(checker=self.grade_checker, spec=self.specs[name], args=await self._review_args(name=name, args=args),
+                                      scope=scope, notify=self.notify)
         extra = {"note": note} if note is not None and self.approver_takes_note else {}
         provenance = self.provenance_by_action.pop(_action_key(name, args), None)       # [bong][2026-12-25] DA-023
         if provenance is not None and self.approver_takes_provenance:
             extra["provenance"] = provenance
+        #==============================================================
+        # [bong][2027-01-01] 공개(O) 등급이면 묻지 않고 진행 (DA-045 US7) => 기록에는 사용자가 허락한 것과 다르게 남음
+        #==============================================================
+        if hook is None and self._can_skip_asking(name=name, args=args, note=note, provenance=provenance):
+            note.auto_approved = True
+            for line in grade_lines(note):
+                self.notify(f'       {line}')
+            scope.note_approved(name=name, args=args, grade=note, provenance=provenance)
+            return {"type": "approve"}
+        # [bong][2027-01-01] S · C 이고 개인정보가 있으면 가리고 승인하는 길도 함께 보임 (DA-048)
+        if self.approver_takes_mask and name in self.specs:
+            offer = make_mask_offer(checker=self.grade_checker, spec=self.specs[name], args=args, note=note, client_ref=f'deepagent:{scope.run_id}')
+            if offer is not None:
+                extra["mask"] = offer
         decision = self.approver(name, args, reason, **extra)
         # [bong][2026-12-21] 웹 화면은 버튼을 누를 때까지 기다리는 코루틴을 돌려준다 (DA-010 T005)
         # => 동기 함수(터미널)를 그대로 받으면서, 기다리는 동안 서버의 다른 요청이 멈추지 않게 await
         if inspect.isawaitable(decision):
             decision = await decision
+        #==============================================================
+        # [bong][2027-01-01] 가린 글로 승인 (DA-048) => 도구에는 사용자가 본 가린 인자가 가고, 기록에는 가린 글의 등급이 남음
+        #==============================================================
+        if isinstance(decision, MaskedDraft):
+            note = decision.after
+            note.masked = {"counts": dict(decision.counts), "before": decision.before}
+            scope.note_masked(name=name, args=args, masked_args=decision.args)
+            decision = True
         is_approved = decision is True                  # True 만 허락 (None · 그 밖의 값은 거절)
         if is_approved:
             scope.note_approved(name=name, args=args, grade=note, provenance=provenance)
@@ -669,10 +721,41 @@ class DocAgent:
         return {"type": "reject", "message": "사용자가 거절했습니다. 다시 시도하지 말고 하지 않았다고 알리세요."}
 
     #------------------------------------------------------------------
+    # [bong][2027-01-01] 등급을 볼 글 (DA-045 US7) => 묻지 않고 진행할 수 있는 도구는 밖으로 나오는 글을 모두 봄 (그림은 영어 설명 · 파일 이름도)
+    # -out: args:dict = review_arg 칸에 볼 글을 모두 이어 넣은 사본 (그 밖의 도구는 그대로)
+    #------------------------------------------------------------------
+    async def _review_args(self, name:str, args:dict)->dict:
+        spec = self.specs[name]
+        # [bong][2027-01-02] 자료 번호만 받는 도구는 프로그램이 가져온 글 전체를 봄 (DA-049 FR-010)
+        whole_text = await self.write_blocks[name].prepare_call(tool_name=name, args=args) if name in self.write_blocks else None
+        if whole_text is not None:
+            return {**args, spec.review_arg: whole_text}
+        if spec.review_arg == "" or len(spec.auto_args) == 0:
+            return args
+        texts = [str(args.get(arg_name) or "").strip() for arg_name in [spec.review_arg] + spec.auto_args]
+        return {**args, spec.review_arg: "\n".join(text for text in texts if text != "")}
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-01] 사용자에게 묻지 않고 진행해도 되는지 (DA-045 US7) => 하나라도 모자라면 예전처럼 물음
+    # -in : note = 방금 본 등급 (None 이면 검사하지 않음), provenance = 저장할 이름의 출처
+    #------------------------------------------------------------------
+    def _can_skip_asking(self, name:str, args:dict, note, provenance)->bool:
+        spec = self.specs.get(name)
+        if spec is None or note is None or len(spec.auto_args) == 0:
+            return False
+        is_listed = name in getattr(self.grade_checker, "auto_approve", [])       # 설정 [guard.classify].auto_approve
+        # 사람이 보는 승인 화면(터미널 · 웹)만 => 레시피 시험처럼 프로그램이 정하는 승인은 그 함수가 그대로 정함
+        is_shown_to_person = self.approver_takes_note
+        is_sure = note.confidence >= AUTO_MIN_CONFIDENCE
+        is_public = note.grade == "O" and is_sure and not note.is_partial() and not note.warn
+        has_origin_warning = len(provenance_lines(note=provenance, args=args)) > 0      # 파일 이름이 문서 글에서 왔으면 물음
+        return is_listed and is_shown_to_person and is_public and not has_origin_warning
+
+    #------------------------------------------------------------------
     # 시간 상한 안에서 그래프 돌리기 => 긴 색인에 쓴 시간은 빼고 잰다
     #------------------------------------------------------------------
     async def _run_with_budget(self, graph_input, config:dict, scope:RunScope)->dict:
-        budget_sec = float(self.settings.get("time_budget_sec", 180))
+        budget_sec = self._budget_sec(scope)
         start_time = time.monotonic()
         excluded_before = scope.excluded_sec
         task = asyncio.create_task(self.graph.ainvoke(graph_input, config))
@@ -690,9 +773,36 @@ class DocAgent:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+    # [bong][2027-01-01] 레시피인데 도구를 쓰지 않은 답의 끝에 붙일 글 (DA-045)
+    def _no_tool_notice(self)->str:
+        recipe = self.settings.get("recipe") or {}
+        if recipe.get("allowed_tools") == ["create_image"]:
+            return NO_PICTURE_NOTICE
+        return NO_TOOL_ANSWER_NOTICE
+
+    # [bong][2027-01-01] 그림 도구를 불렀는데 모두 실패하거나 거절됐는지 (DA-045)
+    def _has_only_failed_pictures(self, scope:RunScope)->bool:
+        pictures = [call for call in scope.tool_calls if call.name == "create_image"]
+        return len(pictures) > 0 and not any(call.ok for call in pictures)
+
+    # [bong][2027-01-01] 문서 저장을 불렀는데 하나도 저장하지 못했는지 (DA-009 US14)
+    # => 사용자가 거절했거나 레시피에 없는 도구라 막힌 것뿐이면 이미 아는 일이라 알리지 않음
+    def _has_only_failed_documents(self, scope:RunScope)->bool:
+        documents = [call for call in scope.tool_calls if call.name == "create_document"]
+        failed = [call for call in documents if call.approval != "rejected_user" and call.reason != "not_in_recipe"]
+        return len(failed) > 0 and not any(call.ok for call in documents)
+
+    # 이 질문의 시간 상한(초)
+    # [bong][2027-01-01] 회의 녹음을 붙였으면 두 배 (DA-047) => 2시간 32분 회의의 회의록은 쓰는 데만 80초이고, 고쳐 쓰면 180초를 넘음
+    def _budget_sec(self, scope:RunScope)->float:
+        budget_sec = float(self.settings.get("time_budget_sec", 180))
+        has_recording = any(attachment.recording is not None for attachment in scope.attachments)
+        is_long_writing = has_recording or len(scope.attachments) > 1           # [bong][2027-01-01] 파일 여럿을 모두 넣은 글도 오래 씀 (DA-010 US7)
+        return budget_sec * RECORDING_BUDGET_TIMES if is_long_writing else budget_sec
+
     # 이 질문에 남은 시간(초)
     def _left_sec(self, scope:RunScope, start_time:float)->float:
-        budget_sec = float(self.settings.get("time_budget_sec", 180))
+        budget_sec = self._budget_sec(scope)
         return budget_sec - (time.monotonic() - start_time - scope.excluded_sec)
 
     # 새 답을 결과와 대화 기록의 초안 자리에 넣기 => 다음 질문도 새 답을 봄
@@ -771,8 +881,8 @@ class DocAgent:
         if len(scope.attached_hits) > 0:        # [bong][2026-12-31] 붙인 파일이 있으면 색인도 늘 찾아 둘 다 근거로 (DA-010 US4)
             if not goes_to_writer(question=question, tool_names=tool_names, scope=scope):
                 return False
-            search_query = attached_query(question=question, attachment=scope.attachment)
-            self.notify("첨부 파일과 관련된 문서를 찾아보는 중…")
+            search_query = attached_query(question=question, attachments=scope.attachments)
+            self.notify("첨부 파일에서 찾아보는 중…" if scope.files_only else "첨부 파일과 관련된 문서를 찾아보는 중…")
         elif len(tool_names) == 0:
             if not self.settings.get("search_first", False):
                 return False
@@ -794,7 +904,7 @@ class DocAgent:
 
         # 2) 근거 받기 (문서 검색 블록이 줌)
         hits:list = []
-        for block in self.blocks:
+        for block in [] if scope.files_only else self.blocks:      # [bong][2027-01-01] 붙인 파일에서만 (DA-010 US6)
             block_hits = await block.answer_hits(scope=scope, query=search_query)
             if block_hits is not None:
                 hits = block_hits

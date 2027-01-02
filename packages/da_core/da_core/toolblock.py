@@ -86,6 +86,13 @@ class ToolBlock:
         return ""
 
     #------------------------------------------------------------------
+    # [bong][2027-01-02] 승인을 묻기 전에 미리 할 일 (DA-049) => approval_reason 은 기다릴 수 없는 함수라, 문서를 읽어 오는 일은 여기서 함
+    # -out: 등급을 볼 글 (None 이면 지금처럼 review_arg 인자의 글). 여기서 예외를 내면 안 됨
+    #------------------------------------------------------------------
+    async def prepare_call(self, tool_name:str, args:dict)->str | None:
+        return None
+
+    #------------------------------------------------------------------
     # 실행 전에 사용자 승인이 필요한지 => write · external 도구에만 물어본다
     # -in : tool_name = 'index_documents', args = {'path': '/…'}
     # -in : user_texts = 이번 대화에서 사용자가 직접 쓴 글들

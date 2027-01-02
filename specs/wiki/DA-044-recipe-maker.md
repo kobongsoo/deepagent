@@ -1,9 +1,15 @@
 ---
 type: Spec
 title: "DA-044 레시피 자동 만들기 · 시험 · 승인"
-description: 하고 싶은 일을 한 줄로 말하면 레시피(만드는 방법)를 써 주고 바로 저장할 수 있다. 임시 폴더에서 시험해 코드로 합격을 정하는 길도 있다. 템플릿은 레시피를 쓸 때 올리거나 고르며, 정하지 않으면 맞는 문서를 찾아 쓸지 묻는다. 터미널과 웹 [레시피] 탭에서 된다.
+description: 하고 싶은 일을 한 줄로 말하면 레시피(만드는 방법)를 써 주고 바로 저장할 수 있다. 임시 폴더에서 시험해 코드로 합격을 정하는 길도 있다. 템플릿은 채팅에서 말로 부르면 찾아 쓰고, 폴더의 index.md 로 관리하며 추천도 한다. 터미널과 웹 [레시피] 탭에서 된다.
 resource: ../DA-044-recipe-maker/spec-v5.md
 sources:
+- id: s4
+  resource: ../DA-044-recipe-maker/spec-v7.md
+  title: DA-044-recipe-maker spec-v7.md
+- id: s3
+  resource: ../DA-044-recipe-maker/spec-v6.md
+  title: DA-044-recipe-maker spec-v6.md
 - id: s2
   resource: ../DA-044-recipe-maker/spec-v5.md
   title: DA-044-recipe-maker spec-v5.md
@@ -18,6 +24,12 @@ tags:
 - 문서 템플릿
 - 비슷한 문서 올리기
 - 양식
+- 양식 미리보기
+- 템플릿 추천
+- 템플릿 목록
+- 말로 템플릿 부르기
+- template index
+- template preview
 - 워드 양식
 - docx template
 - document template
@@ -47,6 +59,9 @@ tags:
 | `criteria · write · trial · judge · flow · record` | 만들기 부품 | `packages/da_app/da_app/recipes/maker/` |
 | [레시피] 탭 · `RecipeDesk` · `/api/recipe-maker` | 웹 화면 | `packages/da_app/da_app/web/recipe_desk.py`, `static/recipe.js` |
 | `find_templates` · `with_template` · `/api/recipe-template` | 쓸 때 템플릿 붙이기 | `packages/da_app/da_app/recipes/run_template.py`, `web/run_template.py`, `static/run_template.js` |
+| `draw_form` · `look_pptx · look_docx · look_hwpx` · `form_look.js` · `/api/recipe-template/look` | 양식 미리보기 | `packages/da_tool_document/da_tool_document/form_look.py`, `static/form_look.js` |
+| `TemplateFinder` · `is_asking_template` | 말로 부른 템플릿 찾기 · 추천 | `packages/da_app/da_app/recipes/named_template.py` |
+| `read_template_index` · 양식 폴더의 `index.md` | 템플릿 목록(사람이 적음) | `packages/da_app/da_app/recipes/template_index.py` |
 | `RecipeMatcher` | 질문과 비슷한 레시피 찾기 | `packages/da_app/da_app/recipes/match.py` |
 | `examples` · `index.md` · `update_index` | 부르는 말 · 레시피 목록 | `SKILL.md` 머리말, `packages/da_app/da_app/recipes/index_file.py` |
 | `template` · `form_maker` · `--template` | 템플릿 부품 · 옵션 | `packages/da_app/da_app/recipes/maker/` |
@@ -60,8 +75,11 @@ tags:
 # 핵심 결정
 
 * 웹의 기본 화면은 말 한 줄 → 만드는 방법 → 저장이다. 시험은 하고 싶을 때만 하고, 안 한 것은 '시험 안 함' 으로 보인다. 해 본 것이 떨어지면 고치기 전에는 저장할 수 없다.
-* 템플릿은 쓸 때마다 이번 실행에만 붙는다. 정하지 않으면 등록된 템플릿 · 양식 폴더(`[recipes].form_dirs`) · 볼 수 있는 색인 문서에서 이름이 맞는 것을 찾아 구성을 보이고 쓸지 묻고, 허락해야 쓴다.
-* 레시피를 고르지 않은 채팅 질문이 등록된 레시피와 비슷하면 쓸지 묻는다. 부르는 말은 레시피의 `examples` 에만 두고 코드에는 말투 규칙만 둔다. 사용자가 고르기 전에는 돌리지 않는다.
+* 채팅에 레시피 · 템플릿을 고르는 칸을 두지 않는다. 말로 부른 템플릿이 하나로 정해지면 묻지 않고 쓰고, 여럿이거나 못 찾으면 고르게 한다. 이름은 소리로도 견준다.
+* 템플릿 목록(양식 폴더의 `index.md`)은 사람이 적는다. 프로그램은 새 줄과 형식 칸만 맞춘다. 레시피의 `index.md` 와 반대다.
+* 템플릿은 쓸 때마다 이번 실행에만 붙는다. 이름을 부르지 않으면 등록된 템플릿 · 양식 폴더(`[recipes].form_dirs`) · 볼 수 있는 색인 문서에서 이름이 맞는 것을 찾아 구성을 보이고 쓸지 묻고, 허락해야 쓴다.
+* 양식을 고르면 오른쪽 칸에 생김새를 그린다(.pptx · .docx · .hwpx). 워드 · 한글을 띄우지 않고 파일을 직접 읽어 그리므로 글꼴 · 줄 나눔은 실제와 조금 다를 수 있다.
+* 채팅 질문과 맞는 레시피가 문서 · 그림을 저장하는 것 하나면 바로 시작하고(저장 앞 승인은 그대로), 읽기만 하거나 화면 · 프로그램을 움직이는 것이면 쓸지 묻는다. 부르는 말은 레시피의 `examples` 에만 두고 코드에는 말투 규칙만 둔다.
 * `index.md` 는 `SKILL.md` 들을 모아 프로그램이 만드는 보기용 목록이다. 권할 때는 `SKILL.md` 를 바로 읽는다.
 * `fill-blanks: true` 레시피는 글로 쓰는 칸을 알아서 채우고, 사실을 적는 칸은 [확인 필요] 로 남긴다.
 * 합격은 코드가 정한다. 만든 모델과 채점하는 모델이 같으므로 AI 의견은 참고로만 보인다.
@@ -81,6 +99,8 @@ tags:
 
 # 문서
 
+* [spec-v7](<../DA-044-recipe-maker/spec-v7.md>) - 말로 템플릿 부르기, 고르는 칸 없애기, 템플릿 목록과 추천
+* [spec-v6](<../DA-044-recipe-maker/spec-v6.md>) - 양식 미리보기와 그 상태 · 결과
 * [spec-v5](<../DA-044-recipe-maker/spec-v5.md>) - 한 줄로 만들기, 쓸 때 템플릿 붙이기, 그 상태와 결과
 * [spec-v4](<../DA-044-recipe-maker/spec-v4.md>) - 무엇을 왜 만드는지, 의견 검토, 요구사항 · 성공 기준, 지금 상태(머리말)
 * [plan-v4](<../DA-044-recipe-maker/plan-v4.md>) - 흐름 · 판정 함수 · 웹 길 · 고치는 곳

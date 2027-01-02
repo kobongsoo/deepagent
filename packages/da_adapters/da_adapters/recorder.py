@@ -16,6 +16,7 @@ from da_core import RUN_SCHEMA_VERSION, AgentResult
 
 __all__ = ["JsonlRecorder", "MpowerUseLog", "read_runs", "read_mpower_uses"]
 
+NEVER_SAVED_ARGS = {"create_image": ["description", "prompt_en"]}      # [bong][2027-01-01] 어느 설정에서도 값을 남기지 않는 인자 (DA-045 FR-011)
 RUN_FILE_PATTERN = "runs-*.jsonl"               # 실행 기록 파일 (날마다 하나)
 MPOWER_USE_FILE_PATTERN = "mpower-used-*.jsonl" # 문서중앙화 열람 기록 (달마다 하나)
 
@@ -59,6 +60,10 @@ class JsonlRecorder:
             row["client"] = client
         if self.policy_sha != "":
             row["policy_sha"] = self.policy_sha
+        for tool_call in row["tool_calls"]:                         # [bong][2027-01-01] 글을 남기는 설정이어도 남기지 않는 인자 (DA-045 FR-011)
+            for name in NEVER_SAVED_ARGS.get(tool_call["name"], []):
+                if name in tool_call["args"]:
+                    tool_call["args"][name] = "(남기지 않음)"
         if self.save_text:
             row["question"] = question
         else:

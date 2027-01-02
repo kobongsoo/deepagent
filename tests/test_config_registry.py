@@ -24,7 +24,8 @@ def test_default_config_is_complete_and_independent():
     config = load_config()
     assert os.path.isabs(config["parser"]["lib_path"])
     # [bong][2026-12-23] grade 는 이 컴퓨터에서 등급 검사를 켰는지에 따라 있거나 없음 (DA-018)
-    assert [name for name in config["tools"]["enabled"] if name != "grade"] == ["rag", "index", "shell", "read", "create"]    # [bong][2026-12-19] DA-004
+    # [bong][2027-01-01] image 는 기본 켜짐이라 그림 모델이 있는 컴퓨터에만 있음 (DA-045)
+    assert [name for name in config["tools"]["enabled"] if name not in ["grade", "image"]] == ["rag", "index", "shell", "read", "create"]    # [bong][2026-12-19] DA-004
     with open(DEFAULT_CONFIG_PATH, encoding="utf-8") as f:
         values = [line.split("#")[0] for line in f]                 # 주석을 뺀 값만
     assert not any("AgenticRAG" in value for value in values)       # 실행에 AgenticRAG 폴더가 필요 없음
