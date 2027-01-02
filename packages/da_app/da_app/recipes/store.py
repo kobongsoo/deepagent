@@ -336,7 +336,7 @@ def check_tools(config:dict, recipe:Recipe):
         if len(others) > 0:
             raise RecipeError(f'메일 도구는 다른 도구와 함께 쓸 수 없습니다: {", ".join(others)}')
         if not is_mail_ready(config):
-            raise RecipeError(f'{recipe.name} 은(는) 메일 챙김을 켜야 쓸 수 있습니다 — config 의 [care].enabled 와 [mail].enabled 확인')
+            raise RecipeError(f'{recipe.name} 은(는) 메일 알림을 켜야 쓸 수 있습니다 — config 의 [care].enabled 와 [mail].enabled 확인')      # [bong][2027-01-02] 탭 이름을 [알림] 으로
     # [bong][2027-01-02] 작업 장부를 읽는 레시피 (DA-052 FR-022) => 저장 · 명령 · 문서 찾기와 섞지 못함
     if is_work_recipe(recipe):
         others = [name for name in recipe.allowed_tools + recipe.optional_tools if name not in WORK_TOOLS]
@@ -433,7 +433,7 @@ def open_read_only_recipe(config:dict, name:str)->Recipe:
     if len(writes) > 0:
         raise RecipeError(f'예약에는 읽기만 하는 레시피만 쓸 수 있습니다. {recipe.name} 의 저장 도구: {", ".join(writes)}')
     if is_mail_recipe(recipe):                          # [bong][2027-01-02] 결과 파일에 메일 내용이 남지 않게 (DA-050 FR-025)
-        raise RecipeError(f'예약에서는 메일을 읽을 수 없습니다. {recipe.name} 대신 [챙김] 의 아침 모음을 쓰세요')
+        raise RecipeError(f'예약에서는 메일을 읽을 수 없습니다. {recipe.name} 대신 [알림] 의 아침 모음을 쓰세요')      # [bong][2027-01-02] 탭 이름을 [알림] 으로
     if is_work_recipe(recipe):                          # [bong][2027-01-02] 예약 실행은 장부를 읽지 못함 (DA-052 FR-019)
         raise RecipeError(f'예약에서는 작업 장부를 읽을 수 없습니다: {recipe.name}')
     if "look_video" in recipe.allowed_tools:            # [bong][2026-12-27] 예약에는 주지 않는 도구 (DA-030 FR-014)

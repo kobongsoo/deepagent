@@ -351,7 +351,7 @@ def _put_notice(config:dict, key:str, title:str, text:str, level:str, now:dateti
     practice = "[연습] " if is_practice(config) else ""
     has_cards = care_settings(config)["care"]["enabled"]
     cards = care_store(config) if has_cards else None
-    if has_cards and level != "notice" and cards.is_muted(RESEARCH_SOURCE, "kind", level):          # [챙김] 에서 그만하라고 함 => 결과는 [예약] 에 그대로 있음
+    if has_cards and level != "notice" and cards.is_muted(RESEARCH_SOURCE, "kind", level):          # [알림] 에서 그만하라고 함 => 결과는 [예약] 에 그대로 있음
         return
     hands.alert(title=practice + title, text=text)
     if not has_cards:

@@ -71,7 +71,7 @@ def remind_routes(desk, guarded, body_of)->list[Route]:
         desk._check()
         body = await body_of(request)
         if not is_on():
-            raise ValueError("챙김이 꺼져 있어 알려 드릴 수 없습니다. [챙김] 탭에서 [켜기]를 먼저 눌러 주세요")
+            raise ValueError("알림 살피기가 꺼져 있어 알려 드릴 수 없습니다. [알림] 탭에서 [켜기]를 먼저 눌러 주세요")      # [bong][2027-01-02] 탭 이름을 [알림] 으로
         if not isinstance(body.get("task"), str):
             raise ValueError("무엇을 알려 드릴지 적어 주세요")
         now = desk.now()

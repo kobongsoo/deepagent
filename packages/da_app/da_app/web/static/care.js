@@ -1,5 +1,5 @@
 //----------------------------------------------------------------------
-// deepagent 웹 화면 [챙김] 탭 (DA-050 US6) — 빌드 없는 JS
+// deepagent 웹 화면 [알림] 탭 (DA-050 US6) — 빌드 없는 JS
 // - 카드 보기 · 단추 · 지금 살펴보기 · 사람마다의 정함 · 메일 연결 · 설정 · 연습
 // - 보낸 사람 · 제목 · 요약은 남이 쓴 글이므로 모두 textContent 로만 넣음 => HTML 로 해석하지 않음
 // - app.js 의 make · api · sendQuestion, find.js 의 $ · button · say · showTab, progress.js 의 showWaiting 을 함께 씀
@@ -311,7 +311,7 @@ async function draftReply(card) {
   sendCare("POST", "/api/care/cards/" + card.id + "/draft", {});
   showTab("chat");
   const typed = questionBox.value;                       // 적던 글은 지우지 않음
-  questionBox.value = "챙김 카드 " + card.id + "번 메일에 답장 초안을 써 줘";
+  questionBox.value = "메일 카드 " + card.id + "번 메일에 답장 초안을 써 줘";      // [bong][2027-01-02] 탭 이름을 [알림] 으로
   chosenRecipe = DRAFT_RECIPE;
   await sendQuestion();
   questionBox.value = typed;

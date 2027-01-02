@@ -63,12 +63,12 @@ def run_care(config:dict, args, recorder, scheduler=None)->int:
         if args.care_command == "on":
             turn_on(config=config, config_path=args.config or "", scheduler=scheduler)
             every_min = effective_settings(config=config, store=care_store(config))["care"]["every_min"]
-            print(f'챙김을 켰습니다. {every_min}분마다 새 메일을 읽기만 합니다. 끄기: deepagent care off')
+            print(f'알림 살피기를 켰습니다. {every_min}분마다 새 메일을 읽기만 합니다. 끄기: deepagent care off')      # [bong][2027-01-02] 탭 이름을 [알림] 으로
             return EXIT_OK
         #-------------------------------------------------------------------
         if args.care_command == "off":
             turn_off(config=config, scheduler=scheduler)
-            print("챙김을 껐습니다. 카드와 설정은 남아 있습니다")
+            print("알림 살피기를 껐습니다. 카드와 설정은 남아 있습니다")      # [bong][2027-01-02] 탭 이름을 [알림] 으로
             return EXIT_OK
         #-------------------------------------------------------------------
         if args.care_command == "status":
@@ -97,7 +97,7 @@ def run_care(config:dict, args, recorder, scheduler=None)->int:
 def _status(config:dict, scheduler=None)->int:
     settings = care_settings(config)
     if not settings["care"]["enabled"]:
-        print("챙김: 꺼짐 — 설정 [care].enabled = true 로 켤 수 있습니다")
+        print("알림 살피기: 꺼짐 — 설정 [care].enabled = true 로 켤 수 있습니다")      # [bong][2027-01-02] 탭 이름을 [알림] 으로
         return EXIT_OK
     store = care_store(config)
     settings = effective_settings(config=config, store=store)

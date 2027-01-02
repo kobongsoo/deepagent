@@ -73,7 +73,7 @@ function drawRemindAsk(card, question, data) {
     if (!isOn) {                                         // 챙김부터 켬 => 그래야 정한 때에 살핌
       const power = await api("POST", "/api/care/power", { on: true });
       if (power.status >= 400) {
-        note.textContent = power.data.error || "챙김을 켜지 못했습니다";
+        note.textContent = power.data.error || "알림 살피기를 켜지 못했습니다";      // [bong][2027-01-02] 탭 이름을 [알림] 으로
         add.disabled = false;
         return;
       }
@@ -86,7 +86,7 @@ function drawRemindAsk(card, question, data) {
       return;
     }
     card.replaceChildren(make("p", "", "알림을 만들었습니다: " + response.data.item.when + " · " + response.data.item.task),
-      make("p", "muted", "그만두려면 \"알림 지워줘\"라고 하거나 [챙김]의 카드에서 지우세요"));
+      make("p", "muted", "그만두려면 \"알림 지워줘\"라고 하거나 [알림]의 카드에서 지우세요"));      // [bong][2027-01-02] 탭 이름을 [알림] 으로
     loadCare();
   });
   let isOn = data.is_on;
@@ -96,13 +96,13 @@ function drawRemindAsk(card, question, data) {
     const isReady = task.value.trim() !== "" && day.value !== "" && clock.value !== "";
     shown.textContent = isReady ? remindWindow(day.value, clock.value, data.every_min) + "에 PC 알림으로 알려 드립니다" : "";
     add.disabled = !isReady;
-    add.textContent = isOn ? "알림 만들기" : "챙김을 켜고 알림 만들기";
+    add.textContent = isOn ? "알림 만들기" : "알림 살피기를 켜고 알림 만들기";      // [bong][2027-01-02] 탭 이름을 [알림] 으로
   };
   for (const box of [task, day, clock]) box.addEventListener("input", function () { note.textContent = ""; draw(); });
   for (const choice of data.choices) {
     line.appendChild(button(choice.label, "secondary", function () { day.value = choice.date; clock.value = choice.time; note.textContent = ""; draw(); }));
   }
-  if (!isOn) note.textContent = "지금은 챙김이 꺼져 있습니다. 켜야 " + data.every_min + "분마다 살펴 정한 때에 알립니다";
+  if (!isOn) note.textContent = "지금은 알림 살피기가 꺼져 있습니다. 켜야 " + data.every_min + "분마다 살펴 정한 때에 알립니다";      // [bong][2027-01-02] 탭 이름을 [알림] 으로
   line.append(add, plainButton(question, line));
   card.append(shown, note, line);
   draw();
@@ -119,7 +119,7 @@ function drawRemindDrop(card, question, data) {
   }
   const line = make("div", "suggest-buttons");
   if (data.items.length === 0) {
-    card.appendChild(make("p", "", data.others === 0 ? "기다리는 미리 알림이 없습니다" : "그 말에 맞는 알림이 없습니다. [챙김]의 카드에서 보고 지울 수 있습니다"));
+    card.appendChild(make("p", "", data.others === 0 ? "기다리는 미리 알림이 없습니다" : "그 말에 맞는 알림이 없습니다. [알림]의 카드에서 보고 지울 수 있습니다"));      // [bong][2027-01-02] 탭 이름을 [알림] 으로
   } else {
     card.appendChild(make("p", "", "어느 알림을 지울까요?"));
     const said = make("p", "muted");

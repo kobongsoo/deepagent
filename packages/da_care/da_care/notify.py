@@ -1,7 +1,7 @@
 #----------------------------------------------------------------------
 # PC 알림 띄우기 (DA-050 T009) — 맥 osascript · 윈도우 PowerShell · 리눅스 notify-send
 # - 제목 · 보낸 사람은 남이 쓴 글 => 명령 글에 끼워 넣지 않고 늘 인자나 환경변수로만 넘김 (명령으로 해석되지 않게)
-# - 띄우지 못해도 살피기는 계속함 => 웹 [챙김] 탭의 숫자로 보임
+# - 띄우지 못해도 살피기는 계속함 => 웹 [알림] 탭의 숫자로 보임
 #--------------------------------------------------------------------------------
 # 호출 예시
 # is_shown = show_alert(title='회의 시간 변경 요청', text='가온상사 이부장 · 오늘까지')
@@ -20,7 +20,7 @@ __all__ = ["alert_command", "show_alert"]
 TIMEOUT_SEC = 15
 MAX_TITLE_CHARS = 80
 MAX_TEXT_CHARS = 160
-APP_NAME = "deepagent 챙김"
+APP_NAME = "deepagent 알림"      # [bong][2027-01-02] 탭 이름을 [알림] 으로
 # 첫 인자를 늘 우리 말(APP_NAME)로 둠 => 제목이 '-e …' 로 시작해도 osascript 의 옵션으로 읽히지 않음
 MAC_SCRIPT = ["on run argv", "display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)", "end run"]
 WINDOWS_APP_ID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"

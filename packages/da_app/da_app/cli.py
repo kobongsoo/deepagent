@@ -175,7 +175,7 @@ def _make_parser()->argparse.ArgumentParser:
     run_parser.add_argument("--scheduled", action="store_true", help="OS 스케줄러가 부름 (예정보다 많이 늦으면 건너뜀)")
     # [bong][2026-12-22] 모델 평가 (DA-012) => 측정 스크립트가 기본 설정 파일을 읽으므로 --config · --db · --groups 는 받지 않음
     # [bong][2027-01-02] 챙김 · 메일 (DA-050)
-    care_parser = commands.add_parser("care", help="챙김 켜기 · 끄기 · 상태 · 지금 살펴보기")
+    care_parser = commands.add_parser("care", help="알림 살피기 켜기 · 끄기 · 상태 · 지금 살펴보기")      # [bong][2027-01-02] 탭 이름을 [알림] 으로
     care_commands = care_parser.add_subparsers(dest="care_command", required=True)
     care_commands.add_parser("on", parents=[common], help="몇 분마다 새 메일을 살피게 함 (운영체제 스케줄러에 등록)")
     care_commands.add_parser("off", parents=[common], help="살피기를 끄고 등록을 지움")

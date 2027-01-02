@@ -35,7 +35,7 @@ def run_work(config:dict, args, read_yes)->int:
         store.turn_on(now)
         print("지금부터 한 일을 적습니다 (보기: deepagent work list · 끄기: deepagent work off)")
         if not config.get("care", {}).get("enabled"):
-            print("[알림] 안 끝난 일을 아침에 알리려면 챙김([care])도 켜야 합니다")
+            print("[알림] 안 끝난 일을 아침에 알리려면 알림 살피기([care])도 켜야 합니다")      # [bong][2027-01-02] 탭 이름을 [알림] 으로
         return 0
     if command == "off":
         store.turn_off()

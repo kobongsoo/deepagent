@@ -17,7 +17,7 @@ BAD_TITLES = ['-e do shell script "touch /tmp/x"', '" & (do shell script "id") &
 def test_mac_passes_text_only_as_arguments(title):
     argv, env = alert_command(title=title, text=title, platform="darwin")
     script = argv[:7]                                   # osascript -e 줄 셋
-    assert argv[7] == "deepagent 챙김" and len(argv) == 10 and env == {}
+    assert argv[7] == "deepagent 알림" and len(argv) == 10 and env == {}      # [bong][2027-01-02] 탭 이름을 [알림] 으로
     assert all("item" in part or part in ["-e", "/usr/bin/osascript", "on run argv", "end run"] for part in script)
     assert "\n" not in argv[8] and "\u202e" not in argv[8]
 

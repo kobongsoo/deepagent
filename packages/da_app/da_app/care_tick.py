@@ -41,7 +41,7 @@ DRY_LOOK = timedelta(days=1)                    # 미리 보기를 처음 할 �
 MAX_TRIES = 3                                   # 읽을 수 없는 메일은 이만큼 해 보고 넘어감
 CHAT_WAIT_SEC = 120                             # 채팅 중이면 이만큼까지 기다렸다 살핌
 CHAT_STALE_SEC = 900                            # 채팅 표시가 이보다 오래됐으면 남은 찌꺼기로 봄
-STATUS_TEXTS = {"ok": "", "off": "챙김이 꺼져 있습니다", "running": "앞 살피기가 아직 도는 중이라 건너뛰었습니다", "login": "메일 연결이 풀려 쉬고 있습니다. 다시 연결해 주세요",
+STATUS_TEXTS = {"ok": "", "off": "알림 살피기가 꺼져 있습니다", "running": "앞 살피기가 아직 도는 중이라 건너뛰었습니다", "login": "메일 연결이 풀려 쉬고 있습니다. 다시 연결해 주세요",      # [bong][2027-01-02] 탭 이름을 [알림] 으로
                 "model_down": "모델 서버가 답하지 않아 남은 메일은 다음에 봅니다", "mail_down": "메일함이 답하지 않아 다음에 다시 봅니다",
                 # [bong][2027-01-02] 기다려도 낫지 않는 까닭은 할 일을 함께 알림
                 "mail_api": "구글 콘솔에서 Gmail API 가 꺼져 있습니다. [사용]을 누르고 몇 분 뒤 다시 살펴보세요"}
@@ -298,7 +298,7 @@ class _Tick:
                 title = card["title"] if self.care["show_title"] else "알려 달라고 하신 일이 있습니다"
                 self._alert(title=title, text=text, cards=[card], is_counted=False)
         if len(cards) > DIGEST_MANY:                    # PC 가 꺼진 동안 쌓인 것 => 한 장으로
-            self._alert(title=f'알려 달라고 하신 일 {len(cards)}건', text="deepagent [챙김] 에서 보세요", cards=cards, is_counted=False)
+            self._alert(title=f'알려 달라고 하신 일 {len(cards)}건', text="deepagent [알림] 에서 보세요", cards=cards, is_counted=False)      # [bong][2027-01-02] 탭 이름을 [알림] 으로
         self.report.reminds = len(cards)
 
     def _tell(self, cards:list[dict]):
@@ -311,10 +311,10 @@ class _Tick:
             if place == "now":
                 now_cards.append(card)
         if len(now_cards) > DIGEST_MANY:                # 자던 동안 쌓인 것 => 한 장으로
-            self._alert(title=f'새로 챙길 것 {len(now_cards)}건', text="deepagent [챙김] 에서 보세요", cards=now_cards)
+            self._alert(title=f'새로 챙길 것 {len(now_cards)}건', text="deepagent [알림] 에서 보세요", cards=now_cards)      # [bong][2027-01-02] 탭 이름을 [알림] 으로
             return
         for card in now_cards:
-            title, text = "새로 챙길 것 1건", "deepagent [챙김] 에서 보세요"
+            title, text = "새로 챙길 것 1건", "deepagent [알림] 에서 보세요"      # [bong][2027-01-02] 탭 이름을 [알림] 으로
             if self.care["show_title"]:
                 title = card["title"]
                 text = " · ".join(part for part in [card["sender"], due_text(due=card["due"], today=self.now.date())] if part != "")
@@ -359,7 +359,7 @@ class _Tick:
         self.store.set_place([card["id"] for card in waiting], "morning")
         works = sum(card["source"] == WORK_SOURCE for card in waiting)          # [bong][2027-01-02] 메일과 따로 셈 (DA-052)
         replies = sum(card["level"] != "info" and card["source"] != WORK_SOURCE for card in waiting)
-        text = "deepagent [챙김] 에서 한 번에 보세요"
+        text = "deepagent [알림] 에서 한 번에 보세요"      # [bong][2027-01-02] 탭 이름을 [알림] 으로
         if self.report.status != "ok":                  # 못 본 것이 있으면 그렇다고 말함 => 메일이 없는 것으로 알지 않게 (FR-032)
             text = "새 메일은 아직 못 봤습니다 · " + text
         parts = [f'답할 것 {replies}건 · 참고 {len(waiting) - replies - works}건'] if len(waiting) > works else []

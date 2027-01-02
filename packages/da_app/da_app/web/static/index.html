@@ -19,10 +19,10 @@
       <button type="button" class="tab" id="compare-tab" data-tab="compare" role="tab" aria-selected="false" hidden>비교</button>
       <!-- [bong][2026-12-31] 레시피 (DA-044) -->
       <button type="button" class="tab" id="recipe-tab" data-tab="recipe" role="tab" aria-selected="false" hidden>레시피</button>
-      <!-- [bong][2027-01-02] 챙김 (DA-050) -->
+      <!-- [bong][2027-01-02] 알림 탭 (DA-050). 처음 이름은 챙김 => 사용자 결정으로 바꿈. 한 일 · 미리 알림 카드도 여기 있음 -->
       <!-- [bong][2027-01-02] 예약 (DA-051) -->
       <button type="button" class="tab" id="schedule-tab" data-tab="schedule" role="tab" aria-selected="false" hidden>예약</button>
-      <button type="button" class="tab" id="care-tab" data-tab="care" role="tab" aria-selected="false" hidden>챙김<span id="care-badge" class="care-badge" hidden></span></button>
+      <button type="button" class="tab" id="care-tab" data-tab="care" role="tab" aria-selected="false" hidden>알림<span id="care-badge" class="care-badge" hidden></span></button>
     </nav>
     <span class="hint">이 컴퓨터에서만 열립니다 · 서버를 끄면 대화는 사라집니다</span>
     <button type="button" id="forget-this" class="link" title="이 대화에서 한 일을 [한 일] 목록에 적지 않고, 적은 것은 지웁니다" hidden>이번 대화는 기억 안 함</button>
@@ -336,7 +336,7 @@
           </div>
         </div>
 
-        <div id="care-pages" class="care-pages" role="group" aria-label="챙김에서 볼 것">
+        <div id="care-pages" class="care-pages" role="group" aria-label="알림 탭에서 볼 것">
           <button type="button" class="secondary" data-page="cards">카드</button>
           <button type="button" id="work-page" class="secondary" data-page="work" hidden>한 일</button>
           <button type="button" class="secondary" data-page="mutes">정한 것</button>

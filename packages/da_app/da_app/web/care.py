@@ -1,5 +1,5 @@
 #----------------------------------------------------------------------
-# 웹 화면 [챙김] 탭 (DA-050 US6) — 카드 보기 · 단추 · 지금 살펴보기 · 메일 연결 · 설정
+# 웹 화면 [알림] 탭 (DA-050 US6) — 카드 보기 · 단추 · 지금 살펴보기 · 메일 연결 · 설정
 # - 탭은 [care].enabled 일 때만 보인다. 실제로 살피는 것은 탭 안의 켜기(또는 deepagent care on)로 따로 켠다
 # - 웹에서 바꾼 설정은 챙김 파일에만 적는다. config.toml 은 고치지 않고, 관리자가 잠근 값은 바꾸지 못한다
 # - 화면에는 카드에 적힌 것만 준다. 메일 본문 · 열쇠는 어느 길로도 나가지 않는다
@@ -84,7 +84,7 @@ class CareDesk:
 
     def _check(self):
         if not self.is_enabled:
-            raise CareRequestError("챙김이 꺼져 있습니다", status=404)
+            raise CareRequestError("알림 살피기가 꺼져 있습니다", status=404)      # [bong][2027-01-02] 탭 이름을 [알림] 으로
 
     def now(self)->datetime:
         return care_now(self.config, self.store)

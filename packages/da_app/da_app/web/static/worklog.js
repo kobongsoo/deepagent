@@ -1,5 +1,5 @@
 //----------------------------------------------------------------------
-// deepagent 웹 화면 [챙김] → [한 일] (DA-052 US2 · US6) — 빌드 없는 JS
+// deepagent 웹 화면 [알림] → [한 일] (DA-052 US2 · US6) — 빌드 없는 JS
 // - 허락 · 목록 · 찾기 · 지우기 · 이어서 하기 · 이번 대화는 기억 안 함
 // - [이어서 하기]는 입력창에 글을 넣고 파일을 붙일 뿐, 보내지 않음 (FR-016)
 // - care.js 의 sendCare · showCarePage · loadCare, app.js 의 make · api · questionBox, attach.js 의 addReadyAttachment 를 함께 씀
@@ -269,7 +269,7 @@ async function resumeWork(workId, near) {
 }
 
 // 채팅 입력창을 바꿔도 되는지 (답을 만드는 중이거나, 적던 글을 두겠다고 하면 false)
-// -option : errorBox = 까닭을 보일 곳 (기본은 [챙김] 탭, [예약] 탭은 제 것을 줌)
+// -option : errorBox = 까닭을 보일 곳 (기본은 [알림] 탭, [예약] 탭은 제 것을 줌)
 async function canFill(near, errorBox = $("care-error")) {
   if (isBusy) {
     say(errorBox, "채팅에서 답을 만드는 중입니다. 끝난 뒤 눌러 주세요", true);
@@ -327,4 +327,4 @@ $("forget-this").addEventListener("click", async function () {
   $("forget-this").disabled = response.status === 200;
 });
 
-loadCare();                                               // 켜져 있으면 [챙김] 탭을 보임
+loadCare();                                               // 켜져 있으면 [알림] 탭을 보임

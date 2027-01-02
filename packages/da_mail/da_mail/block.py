@@ -20,7 +20,7 @@ MAX_LISTED = 30
 class MailToolBlock(ToolBlock):
 
     def info(self)->BlockInfo:
-        return BlockInfo(name="mail", description="챙김 카드의 메일 보기 · 고른 메일 읽기", ports=["mail_desk"],
+        return BlockInfo(name="mail", description="메일 카드 보기 · 고른 메일 읽기", ports=["mail_desk"],      # [bong][2027-01-02] 탭 이름을 [알림] 으로
                          tools=[ToolSpec(name=name, side_effect="read", for_subagents=False) for name in MAIL_TOOLS])
 
     def prompt_rules(self)->str:
@@ -32,7 +32,7 @@ class MailToolBlock(ToolBlock):
 
         @tool
         async def list_mail_cards(company:bool=False)->str:
-            """챙김에 모인 새 메일 카드 목록(카드 번호 · 보낸 사람 · 제목 · 요약 · 기한). 메일 본문은 들어 있지 않음.
+            """[알림] 탭에 모인 새 메일 카드 목록(카드 번호 · 보낸 사람 · 제목 · 요약 · 기한). 메일 본문은 들어 있지 않음.
 
             Args:
                 company: 회사 주소로 온 메일만 보려면 true
@@ -48,12 +48,12 @@ class MailToolBlock(ToolBlock):
                 company_mark = " · 회사 메일" if "회사 메일" in card["tags"] else ""
                 lines.append(f'- 카드 {card["id"]} [{kind}{company_mark}] 보낸 사람: {card["sender"]} | 제목: {card["title"]} | 요약: {card["summary"] or "없음"} | 기한: {card["due"] or "없음"}')
             if len(shown) > MAX_LISTED:
-                lines.append(f'(나머지 {len(shown) - MAX_LISTED}장은 [챙김] 탭에서 볼 수 있음)')
+                lines.append(f'(나머지 {len(shown) - MAX_LISTED}장은 [알림] 탭에서 볼 수 있음)')      # [bong][2027-01-02] 탭 이름을 [알림] 으로
             return "\n".join(lines)
 
         @tool
         async def read_mail(card_id:int)->str:
-            """챙김 카드 번호로 그 메일 하나의 본문을 읽음. 카드에 없는 메일은 읽을 수 없음.
+            """메일 카드 번호로 그 메일 하나의 본문을 읽음. 카드에 없는 메일은 읽을 수 없음.
 
             Args:
                 card_id: list_mail_cards 가 알려 준 카드 번호

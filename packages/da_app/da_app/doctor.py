@@ -315,7 +315,7 @@ def _hooks_row(app:App)->dict:
 # [bong][2027-01-02] 챙김 · 메일 한 줄 (DA-050) => 켜짐 · 간격 · 마지막 살핌 · 메일 연결. 보관함은 열지 않음
 #----------------------------------------------------------------------
 def _care_row(app:App)->dict:
-    row:dict = {"name": "챙김 · 메일", "ok": True, "detail": ""}
+    row:dict = {"name": "메일 · 알림 살피기", "ok": True, "detail": ""}      # [bong][2027-01-02] 탭 이름을 [알림] 으로
     try:
         store = care_store(app.config)
         settings = effective_settings(config=app.config, store=store)

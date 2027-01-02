@@ -52,7 +52,7 @@ class WorkToolBlock(ToolBlock):
                 lines.append(f'- {moment:%m-%d}({"월화수목금토일"[moment.weekday()]}) {moment:%H:%M} [{work["kind"]}] {work["request"] or work_title(work)} | 상태: {state_text(work)}'
                              f'{" · 안 끝남" if work["is_open"] else ""} | 파일: {files}')
             if len(works) > MAX_LISTED:
-                lines.append(f'(나머지 {len(works) - MAX_LISTED}건은 [챙김] → [한 일] 에서 볼 수 있음)')
+                lines.append(f'(나머지 {len(works) - MAX_LISTED}건은 [알림] → [한 일] 에서 볼 수 있음)')      # [bong][2027-01-02] 탭 이름을 [알림] 으로
             return "\n".join(lines)
 
         return [find_my_work]
