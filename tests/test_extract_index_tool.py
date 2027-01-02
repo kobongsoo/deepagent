@@ -260,6 +260,11 @@ def test_copied_table_is_dropped():
     assert drop_copied_tables(answer=table, tables=[table]) == ""
     other = "비교\n\n| 회사 | 값 |\n| --- | --- |\n| 나 | 3 |"
     assert drop_copied_tables(answer=other, tables=[table]) == other
+    # [bong][2027-01-02] 칸 이름을 바꿔 다시 쓴 표 (DA-053) => 줄마다 붙일 표의 근거 번호가 있으면 지우고, 하나라도 다르면 남김
+    shown = "| 문서 | 원문 |\n|---|---|\n| 가 | [d_0000000000000001] |\n| 나 | [d_0000000000000002] |"
+    again = "| 계약 | 방식 |\n|---|---|\n| 가 | 1년씩 [d_0000000000000001] |"
+    assert drop_copied_tables(answer=f"찾았습니다.\n\n{again}\n\n끝", tables=[shown]) == "찾았습니다.\n\n끝"
+    assert "방식" in drop_copied_tables(answer=again + "\n| 다 | 없음 |", tables=[shown])
 
 
 @pytest.mark.parametrize("filters,titles", [

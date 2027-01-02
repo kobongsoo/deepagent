@@ -25,7 +25,7 @@ from ..policy import check_output_dir, policy_report
 from ..recipes.store import RecipeError, open_read_only_recipe
 from ..research_cli import install_schedule
 from ..schedule import ScheduleStore, SchedulerError, parse_every, pick_scheduler
-from ..schedule_cli import schedule_settings
+from ..schedule_cli import schedule_file, schedule_settings
 from .schedule import _day_text, _next_due
 
 __all__ = ["RepeatPage", "repeat_routes"]
@@ -36,7 +36,7 @@ __all__ = ["RepeatPage", "repeat_routes"]
 CLOCK = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 WEEKDAYS = "월화수목금토일"
 ANSWER_TEXTS = {"": "아직 고르지 않음", "remind": "알려만 주기", "schedule": "예약함", "no": "권하지 않음"}
-TOOL_WORDS = {"search_docs": "사내 문서 찾기", "create_document": "문서 저장", "create_image": "그림 만들기", "create_audio": "음성 만들기", "create_chart": "차트 만들기"}
+TOOL_WORDS = {"search_docs": "사내 문서 찾기", "survey_documents": "문서 전체 훑기", "create_document": "문서 저장", "create_image": "그림 만들기", "create_audio": "음성 만들기", "create_chart": "차트 만들기"}
 
 
 # 주기 → 예약의 글 -in : clock = '09:20' -out: '매주 월 09:20' (29 ~ 31일은 달마다 없어 28일로)
@@ -125,7 +125,7 @@ class RepeatPage:
         if plan["recipe"] != "":
             opened = open_read_only_recipe(config=self.config, name=plan["recipe"])
             recipe = {"name": opened.name, "sha": opened.sha}
-        store = ScheduleStore(schedule_settings(self.config)["file"])
+        store = ScheduleStore(schedule_file(self.config))
         scheduler = self.scheduler if self.scheduler is not None else pick_scheduler()
         item = store.add(question=plan["question"], every=plan["every"], output_dir=plan["folder"], os_name="practice" if is_practice(self.config) else scheduler.name, recipe=recipe)
         try:

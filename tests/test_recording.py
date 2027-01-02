@@ -93,10 +93,18 @@ def test_settings():
     assert recording_settings({}) is None and recording_settings(config(enabled=False, url="https://example.com")) is None
     settings = recording_settings(config())
     assert (settings["max_min"], settings["max_mb"], settings["language"], settings["part_chars"]) == (180, 500, "ko", 6000)
-    for wrong in [{"enabled": "yes"}, {"ffmpeg": ""}, {"url": ""}, {"max_min": 0}, {"max_mb": True}, {"url": "https://api.example.com/v1/audio"}]:
+    for wrong in [{"enabled": "yes"}, {"url": ""}, {"max_min": 0}, {"max_mb": True}, {"url": "https://api.example.com/v1/audio"}]:
         with pytest.raises(ConfigError):
             recording_settings(config(**wrong))
     assert "ffmpeg" in missing_program(settings)
+
+
+# [bong][2027-01-02] 기본으로 켜져 있으므로 ffmpeg 를 적지 않아도 멈추지 않음 : 깔린 것을 쓰고, 없으면 까닭만 알림
+def test_empty_ffmpeg_is_found_or_reported(monkeypatch):
+    monkeypatch.setattr("da_app.recording_setup.find_ffmpeg", lambda: "/찾은/ffmpeg")
+    assert recording_settings(config(ffmpeg=""))["ffmpeg"] == "/찾은/ffmpeg"
+    monkeypatch.setattr("da_app.recording_setup.find_ffmpeg", lambda: "")
+    assert missing_program(recording_settings(config(ffmpeg=""))) == "ffmpeg 가 깔려 있지 않음"
 
 
 async def test_recording_becomes_text(desk_of):

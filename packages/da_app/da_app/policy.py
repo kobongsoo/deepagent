@@ -45,6 +45,7 @@ STANDARD_BLOCKS = {"rag": "RagToolBlock", "index": "IndexToolBlock", "shell": "S
                    "grade": "GradeToolBlock",          # [bong][2026-12-23] DA-018
                    "media": "MediaToolBlock",          # [bong][2026-12-24] UI-001 2단계
                    "extract": "ExtractToolBlock",      # [bong][2026-12-28] DA-031
+                   "survey": "SurveyToolBlock",         # [bong][2027-01-02] DA-053
                    "audio": "AudioToolBlock",           # [bong][2027-01-02] DA-049
                    "image": "ImageToolBlock"}          # [bong][2027-01-01] DA-045
 SECRET_WORDS = ["uri", "key", "secret", "password", "token"]     # 이런 말이 든 키의 값은 화면에 보이지 않음 (비밀번호가 들 수 있음)

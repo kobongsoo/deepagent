@@ -8,10 +8,11 @@
 # result = await agent.ask(question='숙박비 한도는?')
 # await app.aclose()
 #--------------------------------------------------------------------------------
+import asyncio
 import os
 from typing import Callable
 
-from da_adapters import (HookRunner, ImageModelChecker, JevJudge, LlmFieldReader, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker, UnavailableImageChecker,
+from da_adapters import (HookRunner, ImageModelChecker, JevJudge, LlmFieldReader, LlmSurveyAsker, MongoDocStore, MongoMpowerStore, MpowerUseLog, StructDocParser, UnavailableGradeChecker, UnavailableImageChecker,
                          SqliteFieldStore, UniIndexer, UniSearch, UniStore, VideoSceneReader, VllmEmbedder, VllmReranker, VolumeStore,
                          drop_mpower_databases, find_mpower_databases)
 from da_core import ConfigError, MpowerError, PortError, name_key
@@ -191,6 +192,7 @@ class App:
         self.mpower_reader = IndexedReader(reader=self.mpower, open_retriever=self.open_mpower_retriever, use_log=use_log,
                                            settings=config["tools"].get("mpower", {}))
 
+        self.survey_lock = asyncio.Lock()                              # [bong][2027-01-02] 문서 훑기는 한 번에 하나 (DA-053)
         self.hooks_settings = hooks_settings(config)                   # [bong][2026-12-30] 도구 호출 훅 (DA-037)
         self.volume_settings = volume_settings(config)                 # [bong][2026-12-29] 대량 열람 확인 (DA-036)
         self.check_provenance = check_provenance_settings(config)      # [bong][2026-12-25] 저장할 이름 · 폴더의 출처를 볼지 (DA-023)
@@ -324,12 +326,28 @@ class App:
             ports["field_finder"] = FieldFinder(store=ports["field_index"], facts=ports["extract_desk"])
         return ports
 
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 문서 전체 훑기에 줄 포트 (DA-053). 주소가 사내인지는 config.py 가 이미 봄
+    # => 읽는 자리(turn_lock)는 에이전트가 달라도 하나 : 한 번에 하나만 훑음
+    #------------------------------------------------------------------
+    def make_survey_ports(self)->dict:
+        from .survey_desk import AppSurveyDesk
+
+        settings = self.config["tools"]["survey"]
+        llm = self.config["llm"]
+        desk = AppSurveyDesk(settings=settings, notify=self.notify, parser=self.parser, doc_search=self.retriever, store=self.store,
+                             groups=view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP])), turn_lock=self.survey_lock,
+                             file_scanner=self.scanner_for("read"))
+        return {"survey_desk": desk, "survey_asker": LlmSurveyAsker(base_url=llm["base_url"], model=llm["model"], api_key=llm.get("api_key", ""))}
+
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
     # [bong][2026-12-31] -option : tools_config = 바꿔 쓸 [tools] 사본 (레시피의 양식을 더한 것, DA-044)
     def load_blocks(self, without:list[str] | None=None, read_only:bool=False, tools_config:dict | None=None, mail_desk=None, work_desk=None)->list:      # [bong][2027-01-02] mail_desk = 메일 레시피일 때만 (DA-050)
         if tools_config is None:
             tools_config = self.config["tools"]
+        if read_only:                                       # [bong][2027-01-02] 예약 실행 · MCP 서버에는 문서 훑기를 주지 않음 (DA-053 FR-020)
+            without = [*(without or []), "survey"]
         if without:
             enabled:list = []
             for name in tools_config.get("enabled", []):
@@ -356,6 +374,8 @@ class App:
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
             ports["media_search"] = self.retriever
             ports["scene_reader"] = self.make_scene_reader()        # [bong][2026-12-27] DA-030
+        if "survey" in tools_config.get("enabled", []):     # [bong][2027-01-02] DA-053
+            ports.update(self.make_survey_ports())
         if "extract" in self.config["tools"]["enabled"]:    # [bong][2026-12-28] DA-031. [bong][2026-12-29] 추출 블록을 빼고 불러도 검색 도구의 조건 인자가 씀 (DA-035)
             ports.update(self.make_extract_ports())
         groups = view_groups(self.config.get("acl", {}).get("groups", [PUBLIC_GROUP]))
@@ -411,14 +431,19 @@ class App:
         if recipe is not None and is_work_recipe(recipe):
             work_desk, without, tools_config = WorkDesk(self.config), [], {"enabled": ["worklog"], "worklog": {"block": "da_worklog.block:WorkToolBlock"}}
         blocks = self.load_blocks(without=without, read_only=read_only, tools_config=tools_config, mail_desk=mail_desk, work_desk=work_desk)
-        return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
+        volume = self._make_volume_guard()
+        agent = DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
                         checkpointer=checkpointer, grade_checker=self.grade_checker,
                         read_memory=self._memory_reader(use_memory=use_memory),
                         check_provenance=self.check_provenance,          # [bong][2026-12-25] DA-023
                         hooks=self.make_hook_gate(),                     # [bong][2026-12-30] DA-037
-                        volume=self._make_volume_guard(),                # [bong][2026-12-29] DA-036
+                        volume=volume,                                   # [bong][2026-12-29] DA-036
                         model_slots=model_slots)                # [bong][2026-12-24] 함께 쓸 동시 호출 자리 (DA-013 2단계)
+        for loaded in blocks:                               # [bong][2027-01-02] 훑기는 대량 열람 확인과 모델 자리도 봄 (DA-053)
+            if loaded.info.name == "survey":
+                loaded.block.desk.join(volume=volume, slots=agent.model_slots)
+        return agent
 
     #------------------------------------------------------------------
     # [bong][2026-12-31] 레시피의 양식을 더한 [tools] 사본 (DA-044 FR-045) => 사용자가 설정 파일을 고치지 않아도 되게

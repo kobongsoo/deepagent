@@ -41,6 +41,9 @@ def make_evidence_reader(doc_search, groups:list[str])->Callable[[dict], Awaitab
         #-------------------------------------------------------------------
         if doc_id.startswith("f_"):                     # 파일에서 바로 읽음 => 경로만 (section_path 에 들어 있음)
             shown["note"] = "파일에서 바로 읽은 문서입니다. 원문은 그 파일을 열어 보세요."
+            pieces = evidence.get("pieces", [])          # [bong][2027-01-02] 훑기가 찾은 문장의 앞뒤 글 (DA-053 FR-008) => 이 대화에서 이미 읽은 글
+            if len(pieces) > 0:
+                shown["pieces"] = [{"section_path": piece["section_path"], "page": piece["page"], "text": piece["text"]} for piece in pieces]
             return shown
         #-------------------------------------------------------------------
         if not doc_id.startswith("d_") or doc_search is None:

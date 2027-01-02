@@ -39,6 +39,7 @@ from .attachment import Attachment, attached_query, attachment_message, missed_n
 from .bookmark import LOAD_SPEC, LOAD_TOOL, BookmarkMiddleware, bookmark_settings, make_load_evidence_tool      # [bong][2026-12-31] 근거 책갈피 (DA-041)
 from .chat_model import CuttableChatOpenAI, is_draft_cut
 from .cited_pieces import cited_pieces                  # [bong][2027-01-01] DA-010 FR-024
+from .model_slots import ModelSlots                     # [bong][2027-01-02] DA-053
 from .citation import CITATION_PATTERN, check_citation_content, check_citations
 from .mask_offer import MaskedDraft, make_mask_offer          # [bong][2027-01-01] DA-048
 from .guard import SUBAGENT_TOOL, RunGuard, read_key, review_grade
@@ -92,6 +93,10 @@ RECIPE_RULE = """
 # [bong][2027-01-01] 그림만 만드는 레시피 (DA-045) => 거절하는 답이 대부분이라 "다시 물어봐 주세요" 는 맞지 않음. 저장했다고 잘못 말한 경우도 이 글로 알 수 있음
 NO_PICTURE_NOTICE = "[알림] 이번에는 그림을 만들지 않았습니다. 저장된 파일이 없습니다."
 # [bong][2027-01-01] 그림 도구를 불렀지만 한 장도 저장하지 못함 (DA-045) => 모델이 저장했다고 답한 일이 있어 프로그램이 붙임
+# [bong][2027-01-02] 모두 찾아 달라는 말 (DA-053)
+FIND_ALL_PATTERN = re.compile(r"빠짐없이|빠뜨리지|하나도 빼|(모두|모든|전부|전체).{0,40}(찾아|골라|추려|뽑아)")
+SEARCH_ONLY_NOTICE = ("※ 검색으로 찾은 몇 건만 보고 답했습니다. 빠진 것이 있을 수 있습니다. 끝까지 읽어 모두 찾으려면 폴더를 함께 말해 주세요 "
+                      "(예: \"계약서 폴더에서 … 빠짐없이 찾아줘\").")
 PICTURE_FAILED_NOTICE = "[알림] 그림은 저장되지 않았습니다."
 # [bong][2027-01-01] 문서 저장을 불렀지만 하나도 저장하지 못함 (DA-009 US14) => "저장했습니다" 라고 답한 일이 있어 프로그램이 붙임
 DOCUMENT_FAILED_NOTICE = "[알림] 문서는 저장되지 않았습니다."
@@ -147,18 +152,62 @@ def _message_text(message)->str:
 #----------------------------------------------------------------------
 def drop_copied_tables(answer:str, tables:list[str])->str:
     table_lines = {line.strip() for table in tables for line in table.split("\n") if line.strip() != ""}
+    table_ids = set(CITATION_PATTERN.findall("\n".join(tables)))
     kept:list = []
-    is_in_table = False                                     # 표 안의 줄인지
-    is_copy = False                                         # 지금 줄이 옮겨 적은 것인지
-    for line in answer.split("\n"):
-        text = line.strip()
-        is_row = text.startswith("|")
-        if not (is_row and is_in_table):                    # 표는 첫 줄(머리줄)로만 정함 => '| --- |' 줄은 어느 표나 같음
-            is_copy = text in table_lines
-        is_in_table = is_row
-        if not is_copy:
+    table:list = []                                         # 지금 모으는 표의 줄들
+    for line in answer.split("\n") + [""]:                  # 끝의 빈 줄 => 마지막 표도 닫히게
+        if line.strip().startswith("|"):
+            table.append(line)
+            continue
+        if not _is_copied_table(rows=table, table_lines=table_lines, table_ids=table_ids):
+            kept += table
+        table = []
+        if line.strip() not in table_lines or line.strip() == "":
             kept.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 답에 있는 표를 모두 지우기 (DA-053 US8) => 표만 가리키던 바로 위의 제목 줄('**찾은 계약서 (6건)**' · '## …')도 함께
+# -out: 표가 없는 글
+#----------------------------------------------------------------------
+def drop_all_tables(answer:str)->str:
+    kept:list = []
+    is_in_table = False
+    for line in answer.split("\n"):
+        text = line.strip()
+        if not text.startswith("|"):
+            is_in_table = False
+            kept.append(line)
+            continue
+        if is_in_table:
+            continue
+        is_in_table = True
+        # 표의 첫 줄 => 위의 빈 줄을 건너 제목이면 지움
+        while len(kept) > 0 and kept[-1].strip() == "":
+            kept.pop()
+        above = kept[-1].strip() if len(kept) > 0 else ""
+        is_title = above.startswith("#") or (len(above) > 4 and above.startswith("**") and above.endswith("**"))
+        if is_title:
+            kept.pop()
+        kept.append("")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
+# 머리줄이 같거나, [bong][2027-01-02] 줄마다 붙일 표에 있는 근거 번호를 적었으면 같은 표로 봄 (DA-053) => 칸 이름만 바꿔 다시 쓰는 일이 있음
+def _is_copied_table(rows:list[str], table_lines:set[str], table_ids:set[str])->bool:
+    if len(rows) == 0:
+        return False
+    if rows[0].strip() in table_lines:
+        return True
+    data_rows = rows[2:]                                    # 머리줄과 '|---|' 줄을 뺌
+    if len(data_rows) == 0:
+        return False
+    for row in data_rows:
+        row_ids = set(CITATION_PATTERN.findall(row))
+        if len(row_ids) == 0 or not row_ids <= table_ids:
+            return False
+    return True
 
 
 #######################################################################################################
@@ -211,7 +260,7 @@ class DocAgent:
         self.model = model                              # [bong][2026-12-21] 답 고쳐 쓰기에도 같은 모델을 씀 (DA-001 T020b)
         self.evidence_by_session:dict[str, list] = {}   # 대화마다 지금까지 본 근거 => 앞 질문의 문서를 인용해도 됨
         self.blocks = [loaded.block for loaded in blocks]      # [bong][2026-12-22] 답 전용 단계의 근거를 받을 블록 (T020h)
-        self.model_slots = model_slots if model_slots is not None else asyncio.Semaphore(concurrency)      # 모델 동시 호출 자리
+        self.model_slots = model_slots if model_slots is not None else ModelSlots(concurrency)      # 모델 동시 호출 자리
         self.graph = self._build(model=model, blocks=blocks)
 
     #------------------------------------------------------------------
@@ -247,7 +296,7 @@ class DocAgent:
                 tools.append(built_tool)
                 if spec.for_subagents and spec.side_effect == "read":            # 하위 에이전트에는 읽기 도구만
                     subagent_tools.append(built_tool)
-                if spec.side_effect != "read":
+                if spec.side_effect != "read" or spec.may_ask:      # [bong][2027-01-02] 오래 걸리는 읽기 도구도 까닭이 있으면 물음 (DA-053)
                     self.write_blocks[spec.name] = loaded.block         # [bong][2027-01-02] DA-049
                     interrupt_on[spec.name] = {"allowed_decisions": ["approve", "reject"],
                                                "when": self._make_approval_check(loaded.block)}
@@ -533,6 +582,9 @@ class DocAgent:
             if result.answer != "" and self._has_only_failed_documents(scope):           # [bong][2027-01-01] 문서도 같은 까닭 (DA-009 US14)
                 await self._replace_answer(answer=f'{result.answer}\n\n{DOCUMENT_FAILED_NOTICE}', messages=state["messages"],
                                            session_id=session_id, result=result)
+            if result.answer != "" and self._is_search_only_for_all(scope):              # [bong][2027-01-02] 모두 찾아 달라는데 검색 몇 건만 봄 (DA-053)
+                await self._replace_answer(answer=f'{result.answer}\n\n{SEARCH_ONLY_NOTICE}', messages=state["messages"],
+                                           session_id=session_id, result=result)
             missed_lines = missed_notices(scope.attachments)                             # [bong][2027-01-01] 녹음에서 읽지 못한 시간대 (DA-047 FR-013)
             if result.answer != "" and len(missed_lines) > 0:
                 await self._replace_answer(answer="\n\n".join([result.answer] + missed_lines), messages=state["messages"],
@@ -579,11 +631,22 @@ class DocAgent:
         draft_answer = result.draft_answer                  # 초안 칸은 답 고쳐 쓰기의 것이라 그대로 둠
         tables = list(scope.answer_tables.values())
         own_text = drop_copied_tables(answer=result.answer, tables=tables)
+        # [bong][2027-01-02] 훑기 답에서는 모델이 쓴 표를 모두 지움 (DA-053 US8) => 원문과 견주지 않은 표라 조항을 줄이거나 지어 적는 일이 있음. 견준 표는 프로그램이 붙임
+        if any(key.startswith("survey|") for key in scope.answer_tables):
+            own_text = drop_all_tables(own_text)
         answer = "\n\n".join([own_text] + tables if own_text != "" else tables)
+        # [bong][2027-01-02] 붙인 표에 적힌 근거 번호도 눌러 볼 수 있게 (DA-053) => 도구가 장부에 적은 문서만
+        shown_ids = set(CITATION_PATTERN.findall("\n".join(tables))) - {evidence.doc_id for evidence in result.evidence}
+        result.evidence = result.evidence + [evidence for evidence in scope.evidence if evidence.doc_id in shown_ids]
+        result.cited_pieces = result.cited_pieces + cited_pieces(answer="\n".join(tables), marked=scope.table_hits, found=[])
         if state is None:                                   # 시간 상한 => 끝난 답이 대화 기록에 없음
             result.answer = answer
             return
-        await self._replace_answer(answer=answer, messages=state["messages"], session_id=session_id, result=result)
+        # [bong][2027-01-02] 훑기 표는 화면에만 (DA-053 US8) => 대화 기록에 두면 다음 답에서 모델이 표를 통째로 베껴 씀. 찾은 문서와 번호는 도구 결과로 기록에 남아 있음
+        other_tables = [table for key, table in scope.answer_tables.items() if not key.startswith("survey|")]
+        kept_answer = "\n\n".join([own_text] + other_tables if own_text != "" else other_tables)
+        await self._replace_answer(answer=kept_answer if kept_answer != "" else answer, messages=state["messages"], session_id=session_id, result=result)
+        result.answer = answer
         result.draft_answer = draft_answer
 
     #------------------------------------------------------------------
@@ -595,6 +658,15 @@ class DocAgent:
             await self._replace_answer(answer=UNFINISHED_ANSWER, messages=messages, session_id=session_id, result=AgentResult())
         except Exception as e:                              # 지우지 못해도 멈추기는 그대로 끝나야 함
             self.notify(f'[알림] 멈춘 답을 대화에서 지우지 못했습니다: {type(e).__name__}')
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] '빠짐없이 찾아줘' 인데 훑지 않고 검색 결과로만 답했는지 (DA-053)
+    # => 폴더를 말하지 않으면 검색 몇 건만 보고 "2건입니다" 라고 답하는 일이 실제로 있었음 (맞는 것은 5건)
+    #------------------------------------------------------------------
+    def _is_search_only_for_all(self, scope:RunScope)->bool:
+        has_survey = any(block.info().name == "survey" for block in self.blocks)
+        is_surveyed = any(call.name == "survey_documents" for call in scope.tool_calls)      # 그만둔 것도 사용자가 정한 것
+        return has_survey and not is_surveyed and len(scope.evidence) > 0 and FIND_ALL_PATTERN.search(scope.question) is not None
 
     # [bong][2026-12-23] 앞당겨 부른 판정을 쓰지 않았으면 정리 (DA-019) => 끝났으면 쓴 토큰은 셈
     def _close_search_check(self, scope:RunScope):

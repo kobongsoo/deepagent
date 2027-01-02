@@ -23,7 +23,7 @@ from .memory_file import load_memory, memory_path, memory_settings
 from .mpower_setup import check_text_stays_inside, is_internal_address
 from .research_setup import audio_reason, research_settings, search_state            # [bong][2027-01-02] DA-051
 from .schedule import ScheduleStore
-from .schedule_cli import schedule_settings
+from .schedule_cli import schedule_file
 from .worklog_setup import work_now, work_store, worklog_settings       # [bong][2027-01-02] DA-052
 from .policy import constraint_lines, policy_report
 
@@ -165,6 +165,17 @@ async def _check_extract(app:App)->str:
             index_text = "색인에 저장 · 조건으로 찾기 켜짐" if index["enabled"] else f'색인에 저장 꺼짐 ({index["off_reason"]})'
             return f'칸 목록 {len(loaded.block.schemas)}개{f" ({names})" if names else ""} · {saves} · {index_text}'
     return "꺼짐"
+
+
+# [bong][2027-01-02] 문서 전체 훑기 (DA-053)
+async def _check_survey(app:App)->str:
+    settings = app.config["tools"].get("survey", {})
+    if "survey" not in app.config["tools"]["enabled"]:
+        reason = settings.get("off_reason", '[tools].enabled 에 "survey" 가 없거나 관리자 정책이 막음')
+        return f'꺼짐 ({reason})'
+    speed = app.make_survey_ports()["survey_desk"].speed()
+    words = "낱말로 먼저 찾음 · " if settings["words_first"] else ""
+    return f'켜짐 · {words}1초에 약 {speed:,.0f}자로 어림 · {settings["ask_over_sec"]}초 넘으면 먼저 물음 · 한 번에 {settings["max_total_sec"] // 60}분 · {settings["max_documents"]:,}건까지'
 
 
 # [bong][2027-01-01] 말로 그림 만들기 (DA-045) => 기본이 켜짐이라, 모델이 없어 못 쓰는 것은 오류가 아니라 까닭만 알림. 그림을 그려 보지는 않음 (메모리를 많이 씀)
@@ -374,7 +385,7 @@ def _research_row(app:App)->dict:
     try:
         settings = research_settings(app.config)
         search = search_state(app.config)
-        items = [item for item in ScheduleStore(schedule_settings(app.config)["file"]).items() if "order" in item and item.get("every") != ""]
+        items = [item for item in ScheduleStore(schedule_file(app.config)).items() if "order" in item and item.get("every") != ""]
         is_inside = is_internal_address(url=app.config["llm"]["base_url"], internal_hosts=app.config.get("mpower", {}).get("internal_hosts", []))
     except (ConfigError, PortError, sqlite3.Error, OSError) as e:
         row["ok"] = False
@@ -541,7 +552,7 @@ async def _check_guide_elements(app:App)->str:
 #----------------------------------------------------------------------
 async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
     checks = [("생성 모델", _check_llm), ("임베딩", _check_embed), ("리랭커", _check_rerank),
-              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("말로 입력하기", _check_voice), ("회의 녹음 붙이기", _check_recording), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("그림 만들기", _check_image), ("음성 만들기", _check_audio), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
+              (_store_label(app), _check_mongo), ("도면 · 사진 찾기", _check_media), ("녹음 · 동영상 찾기", _check_av), ("말로 입력하기", _check_voice), ("회의 녹음 붙이기", _check_recording), ("동영상 장면 보기", _check_look), ("서식 항목 추출", _check_extract), ("문서 전체 훑기", _check_survey), ("그림 만들기", _check_image), ("음성 만들기", _check_audio), ("문서 파서", _check_parser), ("도구 블록", _check_tools), ("저장 전 등급 검사", _check_grade),
               ("사용자 지침", _check_memory), ("화면 안내 모델", _check_guide_model), ("상품 비교 모델", _check_compare_model),
               ("화면 레시피", _check_web_form)]
     checks.append(("프로그램 레시피", _check_app_recipe))       # [bong][2026-12-25] DA-029

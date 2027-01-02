@@ -280,7 +280,7 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         tab = hub.tabs.get(request.path_params["session"])
         if tab is None:
             return JSONResponse({"error": "대화가 없습니다"}, status_code=404)
-        hub.stop(tab)
+        hub.press_stop(tab)                             # [bong][2027-01-02] 훑는 중이면 그때까지의 결과를 보임 (DA-053)
         return Response(status_code=204)
 
     #------------------------------------------------------------------

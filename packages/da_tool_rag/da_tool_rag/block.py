@@ -248,7 +248,7 @@ class RagToolBlock(ToolBlock):
             """
             clean_doc_id = doc_id.strip().strip("[]")               # 모델이 [d_…] 째로 넣는 경우
             if clean_doc_id.startswith("f_"):                       # [bong][2026-12-19] 파일에서 바로 읽은 문서의 번호
-                return "오류: f_ 로 시작하는 번호는 파일에서 바로 읽은 문서입니다. read_document 로 여세요."
+                return "오류: f_ 로 시작하는 번호는 파일에서 바로 읽은 문서입니다. 번호 말고 문서 이름을 read_document 에 넣어 여세요."      # [bong][2027-01-02] 번호를 그대로 넣어 못 여는 일이 있었음
             document = await doc_search.get_document(doc_id=clean_doc_id, groups=groups, section_id=section_id,
                                                      page=page, offset=offset, max_chars=document_chars)
             if document.state != "ok":

@@ -470,6 +470,61 @@ def _prepare_extract_tool(config:dict):
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-02] 문서 전체 훑기 도구의 설정 맞추기 (DA-053)
+# - 꺼져 있어도 값이 틀렸으면 알림. 켰는데 쓸 수 없으면 까닭을 off_reason 에 두고 뺌 => doctor 가 보여 줌
+# - 읽기 폴더 · 형식 · 크기는 [tools.read] 값을 베낌 => 관리자 정책이 폴더를 줄인 뒤에 불러야 함
+#----------------------------------------------------------------------
+SURVEY_TOOL = "survey"
+SURVEY_DEFAULTS = {"batch_chars": 4000, "workers": 2, "ask_over_sec": 30, "max_total_sec": 1800, "max_documents": 1000, "timeout_sec": 120, "chars_per_sec": 1000}
+SURVEY_RANGES = {"batch_chars": (1000, 30000), "workers": (1, 8), "ask_over_sec": (0, 600), "max_total_sec": (10, 14400), "max_documents": (1, 10000),
+                 "timeout_sec": (5, 600), "chars_per_sec": (10, 100000)}
+
+
+def _prepare_survey_tool(config:dict):
+    from .mpower_setup import is_internal_address
+
+    tools = config.get("tools", {})
+    enabled = tools.get("enabled")
+    settings = tools.get(SURVEY_TOOL)
+    if not isinstance(enabled, list) or settings is None:
+        return
+    if not isinstance(settings, dict):
+        raise ConfigError("[tools.survey] 는 절이어야 함")
+
+    # 1) 값 검사
+    if not isinstance(settings.setdefault("enabled", False), bool):
+        raise ConfigError(f'[tools.survey].enabled 는 true · false 여야 함:{settings["enabled"]!r}')
+    if not isinstance(settings.setdefault("words_first", True), bool):       # US8
+        raise ConfigError(f'[tools.survey].words_first 는 true · false 여야 함:{settings["words_first"]!r}')
+    for key, (low, high) in SURVEY_RANGES.items():
+        value = settings.setdefault(key, SURVEY_DEFAULTS[key])
+        is_whole = isinstance(value, int) and not isinstance(value, bool)
+        if not is_whole or not low <= value <= high:
+            raise ConfigError(f'[tools.survey].{key} 는 {low} ~ {high} 사이의 정수여야 함:{value!r}')
+
+    # 2) 쓸 수 있는 상태인지
+    if SURVEY_TOOL not in enabled:
+        return
+    off_reason:str = ""
+    base_url = str(config.get("llm", {}).get("base_url", ""))
+    if not settings["enabled"]:
+        off_reason = "[tools.survey].enabled = false"
+    elif not is_internal_address(url=base_url, internal_hosts=config.get("mpower", {}).get("internal_hosts", [])):
+        off_reason = "생성 모델이 이 컴퓨터나 사내에 있지 않음 (문서 글이 밖으로 나감)"
+    elif "read" not in enabled:
+        off_reason = "파일 읽기 도구(read)가 꺼져 있음"
+    if off_reason != "":
+        tools["enabled"] = [name for name in enabled if name != SURVEY_TOOL]
+        settings["off_reason"] = off_reason
+        return
+
+    # 3) 읽기 폴더 · 형식 · 크기 베끼기
+    for key in ["read_roots", "extensions", "max_file_mb"]:
+        if key in tools.get("read", {}):
+            settings[key] = tools["read"][key]
+
+
+#----------------------------------------------------------------------
 # [bong][2027-01-01] 말로 그림 만들기 도구의 설정 맞추기 (DA-045)
 # - 꺼져 있으면 도구를 모델에 보이지 않음. 켰는데 쓸 수 없는 컴퓨터면 까닭을 off_reason 에 두고 뺌 => doctor 가 보여 줌
 # - 꺼져 있어도 값이 틀렸으면 알림. 모델은 저절로 받지 않음 (FR-008)
@@ -571,7 +626,7 @@ def _prepare_audio_tool(config:dict):
         settings[key] = os.path.expanduser(value.strip()) if is_path else value.strip()
     recording = config.get("web", {}).get("recording", {})
     if settings["ffmpeg"] == "":
-        settings["ffmpeg"] = str(recording.get("ffmpeg") or "") or _find_ffmpeg()
+        settings["ffmpeg"] = str(recording.get("ffmpeg") or "") or find_ffmpeg()
     settings["model_path"] = _downloaded_model(settings["model_path"])
 
     # 2) 쓸 수 있는 상태인지
@@ -602,7 +657,7 @@ def _prepare_audio_tool(config:dict):
 
 
 # 깔린 ffmpeg 찾기 -out: 경로 ('' = 없음)
-def _find_ffmpeg()->str:
+def find_ffmpeg()->str:
     for path in [shutil.which("ffmpeg")] + FFMPEG_PLACES:
         if path and os.access(path, os.X_OK):
             return path
@@ -709,6 +764,7 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
     _prepare_media_tool(config)                         # [bong][2026-12-24] UI-001 2단계
     _prepare_extract_tool(config)                       # [bong][2026-12-28] DA-031
     _prepare_audio_tool(config)                         # [bong][2027-01-02] DA-049
+    _prepare_survey_tool(config)                        # [bong][2027-01-02] DA-053
     _prepare_image_tool(config)                         # [bong][2027-01-01] DA-045
 
     # 3) 꼭 있어야 하는 값 확인

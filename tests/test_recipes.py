@@ -391,7 +391,11 @@ def test_app_makes_recipe_agent(tmp_path, monkeypatch):
     config["recipes"]["dirs"] = [str(tmp_path)]
     made:dict = {}
     loaded:list = []
-    monkeypatch.setattr("da_agent.DocAgent", lambda **kwargs: made.update(kwargs))
+
+    def fake_agent(**kwargs):                   # [bong][2027-01-02] 훑기가 에이전트의 모델 자리를 봄 (DA-053) => 자리가 있는 가짜를 돌려줌
+        made.update(kwargs)
+        return SimpleNamespace(model_slots=None)
+    monkeypatch.setattr("da_agent.DocAgent", fake_agent)
     load = App.load_blocks
 
     def spy(self, **kwargs):

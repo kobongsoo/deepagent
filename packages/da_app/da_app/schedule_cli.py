@@ -19,7 +19,7 @@ from .recipes import RecipeError, open_read_only_recipe
 from .schedule import (MPOWER_BLOCKS, ScheduleStore, SchedulerError, parse_every, pick_scheduler)
 
 __all__ = ["schedule_add", "schedule_list", "schedule_rm", "make_store", "schedule_settings", "schedule_argv", "program_argv",
-           "protected_paths", "DEFAULT_STORE_PATH", "DEFAULT_RESULT_DIR", "MAC_PROTECTED_DIRS"]
+           "protected_paths", "schedule_file", "DEFAULT_STORE_PATH", "DEFAULT_RESULT_DIR", "MAC_PROTECTED_DIRS"]
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -76,27 +76,35 @@ def protected_paths(config:dict, output_dir:str, platform:str="", home:str="")->
 # [schedule] 절 읽기 (없으면 기본값)
 # -out: {'file': …, 'output_dir': 절대경로, 'skip_if_late_min': 15}
 # => 맥에서 결과 폴더 · 읽을 폴더가 보호 폴더 안이면 ConfigError (열기 전에 글자로 검사)
+# [bong][2027-01-02] -option : reads_folders = False 면 결과 폴더만 봄 (조사 보고는 이 컴퓨터의 문서를 읽지 않음, DA-051)
 #----------------------------------------------------------------------
-def schedule_settings(config:dict)->dict:
+def schedule_settings(config:dict, reads_folders:bool=True)->dict:
     from da_tool_document.write_file import resolve_output_dir     # 결과 폴더 검사는 문서 저장과 같은 규칙 (홈 전체 · 최상위 금지)
 
     section = config.get("schedule", {})
     output_dir = str(section.get("output_dir", "") or "").strip()
     if output_dir == "":
         output_dir = DEFAULT_RESULT_DIR
-    found = protected_paths(config=config, output_dir=output_dir)
+    checked_config = config if reads_folders else {"tools": {}}
+    found = protected_paths(config=checked_config, output_dir=output_dir)
     if len(found) > 0:
         raise ConfigError('맥의 예약 실행(백그라운드)은 문서 · 데스크탑 · 다운로드 · iCloud 폴더를 열면 허락을 기다리며 멈춥니다. '
                           f'다른 폴더로 바꿔 주세요: {" / ".join(found)}')
     skip_if_late_min = section.get("skip_if_late_min", DEFAULT_SKIP_IF_LATE_MIN)
     if not isinstance(skip_if_late_min, int) or skip_if_late_min < 1:
         raise ConfigError(f'[schedule].skip_if_late_min 은 1 이상의 정수:{skip_if_late_min!r}')
-    return {"file": str(section.get("file", DEFAULT_STORE_PATH) or DEFAULT_STORE_PATH),
+    return {"file": schedule_file(config),
             "output_dir": resolve_output_dir(output_dir), "skip_if_late_min": skip_if_late_min}
 
 
+# [bong][2027-01-02] 예약 목록 파일의 자리만 => 폴더 검사를 하지 않음
+# => 목록을 보는 것만으로 검사에 걸리면, 읽을 폴더가 기본값(~/Documents/…)인 맥에서 웹 화면이 통째로 안 뜸
+def schedule_file(config:dict)->str:
+    return str(config.get("schedule", {}).get("file", DEFAULT_STORE_PATH) or DEFAULT_STORE_PATH)
+
+
 def make_store(config:dict)->ScheduleStore:
-    return ScheduleStore(schedule_settings(config)["file"])
+    return ScheduleStore(schedule_file(config))
 
 
 #----------------------------------------------------------------------

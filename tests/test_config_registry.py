@@ -2,6 +2,7 @@
 # 설정 읽기 · 블록 등록 시험 (FR-011 ~ 017)
 #----------------------------------------------------------------------
 import os
+import tomllib
 
 import pytest
 
@@ -25,10 +26,21 @@ def test_default_config_is_complete_and_independent():
     assert os.path.isabs(config["parser"]["lib_path"])
     # [bong][2026-12-23] grade 는 이 컴퓨터에서 등급 검사를 켰는지에 따라 있거나 없음 (DA-018)
     # [bong][2027-01-01] image 는 기본 켜짐이라 그림 모델이 있는 컴퓨터에만 있음 (DA-045)
-    assert [name for name in config["tools"]["enabled"] if name not in ["grade", "image"]] == ["rag", "index", "shell", "read", "create"]    # [bong][2026-12-19] DA-004
+    # [bong][2027-01-02] audio 도 기본 켜짐이라 음성 모델이 있는 컴퓨터에만 있음 (DA-049)
+    assert [name for name in config["tools"]["enabled"] if name not in ["grade", "image", "audio"]] == ["rag", "index", "shell", "read", "create", "survey"]    # [bong][2026-12-19] DA-004
     with open(DEFAULT_CONFIG_PATH, encoding="utf-8") as f:
         values = [line.split("#")[0] for line in f]                 # 주석을 뺀 값만
     assert not any("AgenticRAG" in value for value in values)       # 실행에 AgenticRAG 폴더가 필요 없음
+
+
+# [bong][2027-01-02] 음성 · 회의록 · 알림 · 메일 · 하던 일 · 조사 보고는 기본 켜짐 (사용자 결정). 이 컴퓨터의 config.local.toml 은 보지 않음
+@pytest.mark.parametrize("keys", [("tools", "audio"), ("tools", "survey"), ("web", "voice"), ("web", "recording"), ("care",), ("mail",), ("worklog",), ("research",)])
+def test_daily_features_are_on_by_default(keys):
+    with open(DEFAULT_CONFIG_PATH, "rb") as f:
+        section = tomllib.load(f)
+    for key in keys:
+        section = section[key]
+    assert section["enabled"] is True
 
 
 def test_local_config_env_and_relative_path(tmp_path, monkeypatch):

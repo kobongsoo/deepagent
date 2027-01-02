@@ -80,6 +80,32 @@ class VolumeGuard:
             scope.volume_pending.add(doc_hash)
         return None
 
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 문서 여럿을 한 번에 열기 전에 물어야 하는지 (DA-053 FR-015) => 장부에는 적지 않음. 읽은 뒤 finish 가 셈
+    # -in : keys = 열 문서들을 가리키는 글
+    # -out: note:dict | None (check 와 같음)
+    #------------------------------------------------------------------
+    def plan(self, keys:list[str], scope:RunScope)->dict | None:
+        if scope.volume_decision != "":
+            return None
+        now = self.now()
+        note:dict = {"reason": "", "count": 0, "limit": self.daily_reads, "at": now.isoformat(timespec="seconds")}
+        try:
+            new_count, count = 0, 0
+            for doc_hash in {_doc_hash(key) for key in keys}:
+                is_counted, count = self.store.look(day=now.date().isoformat(), doc_hash=doc_hash)
+                if not is_counted and doc_hash not in scope.volume_pending:
+                    new_count += 1
+            note["count"] = count + len(scope.volume_pending) + new_count
+            if new_count > 0 and 0 < self.daily_reads < note["count"]:
+                note["reason"] = "daily"
+        except (sqlite3.Error, OSError):                # 셀 수 없으면 묻는 쪽으로
+            if self.daily_reads > 0:
+                note["reason"] = "count_failed"
+        if self.work_hours is not None and self._is_off(now):
+            note["reason"] = "off_hours"
+        return note if note["reason"] != "" else None
+
     # 휴일 표가 도는 중에 깨졌으면 묻는 쪽으로
     def _is_off(self, now:datetime)->bool:
         try:

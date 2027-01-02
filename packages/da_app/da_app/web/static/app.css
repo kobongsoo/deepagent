@@ -571,6 +571,7 @@ button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top
 .quick-save .maker-field { flex: 0 1 280px; margin: 0; }
 .quick-revise { margin: 0 0 10px; }
 .suggest-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.read-rest { margin: 10px 0; }      /* [bong][2027-01-02] [나머지도 읽기] (DA-053 US8) */
 
 @media (max-width: 900px) {
   .hint { display: none; }

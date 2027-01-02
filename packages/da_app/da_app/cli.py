@@ -30,10 +30,11 @@ import json
 import os
 import signal
 import sys
+import threading
 from datetime import datetime, timezone
 
 from da_adapters import JsonlRecorder, read_mpower_uses, read_runs
-from da_core import HOOK_LINE_START, VOLUME_LINE_START, AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines, remove_hidden_characters
+from da_core import HOOK_LINE_START, SOFT_STOP, VOLUME_LINE_START, SoftStop, AgentResult, ConfigError, MpowerError, PortError, degraded_text, find_existing_path, grade_lines, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines, remove_hidden_characters
 
 from .app import App, is_mpower_connection_changed, mpower_connection_key, next_read_connection, stream_enabled
 from .config import check_db_name, find_old_settings, load_config
@@ -320,7 +321,7 @@ def _ask_approval(tool_name:str, args:dict, reason:str, note=None, provenance=No
         print(f'\n{reason}\n  도구: {tool_name}', file=sys.stderr)
     else:
         print(f'\n[승인 필요] {tool_name} — {reason}', file=sys.stderr)
-    for line in _approval_lines(args):
+    for line in _approval_lines(args) if tool_name != "survey_documents" else []:      # [bong][2027-01-02] 훑기는 까닭에 모두 적혀 있음 (DA-053)
         print(line, file=sys.stderr)
     if note is not None:                                # 긴 글 뒤, 묻는 줄 바로 위 => 지나치지 않게
         for line in grade_lines(note):
@@ -480,15 +481,37 @@ class Commands:
     # -in : agent = DocAgent, options = agent.ask 에 넘길 값 (question, session_id, topic)
     # -out: (result:AgentResult, printer:AnswerPrinter | None) => 그대로 _print_answer 에 넘김
     #------------------------------------------------------------------
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 문서를 훑는 중의 Ctrl+C 는 훑기만 멈추고 결과를 보임 (DA-053). 한 번 더 누르거나 다른 때면 예전처럼 질문을 멈춤
+    #------------------------------------------------------------------
+    async def _with_soft_stop(self, answering):
+        soft_stop = SoftStop()
+        SOFT_STOP.set(soft_stop)
+        plain_handler = signal.getsignal(signal.SIGINT)      # asyncio 가 넣어 둔 처리 (질문 멈추기)
+
+        def on_ctrl_c(number, frame):
+            if soft_stop.request():
+                print("\n[멈춤] 지금까지 찾은 것을 정리합니다 (한 번 더 누르면 질문을 멈춤)", file=sys.stderr)
+            elif callable(plain_handler):
+                plain_handler(number, frame)
+
+        if threading.current_thread() is not threading.main_thread():       # 신호는 주 스레드에서만 받을 수 있음
+            return await answering
+        signal.signal(signal.SIGINT, on_ctrl_c)
+        try:
+            return await answering
+        finally:
+            signal.signal(signal.SIGINT, plain_handler)
+
     def _ask_agent(self, agent, **options)->tuple:
         is_for_person = sys.stdout.isatty() and not self.args.json      # 파이프 · 파일 · JSON 은 지금처럼 끝난 뒤 한 번에
         if not is_for_person or not stream_enabled(self.config):
-            return self._run(agent.ask(**options)), None
+            return self._run(self._with_soft_stop(agent.ask(**options))), None
 
         from .answer_print import AnswerPrinter
         printer = AnswerPrinter(output=sys.stdout)
         try:
-            return self._run(agent.ask(**options, stream=printer.stream)), printer
+            return self._run(self._with_soft_stop(agent.ask(**options, stream=printer.stream))), printer
         except KeyboardInterrupt:
             printer.stopped()
             raise
@@ -1138,7 +1161,7 @@ class Commands:
         from .app import view_groups
         from .compare_setup import compare_settings
         from .recipes.store import maker_settings
-        from .recording_setup import make_note_desk, recording_settings
+        from .recording_setup import make_note_desk, missing_program, recording_settings
         from da_recording import Listener
         from .web import Attachments, CareDesk, CompareDesk, MediaDesk, RecipeDesk, Recordings, RunTemplates, SchedulePage, Voice, WebHub, WebRecipes, WorkPage, build_web_app, find_free_port, make_evidence_reader, voice_settings, web_settings
 
@@ -1147,6 +1170,12 @@ class Commands:
         compare_settings(self.config)                   # [bong][2026-12-25] 틀린 값이면 서버를 띄우기 전에 알림 (DA-027)
         maker_settings(self.config)                     # [bong][2026-12-31] 위와 같음 (DA-044)
         recording = recording_settings(self.config)     # [bong][2027-01-01] 회의 녹음 붙이기 (DA-047). 꺼져 있으면 None
+        # [bong][2027-01-02] 기본으로 켜져 있으므로, 모자란 프로그램이 있으면 웹을 멈추지 않고 녹음 붙이기만 뺌
+        if recording is not None:
+            missing = missing_program(recording)
+            if missing != "":
+                print(f'[info]회의 녹음 붙이기를 쓸 수 없습니다: {missing}', file=sys.stderr)
+                recording = None
         voice = voice_settings(self.config)             # [bong][2027-01-01] 말로 입력하기 (DA-010 US5). 꺼져 있으면 None
         if self.args.port is not None:
             refuse_locked_argument(config=self.config, full_key="web.port", argument="--port")       # [bong][2026-12-23] DA-014

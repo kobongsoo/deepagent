@@ -17,5 +17,6 @@ from .note_reader import *          # [bong][2027-01-01] 회의 녹취록에서 
 from .recorder import *
 from .reranker import *
 from .scene_reader import *          # [bong][2026-12-27] 동영상 장면을 보고 답하기 (DA-030)
+from .survey_asker import *          # [bong][2027-01-02] 훑기가 모델에 묻는 길 (DA-053)
 from .uni_store import *             # [bong][2026-12-24] UNI-INDEX 저장 · 검색 (UI-001 1단계)
 from .volume_store import *          # [bong][2026-12-29] 하루에 연 문서 수 (DA-036)

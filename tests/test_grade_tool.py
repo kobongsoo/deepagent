@@ -233,7 +233,8 @@ ON = '[guard.classify]\nenabled = true\nbase_url = "http://127.0.0.1:9100"\n'
 
 def test_off_by_default(tmp_path):
     # [bong][2027-01-01] image 는 기본 켜짐이라 그림 모델이 있는 컴퓨터에만 있음 (DA-045)
-    assert [name for name in make_config(tmp_path)["tools"]["enabled"] if name != "image"] == ["rag", "index", "shell", "read", "create"]
+    # [bong][2027-01-02] audio 도 기본 켜짐이라 음성 모델이 있는 컴퓨터에만 있음 (DA-049)
+    assert [name for name in make_config(tmp_path)["tools"]["enabled"] if name not in ["image", "audio"]] == ["rag", "index", "shell", "read", "create", "survey"]
 
 
 def test_on_shares_read_settings(tmp_path):

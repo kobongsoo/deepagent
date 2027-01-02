@@ -1,7 +1,7 @@
 ---
 type: Spec
 title: "DA-050 메일 알림과 챙김"
-description: Gmail(읽기 권한만)이나 회사 메일 서버의 새 메일을 몇 분마다 살펴, 답할 것만 PC 알림과 웹 [알림] 탭으로 먼저 알림. 챙김 카드 바탕은 DA-051 · 052 도 씀. 기본 꺼짐.
+description: Gmail(읽기 권한만)이나 회사 메일 서버의 새 메일을 몇 분마다 살펴, 답할 것만 PC 알림과 웹 [알림] 탭으로 먼저 알림. 챙김 카드 바탕은 DA-051 · 052 도 씀. 기본 켜짐, 계정을 연결해야 시작.
 resource: ../DA-050-mail-watch/spec.md
 sources:
 - id: s1

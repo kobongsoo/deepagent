@@ -90,6 +90,8 @@ class RunScope:
     session_id:str = ""                                             # 이 질문이 속한 대화 => 다음 질문의 '방금 뽑은 표 저장' 이 다른 대화의 표를 쓰지 않게
     shows_tables:bool = False                                       # True = 답 아래에 표를 그대로 붙여 주는 실행 (에이전트). MCP 는 False
     answer_tables:dict[str, str] = field(default_factory=dict)      # 답 아래에 그대로 붙일 표 {무엇을 뽑았는지: 표 글} => 모델이 값을 다시 쓰지 않게
+    table_hits:list[SearchHit] = field(default_factory=list)        # [bong][2027-01-02] 프로그램이 붙이는 표에 적은 근거의 글 => 근거를 누르면 보임 (DA-053 FR-008)
+    surveys:dict[str, object] = field(default_factory=dict)         # [bong][2027-01-02] 시작을 묻기 전에 정해 둔 훑기 {인자의 열쇠: Survey} (DA-053)
     extraction_note:dict = field(default_factory=dict)              # 방금 끝난 추출의 칸 이름 · 개수 => 가드가 꺼내 기록
 
     #==============================================================

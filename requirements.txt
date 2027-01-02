@@ -44,6 +44,7 @@ pytest-asyncio==1.5.0
 -e packages/da_tool_shell
 -e packages/da_tool_document
 -e packages/da_tool_extract
+-e packages/da_tool_survey
 -e packages/da_tool_image
 -e packages/da_tool_audio
 -e packages/da_tool_mpower

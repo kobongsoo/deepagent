@@ -43,9 +43,9 @@ def rhythm_of(row:dict)->Rhythm:
 # 이미 예약해 둔 질문들 => 읽지 못하면 없는 것으로 (권하는 것이 하나 늘 뿐)
 def scheduled_questions(config:dict)->list[str]:
     from .schedule import ScheduleStore
-    from .schedule_cli import schedule_settings
+    from .schedule_cli import schedule_file
     try:
-        return [str(item.get("question", "")) for item in ScheduleStore(schedule_settings(config)["file"]).items() if "order" not in item]
+        return [str(item.get("question", "")) for item in ScheduleStore(schedule_file(config)).items() if "order" not in item]
     except (ConfigError, OSError, ValueError):
         return []
 

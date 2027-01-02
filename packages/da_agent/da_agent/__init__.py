@@ -8,5 +8,6 @@ from .branches import *             # [bong][2026-12-31] 자료원별 비교 (DA
 from .citation import *
 from .guard import *
 from .answer_stream import *
+from .model_slots import *          # [bong][2027-01-02] 모델 동시 호출 자리 (DA-053)
 from .hooks import *                # [bong][2026-12-30] 도구 호출 훅 (DA-037)
 from .volume import *               # [bong][2026-12-29] 대량 열람 확인 (DA-036)

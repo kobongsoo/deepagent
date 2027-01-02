@@ -91,6 +91,9 @@ def _extraction_text(call:dict)->str:
     if not isinstance(note, dict) or len(note) == 0:
         return ""
     text = f' · 문서 {note.get("docs", 0)}건'
+    if note.get("survey") is True:                      # [bong][2027-01-02] 문서 전체 훑기 -out: ' · 문서 120건 · 끝까지 읽음 118 · 못 읽음 2 · 찾음 7' (DA-053)
+        names = [("word_docs", "낱말 있는 문서"), ("read", "끝까지 읽음"), ("partial", "일부만"), ("failed", "못 읽음"), ("unread", "읽지 않음"), ("left", "나머지"), ("found", "찾음"), ("check", "확인 필요")]
+        return text + "".join(f' · {title} {note[key]}' for key, title in names if note.get(key, 0) > 0)
     #==============================================================
     # [bong][2026-12-29] 색인에 저장 · 조건으로 찾기 -out: ' · 문서 5건 · 9칸 저장 · 바꿈 2' | ' · 문서 7건 · 낡음 2 · 모름 1' (DA-035)
     #==============================================================

@@ -1,6 +1,6 @@
 #----------------------------------------------------------------------
 # 회의 녹음으로 문서 만들기 (DA-047) — [web.recording] 읽기 · 질문 앞에 메모 만들기
-# - 기본은 꺼짐. 끄면 녹음도 녹취록도 지금의 파일 붙이기와 똑같이 다룬다
+# - 기본은 켜짐 [bong][2027-01-02]. ffmpeg · 처리기가 없으면 이 기능만 빠진다. 끄면 녹음도 녹취록도 지금의 파일 붙이기와 똑같이 다룬다
 # - 소리와 글은 이 컴퓨터나 사내 주소의 서버로만 보낸다 (FR-003)
 #
 # 호출 예시
@@ -19,6 +19,7 @@ from da_agent.rag_answer import asks_saving
 from da_core import ConfigError
 from da_recording import NoteMaker, make_sheet
 
+from .config import find_ffmpeg
 from .mpower_setup import is_internal_address
 
 __all__ = ["NoteDesk", "make_note_desk", "recording_settings"]
@@ -27,7 +28,7 @@ __all__ = ["NoteDesk", "make_note_desk", "recording_settings"]
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 SECTION = "web.recording"
-TEXT_KEYS = {"worker_python": None, "worker": None, "ffmpeg": None, "url": None, "model": None, "language": "ko"}      # None = 꼭 있어야 함
+TEXT_KEYS = {"worker_python": None, "worker": None, "ffmpeg": "", "url": None, "model": None, "language": "ko"}      # None = 꼭 있어야 함
 NUMBER_KEYS = {"max_min": (180, 5, 300), "max_mb": (500, 10, 2000), "piece_timeout_sec": (120, 10, 600),
                "notes_timeout_sec": (1200, 30, 3600), "part_chars": (6000, 1000, 8000)}                                  # 기본 · 가장 작은 값 · 가장 큰 값
 MIN_ROOM_CHARS = 2000               # 녹음이 여럿일 때 짧은 녹음에도 주는 메모 자리
@@ -53,6 +54,9 @@ def recording_settings(config:dict)->dict | None:
         if not isinstance(value, str) or (value == "" and default is None):
             raise ConfigError(f'설정 값 없음:[{SECTION}].{key}')
         settings[key] = value
+    # [bong][2027-01-02] 비어 있으면 깔린 ffmpeg 를 찾음. 못 찾으면 빈 글로 두고 missing_program 이 까닭을 알림 (기본으로 켜져 있어 여기서 멈추면 웹이 안 뜸)
+    if settings["ffmpeg"] == "":
+        settings["ffmpeg"] = find_ffmpeg()
 
     # 2) 수
     for key, (default, low, high) in NUMBER_KEYS.items():
@@ -73,6 +77,8 @@ def recording_settings(config:dict)->dict | None:
 # 쓸 수 있는 상태인지 (doctor 와 웹 시작이 봄) -out: 모자란 것 글 ('' = 괜찮음)
 #----------------------------------------------------------------------
 def missing_program(settings:dict)->str:
+    if settings["ffmpeg"] == "":                       # [bong][2027-01-02]
+        return "ffmpeg 가 깔려 있지 않음"
     if not os.access(settings["ffmpeg"], os.X_OK):
         return f'ffmpeg 를 실행할 수 없음: {settings["ffmpeg"]}'
     if not os.access(settings["worker_python"], os.X_OK):

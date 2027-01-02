@@ -84,6 +84,7 @@ function setLink(text, kind) {
 // 질문 하나의 화면 조각 만들기 (질문 말풍선 + 진행 알림 + 답 자리)
 //----------------------------------------------------------------------
 function newTurn(question) {
+  for (const line of logBox.querySelectorAll(".read-rest")) line.remove();      // [bong][2027-01-02] 이어 읽기는 바로 앞 결과에만 됨 (DA-053 US8)
   const welcome = logBox.querySelector(".welcome");
   if (welcome) welcome.remove();
 
@@ -138,7 +139,18 @@ function addProgress(kind, text) {
   }
   const notice = kind === "progress" ? noticeWork(text) : null;
   if (notice !== null) showWork(turn, notice.text, notice.note);
+  //--------------------------------------------------------------------
+  // [bong][2027-01-02] 몇 초마다 오는 진행은 막대로 보이고, 목록에는 한 줄만 고쳐 씀 (DA-053)
+  //--------------------------------------------------------------------
+  if (notice !== null && notice.percent !== undefined) {
+    turn.work.percent(notice.percent, 100);
+    if (turn.percentItem) {
+      turn.percentItem.textContent = text.trim();
+      return;
+    }
+  }
   const item = make("li", "", text.trim());
+  turn.percentItem = notice !== null && notice.percent !== undefined ? item : null;
   if (kind === "tool_end") {
     item.className = text.includes(" 실패 · ") ? "fail" : "end";
   }
@@ -319,6 +331,7 @@ function showAnswer(data, isError) {
     renderAnswerText(answer, data.answer || "");
   }
   turn.body.appendChild(answer);
+  if (data.read_rest) offerRest(turn.body, data.read_rest);      // [bong][2027-01-02] [나머지도 읽기 · 약 17분] (DA-053 US8)
   if (data.mail) showMailButtons(turn.body, data.mail, data.answer || "");      // [bong][2027-01-02] 답장 초안의 [초안 복사] · [메일 열기] (DA-050, care.js)
   showSavedFiles(turn.body, data.saved_files || []);   // [bong][2027-01-01] 저장한 문서의 [열기] · [미리보기] (DA-010 FR-026)
   // [bong][2026-12-29] 근거로 쓴 도면 · 사진의 미리보기 (DA-024 FR-025)
@@ -377,7 +390,8 @@ function showApproval(data) {
   turn.work.change("승인을 기다리는 중", "위의 내용을 보고 눌러 주세요");      // [bong][2027-01-01] FR-027
   const card = make("div", "approval");
   card.id = "approval-" + data.id;
-  const title = make("div", "approval-title", "승인 필요 — " + data.tool);
+  const isSurvey = data.tool === "survey_documents";      // [bong][2027-01-02] 저장이 아니라 오래 걸리는 읽기를 시작할지 물음 (DA-053)
+  const title = make("div", "approval-title", isSurvey ? "문서 전체 훑기 — 시작할까요?" : "승인 필요 — " + data.tool);
   card.appendChild(title);
   // [bong][2027-01-02] 까닭에 긴 글(음성으로 읽을 글)이 딸려 있으면 빈 줄 뒤를 굴려 보는 칸에 (DA-049 FR-004)
   const [reasonText, ...readingParts] = (data.reason || "").split("\n\n");
@@ -391,7 +405,7 @@ function showApproval(data) {
   // 짧은 인자는 한 줄, 줄바꿈이 든 긴 글은 따로
   const shortArgs = {};
   const longTexts = [];
-  for (const name of Object.keys(data.args || {})) {
+  for (const name of isSurvey ? [] : Object.keys(data.args || {})) {      // 훑기는 까닭 칸에 모두 적혀 있음
     const value = data.args[name];
     const isDocument = name === "content" && DOCUMENT_TOOLS.includes(data.tool);      // [bong][2027-01-01] 한 줄짜리 문서도 미리보기로 (FR-025)
     if (typeof value === "string" && (value.includes("\n") || isDocument)) {
@@ -428,9 +442,9 @@ function showApproval(data) {
   }
 
   const buttons = make("div", "approval-buttons");
-  const approveButton = make("button", data.mask ? "plain" : "", data.mask ? "그대로 승인" : "승인");      // [bong][2027-01-01] DA-048
-  const rejectButton = make("button", "reject", "거절");
-  const result = make("span", "approval-result", Math.round(data.timeout_sec / 60) + "분 안에 누르지 않으면 거절합니다");
+  const approveButton = make("button", data.mask ? "plain" : "", data.mask ? "그대로 승인" : isSurvey ? "시작" : "승인");      // [bong][2027-01-01] DA-048
+  const rejectButton = make("button", "reject", isSurvey ? "그만두기" : "거절");
+  const result = make("span", "approval-result", Math.round(data.timeout_sec / 60) + "분 안에 누르지 않으면 " + (isSurvey ? "시작하지 않습니다" : "거절합니다"));
   approveButton.type = "button";
   rejectButton.type = "button";
   approveButton.addEventListener("click", function () { sendDecision(data.id, "approve", card); });
@@ -852,6 +866,28 @@ async function sendQuestion(isPlain) {
     currentTurn.summary.textContent = "보내지 못함";
     finishTurn();
   }
+}
+
+//----------------------------------------------------------------------
+// [bong][2027-01-02] 낱말로 먼저 찾은 답 아래의 [나머지도 읽기 · 약 17분] (DA-053 US8)
+// - 누르면 정해진 말을 질문으로 보냄 => 시간을 보고 골랐으므로 시작을 다시 묻지 않음
+// -in : rest = {count: 256, time: "약 17분", question: "나머지도 읽어줘"}
+//----------------------------------------------------------------------
+function offerRest(body, rest) {
+  const line = make("div", "suggest-buttons read-rest");
+  const button = make("button", "", "나머지도 읽기 · " + rest.time);
+  button.type = "button";
+  button.title = "아직 읽지 않은 문서 " + rest.count + "건을 끝까지 읽습니다";
+  button.addEventListener("click", function () {
+    if (isBusy) return;
+    const draft = questionBox.value;                    // 그사이 적던 글은 지우지 않음
+    questionBox.value = rest.question;
+    chosenRecipe = "";
+    sendQuestion(true);
+    questionBox.value = draft;
+  });
+  line.appendChild(button);
+  body.appendChild(line);
 }
 
 // [bong][2026-12-31] 레시피를 만들어 달라는 말로 보임 => [레시피] 탭으로 갈지 물음 (DA-044 FR-006)

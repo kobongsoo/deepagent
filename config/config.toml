@@ -200,10 +200,11 @@ max_ids = 50               # 한 번에 받을 문서 번호 수 (관리서버�
 slow_sec = 2.0             # 관리서버가 이보다 늦게 답하면 '[느림]' 표시
 
 [tools]
-enabled = ["rag", "index", "shell", "read", "create", "grade", "media", "image", "audio"]   # 켤 블록 이름 ("grade" 는 [guard.classify].enabled 가 true 일 때만 켜짐 [bong][2026-12-23] DA-018,
+enabled = ["rag", "index", "shell", "read", "create", "grade", "media", "image", "audio", "survey"]   # 켤 블록 이름 ("grade" 는 [guard.classify].enabled 가 true 일 때만 켜짐 [bong][2026-12-23] DA-018,
                            #  "media" 는 [store.uni.media].enabled 가 true 일 때만 켜짐 [bong][2026-12-24] UI-001,
                            #  "image" 는 [tools.image].enabled 가 true 이고 모델이 있을 때만 켜짐 [bong][2027-01-01] DA-045,
-                          #  "audio" 는 [tools.audio].enabled 가 true 이고 모델이 있을 때만 켜짐 [bong][2027-01-02] DA-049)
+                          #  "audio" 는 [tools.audio].enabled 가 true 이고 모델이 있을 때만 켜짐 [bong][2027-01-02] DA-049,
+                          #  "survey" 는 [tools.survey].enabled 가 true 일 때만 켜짐 [bong][2027-01-02] DA-053)
 
 [tools.rag]
 block = "da_tool_rag:RagToolBlock"
@@ -298,6 +299,21 @@ max_total_sec = 300        # 한 번에 쓸 시간 상한 (넘으면 끝난 문�
 enabled = false            # 쓸 서식 몇 건으로 뽑기 정확도를 확인한 뒤 켤 것 (틀린 값이 저장되면 조건 찾기도 틀림). UNI-INDEX 색인을 서버에 둔 때([store.uni].type)는 안 됨
 max_matches = 200          # 한 번에 보일 문서 수 상한
 
+# [bong][2027-01-02] survey_documents — 폴더의 문서를 끝까지 읽어 맞는 것을 빠짐없이 찾기 (DA-053)
+# - 문서 글은 위 [llm] 서버로만 보냄 (이 컴퓨터나 사내 주소가 아니면 켜도 도구가 만들어지지 않음). 읽기 폴더 · 형식 · 크기는 [tools.read] 의 값
+[tools.survey]
+block = "da_tool_survey:SurveyToolBlock"
+enabled = true             # 기본 켜짐 (2027-01-02, 정확도를 재고 켬 — specs/DA-053-folder-read-through)
+words_first = true         # 낱말이 든 문서를 먼저 찾아 보이고, 나머지를 읽을지는 물음 (ask_over_sec 안에 다 읽을 수 있으면 바로 끝까지 읽음)
+batch_chars = 4000         # 한 번에 읽힐 글자 수. 크게 하면 빨라지지만 놓치는 것이 늘어남
+workers = 2                # 함께 읽을 묶음 수 (모델 서버가 함께 받을 수 있는 만큼)
+ask_over_sec = 30          # 이보다 오래 걸릴 것 같으면 시작하기 전에 물음
+max_total_sec = 1800       # 한 번에 쓸 시간 상한 (넘으면 그때까지의 결과를 보이고, 남은 것은 이어서 읽을 수 있음)
+max_documents = 1000       # 한 번에 읽을 문서 수 상한
+timeout_sec = 120          # 묶음 하나 · 문서 하나 여는 시간 상한
+chars_per_sec = 1000       # 처음 쓸 때의 예상 속도 (1초에 읽는 글자 수). 한 번 쓰고 나면 실제 속도로 어림
+speed_file = "~/.deepagent/survey_speed.json"     # 지난 속도를 적는 파일 (속도와 지문만)
+
 # [bong][2027-01-01] create_image — 말로 그림 만들기 (DA-045). 애플 실리콘 맥에서만, 한 장마다 승인 (공개 등급이면 묻지 않게: [guard.classify].auto_approve)
 # - 쓰기 전에 한 번 : bash scripts/setup_image_model.sh (약 16GB 를 받아 4비트로 바꿈. 저절로 받지 않음)
 # - 고객 납품 전에는 모델의 이용 정책(군사 · 감시 · 법집행 용도 금지)과 학습 자료를 다시 확인할 것 (spec.md 의 "정할 것")
@@ -319,7 +335,7 @@ check = false              # 다 그린 그림을 [llm] 모델에 보여 글자�
 # - 고객 납품 전에는 모델이 어떤 목소리로 학습했는지 다시 확인할 것 (spec.md 의 Assumptions)
 [tools.audio]
 block = "da_tool_audio:AudioToolBlock"
-enabled = false            # 켜면 말로 "이 보고서를 음성으로 만들어줘" 가 됨. 모델이나 파이썬 · ffmpeg 가 없으면 도구가 저절로 빠짐 (까닭은 deepagent doctor)
+enabled = true             # 기본 켜짐 (2027-01-02 사용자 결정). 말로 "이 보고서를 음성으로 만들어줘" 가 됨. 모델이나 파이썬 · ffmpeg 가 없으면 도구가 저절로 빠짐 (까닭은 deepagent doctor)
 python = "~/mlx/.venv/bin/python"       # mlx-audio 를 깐 파이썬 (deepagent 환경과 따로)
 model_path = "~/.cache/huggingface/hub/models--mlx-community--Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16"    # 음성 모델 폴더
 ffmpeg = ""                # 비우면 [web.recording].ffmpeg, 그것도 비었으면 깔린 것을 찾음
@@ -379,7 +395,7 @@ url_timeout_sec = 1800        # 받는 시간 상한
 # [bong][2027-01-01] 말로 입력하기 (DA-010 US5) — 웹 화면 입력창에 마이크 버튼이 생김. 말한 글은 입력창에만 들어가고 저절로 보내지 않음
 # - 켜기 전에 받아쓰기 서버를 띄움 : ../UNI-INDEX/server/stt_server.py (녹음 · 동영상 색인과 같은 서버)
 [web.voice]
-enabled = false
+enabled = true                         # [bong][2027-01-02] 기본 켜짐 (사용자 결정). 받아쓰기 서버가 없으면 마이크를 눌렀을 때 알림
 url = "http://127.0.0.1:8092/v1/audio/transcriptions"    # 이 컴퓨터나 사내 주소만 됨 (목소리를 회사 밖으로 보내지 않음)
 model = "whisper-large-v3-turbo"   # 서버의 --name 과 같아야 함
 language = "ko"                # 비우면 말할 때마다 알아냄
@@ -389,10 +405,10 @@ timeout_sec = 60               # 글로 바꾸기를 기다리는 시간 상한
 # [bong][2027-01-01] 회의 녹음으로 문서 만들기 (DA-047) — [+] 로 녹음을 붙이면 글로 바꾸고, 길어도 끝까지 읽어 회의록 · 보고서를 만듦
 # 켜기 전에 받아쓰기 서버를 띄움 (말로 입력하기와 같은 서버, ../UNI-INDEX/server/stt_server.py). ffmpeg 는 따로 설치해 경로를 적음
 [web.recording]
-enabled = false
+enabled = true                         # [bong][2027-01-02] 기본 켜짐 (사용자 결정). ffmpeg 나 처리기가 없으면 녹음 붙이기만 빠짐 (까닭은 웹을 켤 때와 deepagent doctor)
 worker_python = "../UNI-INDEX/.venv_worker/bin/python"     # 녹음을 자르는 프로그램을 돌릴 파이썬 (pillow · numpy)
 worker = "../UNI-INDEX/worker/uni_av_worker.py"
-ffmpeg = ""                    # '/opt/homebrew/bin/ffmpeg'
+ffmpeg = ""                    # '/opt/homebrew/bin/ffmpeg'. 비우면 깔린 것을 찾음
 url = "http://127.0.0.1:8092/v1/audio/transcriptions"    # 이 컴퓨터나 사내 주소만 됨 (녹음을 회사 밖으로 보내지 않음)
 model = "whisper-large-v3-turbo"   # 서버의 --name 과 같아야 함
 language = "ko"                # 비우면 28초 조각마다 알아냄
@@ -589,7 +605,7 @@ allow_external = false     # LangSmith 등 외부 전송
 # - 아래 값은 웹 [알림] → [설정] 에서도 바꿀 수 있음 (이 파일은 그대로 두고 챙김 파일에 저장). 관리자 정책으로 잠근 값은 못 바꿈
 #======================================================================
 [care]
-enabled = false
+enabled = true                         # [bong][2027-01-02] 기본 켜짐 (사용자 결정). 자동 살피기는 [알림] 탭의 켜기나 deepagent care on 을 눌러야 시작함
 file = "~/.deepagent/care.sqlite"      # 카드 · 그만 목록 · 웹에서 바꾼 설정 (본인만 읽음)
 every_min = 10                         # 몇 분마다 : 5 · 10 · 15 · 20 · 30 · 60 · 120
 daily_alerts = 8                       # 하루에 바로 띄우는 PC 알림 수 (0 ~ 50). 넘으면 카드만
@@ -600,7 +616,7 @@ keep_days = 30                         # 카드를 두는 날수 (1 ~ 365)
 
 # 메일 (DA-050) — 읽기 권한으로만. 보내기 · 지우기 · 읽음 표시는 하지 않음
 [mail]
-enabled = false
+enabled = true                         # [bong][2027-01-02] 기본 켜짐 (사용자 결정). 계정을 연결해야 메일을 봄
 source = "gmail"                       # 지금은 gmail 만 (practice 는 연습 화면 전용)
 client_file = ""                       # 구글 콘솔에서 받은 '데스크톱 앱' 등록 파일(JSON)의 경로
 query = "in:inbox -category:promotions -category:social"      # 어떤 메일을 볼지 (Gmail 검색말)
@@ -608,7 +624,7 @@ company_addresses = []                 # [bong][2027-01-02] 볼 메일의 범위
 max_per_tick = 30                      # 한 번에 살피는 메일 수 (1 ~ 100). 나머지는 다음에
 practice_dir = ""                      # 연습용 메일함 폴더 (연습 화면 전용)
 # [bong][2027-01-02] 회사 메일 서버를 바로 읽기 (DA-050 US4) — IMAP · 암호화만 · 읽기만. Gmail 과 함께 써도 됨. 주소와 비밀번호는 여기 적지 않고 연결할 때 넣음
-imap_enabled = false
+imap_enabled = true                    # [bong][2027-01-02] 기본 켜짐 (사용자 결정). [알림] 탭에서 회사 메일을 연결해야 접속함
 imap_host = ""                         # 받는 메일 서버 (보내는 SMTP 서버가 아님). 예: "imap.company.co.kr"
 imap_port = 993
 imap_web = ""                          # 카드의 [메일 열기] 가 여는 웹메일 주소 (비우면 단추 없음). 예: "https://mail.company.co.kr/"
@@ -616,7 +632,7 @@ imap_web = ""                          # 카드의 [메일 열기] 가 여는 �
 # [bong][2027-01-02] 작업 장부 (DA-052) — deepagent 로 한 일을 본인만 읽는 파일에 적고, 안 끝난 일을 아침 모음에서 알림
 # 여기서 켠 뒤 [알림] → [한 일] → [기억하기 시작] (또는 deepagent work on) 을 눌러야 적기 시작함. 알림은 [care] 도 켜야 나옴
 [worklog]
-enabled = false
+enabled = true                         # [bong][2027-01-02] 기본 켜짐 (사용자 결정). [기억하기 시작] 을 눌러야 적기 시작함
 file = "~/.deepagent/worklog.sqlite"
 keep_days = 90                         # 이보다 오래된 일은 지움 (1 ~ 365)
 save_request = true                    # 부탁한 말을 개인정보를 가리고 200자까지 적음. false 면 종류 · 상태 · 파일만 (이어서 하기가 안 됨)
@@ -629,7 +645,7 @@ week_at = "16:30"                      # 금요일 이 시각 뒤에 한 주 동
 # [bong][2027-01-02] 예약 조사 보고 (DA-051) — 정한 시각에 인터넷에서 찾아 한국어 보고서(.html)와 음성을 저장하고 PC 알림을 띄움
 # 켜기 전에는 밖으로 접속하지 않음. 켜면 허락한 '찾는 말'과 글 주소만 밖으로 나감 (사내 문서 · 메일 · 대화는 쓰지 않음)
 [research]
-enabled = false
+enabled = true                         # [bong][2027-01-02] 기본 켜짐 (사용자 결정). 보고서를 부탁하고 확인 카드에서 허락해야 밖으로 접속함
 file = "~/.deepagent/research.sqlite"   # 이미 보고한 글 · 이번 달 검색 횟수
 output_dir = ""                        # 비면 [schedule].output_dir 아래에 보고서 이름의 폴더를 만듦
 late_until = "12:00"                   # PC 가 꺼져 있었으면 늦어도 이때까지는 한 번 만듦

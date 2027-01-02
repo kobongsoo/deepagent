@@ -26,6 +26,7 @@ const TOOL_WORK = {
   create_audio: "음성을 만드는 중", create_image: "그림을 그리는 중", find_media: "도면 · 사진 · 동영상을 찾는 중", find_similar: "비슷한 것을 찾는 중", look_video: "동영상 장면을 보는 중",
   find_by_fields: "조건에 맞는 문서를 찾는 중", extract_fields: "문서에서 항목을 뽑는 중", save_extracted: "뽑은 값을 저장하는 중",
   save_fields_to_index: "뽑은 값을 저장하는 중", index_documents: "문서를 색인하는 중", check_grade: "문서 등급을 확인하는 중", bash: "명령을 실행하는 중",
+  survey_documents: "읽을 문서를 세는 중",            // [bong][2027-01-02] DA-053
   list_mail_cards: "메일 카드를 보는 중", read_mail: "메일을 읽는 중",      // [bong][2027-01-02] DA-050
   mpower_search: "문서중앙화에서 찾는 중", mpower_list: "문서중앙화 목록을 보는 중", mpower_read: "문서중앙화 문서를 읽는 중",
   mpower_save: "문서중앙화에 저장하는 중 (브라우저에서 확인해 주세요)",
@@ -88,6 +89,9 @@ function startWork(parent, text, options) {
         stepText = nextText;
         stepAt = Date.now();
         label.textContent = nextText + "…";
+        percentText = "";                                // [bong][2027-01-02] 앞일의 막대를 남기지 않음 (DA-053)
+        if (bar !== null) bar.remove();
+        bar = null;
       }
       draw();
     },
@@ -142,6 +146,9 @@ function toolWork(text) {
 // -in : '[그림] 그리는 중… (보통 10초 안팎)' -out: {text: '그림을 그리는 중', note: '보통 10초 안팎'}. 지금 하는 일이 아니면 null
 function noticeWork(text) {
   const matched = /^(?:\[[^\]]+\]\s*)?(.+ 중)…\s*(?:\((.+)\))?$/.exec(text.trim());
+  // [bong][2027-01-02] '37% · 112 / 300건 · …' 이면 막대로 (DA-053)
+  const percent = matched === null ? null : /^(\d+)% · (.+)$/.exec(matched[2] || "");
+  if (percent !== null) return { text: matched[1], note: percent[2], percent: Number(percent[1]) };
   if (matched !== null) return { text: matched[1] === "그리는 중" ? TOOL_WORK.create_image : matched[1], note: matched[2] || "" };
   if (text.includes("차례를 기다립니다")) return { text: "앞에서 만드는 것이 끝나기를 기다리는 중", note: "" };
   return null;

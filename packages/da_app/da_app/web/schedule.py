@@ -35,7 +35,7 @@ from ..research_run import ResearchHands, run_research
 from ..research_setup import REAL_WEB_MEMO, drop_search_key, is_real_web, make_fetcher, make_parts, research_now, research_settings, research_store, save_search_key, search_state
 from ..research_words import read_words
 from ..schedule import ScheduleStore, SchedulerError, latest_due, parse_every, pick_scheduler
-from ..schedule_cli import schedule_settings
+from ..schedule_cli import schedule_file
 
 __all__ = ["REPORT_PREFIX", "SchedulePage", "schedule_routes"]
 
@@ -109,7 +109,7 @@ class SchedulePage:
         self.scheduler, self.vault, self.attachments = scheduler, vault, attachments
         self.hands = hands if hands is not None else ResearchHands()
         self.is_research = is_research_ready(config)
-        self.store = ScheduleStore(schedule_settings(config)["file"])
+        self.store = ScheduleStore(schedule_file(config))
         self.drafts:dict[str, Draft] = {}
         self.tickets:dict[str, dict] = {}               # 표 → {파일 이름: 경로}
         self.making:Making | None = None

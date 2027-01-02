@@ -44,7 +44,7 @@ def result_folder(config:dict, name:str)->str:
     from .schedule_cli import protected_paths, schedule_settings
 
     raw = research_settings(config)["output_dir"].strip()
-    folder = resolve_output_dir(raw) if raw != "" else schedule_settings(config)["output_dir"]
+    folder = resolve_output_dir(raw) if raw != "" else schedule_settings(config, reads_folders=False)["output_dir"]
     found = protected_paths(config={"tools": {}}, output_dir=folder)
     if len(found) > 0:
         raise ConfigError("맥의 예약 실행은 문서 · 데스크탑 · 다운로드 · iCloud 폴더에 저장할 수 없습니다. [research].output_dir 를 다른 폴더로 바꿔 주세요")

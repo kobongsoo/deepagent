@@ -333,6 +333,7 @@ class ToolSpec(BaseModel):
     for_subagents:bool = True                                       # 하위 에이전트에도 줄지
     review_arg:str = ""                                             # [bong][2026-12-23] 저장하기 전에 등급을 검사할 글이 든 인자 이름 ('' 이면 검사 안 함, DA-015)
     auto_args:list[str] = []                                        # [bong][2027-01-01] 묻지 않고 진행하려면 review_arg 와 함께 등급을 봐야 하는 인자들 (DA-045 US7). 비면 늘 사용자에게 물음
+    may_ask:bool = False                                            # [bong][2027-01-02] 읽기 도구지만 오래 걸리면 시작하기 전에 물음 => 물을 까닭은 블록의 approval_reason 이 정함 (DA-053)
     guarded_args:list[str] = []                                     # [bong][2026-12-25] 어디서 온 말인지 볼 인자 이름들 ['file_name', 'folder'] (DA-023)
 
 

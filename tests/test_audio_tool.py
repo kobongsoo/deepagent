@@ -378,9 +378,10 @@ def names_of(config, read_only=False)->list[str]:
     return [spec.name for loaded in app.load_blocks(read_only=read_only) for spec in loaded.info.tools]
 
 
-def test_off_by_default_and_on(tmp_path, apple):
+# [bong][2027-01-02] 기본이 켜짐으로 바뀌어, 끄는 것은 적어 주어야 함
+def test_turned_off_and_on(tmp_path, apple):
     (tmp_path / "끔").mkdir()
-    config = load_config(path=write_config(tmp_path / "끔", ""), policy_path="")
+    config = load_config(path=write_config(tmp_path / "끔", "[tools.audio]\nenabled = false\n"), policy_path="")
     assert "audio" not in config["tools"]["enabled"] and "create_audio" not in names_of(config)
     config = load_config(path=write_config(tmp_path, turned_on(tmp_path)), policy_path="")
     assert "create_audio" in names_of(config) and "create_audio" not in names_of(config, read_only=True)      # 예약 실행에는 주지 않음

@@ -24,7 +24,7 @@ import shutil
 import time
 from typing import Callable
 
-from da_core import PRIVATE_LABELS, AgentResult, PortError, counts_text, current_scope, degraded_text, grade_change_lines, grade_lines, is_degraded_line, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines
+from da_core import PRIVATE_LABELS, SOFT_STOP, SoftStop, AgentResult, PortError, counts_text, current_scope, degraded_text, grade_change_lines, grade_lines, is_degraded_line, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines
 
 from langgraph.checkpoint.memory import InMemorySaver      # [bong][2027-01-02] DA-050
 
@@ -36,6 +36,7 @@ from da_agent.citation import CITATION_PATTERN      # [bong][2027-01-01] DA-010 
 
 from ..app import is_mpower_connection_changed, next_read_connection
 from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
+from da_tool_survey import REST_QUESTION, minutes_text      # [bong][2027-01-02] DA-053 US8
 from da_tool_document.pptx_extras import TURN_PICTURES      # [bong][2026-12-31] DA-009 US8
 from ..recipes import RecipeError, recipe_question
 from ..recipes.store import is_mail_recipe, is_work_recipe        # [bong][2027-01-02] DA-050 · DA-052
@@ -118,6 +119,18 @@ def picture_docs(tab, question:str, result:AgentResult, named:list[dict]=())->li
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-02] 낱말로 먼저 찾은 답의 [나머지도 읽기 · 약 17분] (DA-053 US8)
+# -out: {'count': 256, 'time': '약 17분', 'question': '나머지도 읽어줘'} | None (읽을 나머지가 없음)
+# => 한 질문에서 두 번 찾았으면 마지막 것. 이어 읽기도 마지막 것만 이어 읽음
+#----------------------------------------------------------------------
+def read_rest(result:AgentResult)->dict | None:
+    notes = [tool_call.extraction for tool_call in result.tool_calls if tool_call.ok and tool_call.extraction.get("survey") is True]
+    if len(notes) == 0 or notes[-1].get("left", 0) == 0:
+        return None
+    return {"count": notes[-1]["left"], "time": minutes_text(notes[-1]["left_sec"]), "question": REST_QUESTION}
+
+
+#----------------------------------------------------------------------
 # 답 결과 → 화면에 보낼 값 (AgentResult 일부 그대로)
 # -in : result = AgentResult
 # -out: data:dict = {'answer', 'evidence': [...], 'citation_ok', 'status', 'error', 'elapsed_sec', …}
@@ -133,7 +146,7 @@ def answer_data(result:AgentResult)->dict:
             "bad_citations": list(result.bad_citations),
             "content_mismatches": list(result.content_mismatches),      # [bong][2026-12-25] DA-022
             "status": result.status, "error": result.error or "",
-            "is_connection_error": result.is_connection_error, "degraded": [degraded_text(name) for name in result.degraded],      # [bong][2026-12-25] 이름 대신 글로
+            "is_connection_error": result.is_connection_error, "read_rest": read_rest(result), "degraded": [degraded_text(name) for name in result.degraded],      # [bong][2026-12-25] 이름 대신 글로
            
             # [bong][2027-01-01] DA-019 FR-011. 모델 이름이 폴더 경로면 마지막 이름만
             "first_text_sec": result.first_text_sec, "tokens_per_sec": result.tokens_per_sec, "model": os.path.basename(result.model.rstrip("/")),
@@ -184,6 +197,7 @@ class WebTab:
         self.read_connection:str = ""                   # 이 대화에서 문서중앙화 글을 읽은 연결 ('' 이면 안 읽음)
         self.events:asyncio.Queue = asyncio.Queue()     # 화면으로 보낼 이벤트 줄
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
+        self.soft_stop = SoftStop()                     # [bong][2027-01-02] [멈춤] 을 도는 도구에만 알리는 신호 (DA-053)
         self.pending:dict[str, Approval] = {}           # 버튼을 기다리는 승인 요청
         self.pieces:dict[tuple, list] = {}              # [bong][2027-01-01] (답 번호, doc_id) → 그 답이 본 조각들 (FR-024)
         self.drafts:dict[str, dict] = {}                # [bong][2027-01-01] 승인 id → 저장할 글에 적힌 근거들 {'known', 'hits'} (FR-039)
@@ -313,6 +327,7 @@ class WebHub:
     #------------------------------------------------------------------
     async def _run(self, tab:WebTab, question:str, run_id:str, agent, recipe=None, files:list | None=None, pictures:dict | None=None, full_question:str=""):
         CURRENT_TAB.set(tab)                            # 이 작업 안의 알림 · 승인은 이 탭으로 (다른 탭에는 안 보임)
+        SOFT_STOP.set(tab.soft_stop)                    # [bong][2027-01-02] DA-053
         # 1) 문서중앙화 연결이 바뀌었으면 대화를 새로 (CLI chat 과 같은 규칙)
         connection = self.connection_of()
         if is_mpower_connection_changed(read_connection=tab.read_connection, connection=connection):
@@ -499,6 +514,16 @@ class WebHub:
         if tab.form is None:
             return "gone"
         return tab.form.answer(question_id=question_id, answer=answer)
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] [멈춤] 을 누름 (DA-053 FR-010)
+    # => 문서를 훑는 중이면 훑기만 멈추고 그때까지의 결과로 답함. 한 번 더 누르면 질문을 통째로 멈춤
+    #------------------------------------------------------------------
+    def press_stop(self, tab:WebTab)->bool:
+        if tab.is_busy() and tab.soft_stop.request():
+            tab.push(kind="progress", data={"text": "[멈춤] 지금까지 찾은 것을 정리하는 중…"})
+            return True
+        return self.stop(tab)
 
     # 지금 질문 멈추기 -out: stopped:bool = 멈출 것이 있었으면 True
     def stop(self, tab:WebTab)->bool:

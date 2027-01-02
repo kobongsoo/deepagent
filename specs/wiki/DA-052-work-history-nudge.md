@@ -1,7 +1,7 @@
 ---
 type: Spec
 title: "DA-052 하던 일 챙기기"
-description: deepagent 로 한 일을 이 컴퓨터의 작업 장부에 적어 두고, 안 끝난 일과 되풀이하는 일을 아침에 알림. 보고 지울 수 있음. 기본 꺼짐.
+description: deepagent 로 한 일을 이 컴퓨터의 작업 장부에 적어 두고, 안 끝난 일과 되풀이하는 일을 아침에 알림. 보고 지울 수 있음. 기본 켜짐, [기억하기 시작] 을 눌러야 적음.
 resource: ../DA-052-work-history-nudge/spec.md
 sources:
 - id: s1

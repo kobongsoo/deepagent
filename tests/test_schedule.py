@@ -16,7 +16,7 @@ from da_app.recipes import open_read_only_recipe           # [bong][2026-12-24] 
 from da_app.schedule import (CronScheduler, LaunchdScheduler, ScheduleStore, SchedulerError, SchtasksScheduler,
                              format_result_md, latest_due, parse_every, run_schedule)
 from da_app.schedule.runner import _try_lock, _unlock
-from da_app.schedule_cli import (protected_paths, schedule_add, schedule_argv, schedule_list, schedule_rm,
+from da_app.schedule_cli import (make_store, protected_paths, schedule_add, schedule_argv, schedule_list, schedule_rm,
                                  schedule_settings)
 from da_core import AgentResult, Evidence
 from test_recipes import write_recipe
@@ -404,6 +404,20 @@ def test_settings_refuses_protected(tmp_path, monkeypatch):
     config["schedule"]["output_dir"] = "~/Documents/deepagent/예약결과"
     with pytest.raises(ConfigError, match="허락을 기다리며 멈춥니다"):
         schedule_settings(config)
+
+
+# [bong][2027-01-02] 읽을 폴더가 기본값(~/Documents/…)인 맥에서도 목록 · 조사 보고 · 웹 화면은 됨. 질문 예약의 등록만 거절
+def test_read_folder_does_not_block_list(tmp_path, monkeypatch):
+    from da_app.web import SchedulePage
+    from da_core import ConfigError
+    monkeypatch.setattr("da_app.schedule_cli.sys.platform", "darwin")
+    config = _config(tmp_path)
+    config["tools"] = {"enabled": ["read"], "read": {"read_roots": ["~/Documents/문서"]}}
+    with pytest.raises(ConfigError, match="read_roots"):
+        schedule_settings(config)
+    assert schedule_settings(config, reads_folders=False)["file"] == config["schedule"]["file"]
+    assert make_store(config).items() == []
+    SchedulePage(config=config, recorder=None)
 
 
 def test_add_list_rm(tmp_path, capsys):
