@@ -132,7 +132,7 @@ def http_section(monkeypatch, **changes)->dict:
     return make_config(**{"transport": "http", "host": "127.0.0.1", "port": 8771, "token": "env:MCP_TOKEN_TEST", **changes})
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "10.10.4.23", "192.168.0.5", "172.16.3.1"])
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "10.20.30.40", "192.168.0.5", "172.16.3.1"])
 def test_http_host_allowed(monkeypatch, host):
     config = http_section(monkeypatch, host=host)
     check_mcp_clients(config)
