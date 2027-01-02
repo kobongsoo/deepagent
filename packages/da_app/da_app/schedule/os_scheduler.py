@@ -85,8 +85,11 @@ class LaunchdScheduler:
     #------------------------------------------------------------------
     def plist_bytes(self, schedule_id:str, every:Every, argv:list[str], workdir:str, log_path:str)->bytes:
         content = {"Label": self._label(schedule_id), "ProgramArguments": argv, "WorkingDirectory": workdir,
-                   "StartCalendarInterval": self.calendar(every), "StandardOutPath": log_path,
-                   "StandardErrorPath": log_path, "ProcessType": "Background"}
+                   "StandardOutPath": log_path, "StandardErrorPath": log_path, "ProcessType": "Background"}
+        if every.kind == "minutes":                     # [bong][2027-01-02] 몇 분마다 (DA-050) => 자던 동안 밀린 것은 깨어나서 한 번만 돎
+            content["StartInterval"] = every.step_min * 60
+        else:
+            content["StartCalendarInterval"] = self.calendar(every)
         return plistlib.dumps(content)
 
     def install(self, schedule_id:str, every:Every, argv:list[str], workdir:str, log_path:str):
@@ -155,6 +158,9 @@ class CronScheduler:
         quoted_argv = " ".join(shlex.quote(part) for part in argv)          # 빈칸 · 한글 경로를 따옴표로
         command = f'cd {shlex.quote(workdir)} && {quoted_argv} >> {shlex.quote(log_path)} 2>&1'
         command = command.replace("%", "\\%")
+        if every.kind == "minutes":                     # [bong][2027-01-02] '*/10 * * * *' · 한 시간부터는 '0 */2 * * *' (DA-050)
+            when = f'*/{every.step_min} * * * *' if every.step_min < 60 else f'0 */{every.step_min // 60} * * *'
+            return f'{when} {command} {CRON_MARK}{schedule_id}'
         return f'{every.minute} {every.hour} {month_day} * {weekday} {command} {CRON_MARK}{schedule_id}'
 
     def install(self, schedule_id:str, every:Every, argv:list[str], workdir:str, log_path:str):
@@ -224,9 +230,13 @@ class SchtasksScheduler:
     def task_xml(self, every:Every, argv:list[str], workdir:str, log_path:str)->str:
         arguments = subprocess.list2cmdline(argv[1:] + ["--log-file", log_path])
         start = f'{datetime.now():%Y-%m-%d}T{every.hour:02d}:{every.minute:02d}:00'     # 이 날부터. 이미 지난 시각이면 다음 차례부터
+        trigger = f'<CalendarTrigger><StartBoundary>{start}</StartBoundary><Enabled>true</Enabled>{self._calendar(every)}</CalendarTrigger>'
+        if every.kind == "minutes":                     # [bong][2027-01-02] 오늘 0시부터 몇 분마다 끝없이 (DA-050)
+            trigger = (f'<TimeTrigger><Repetition><Interval>PT{every.step_min}M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>'
+                       f'<StartBoundary>{start}</StartBoundary><Enabled>true</Enabled></TimeTrigger>')
         return f'''<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="{SCHTASKS_NAMESPACE}">
-  <Triggers><CalendarTrigger><StartBoundary>{start}</StartBoundary><Enabled>true</Enabled>{self._calendar(every)}</CalendarTrigger></Triggers>
+  <Triggers>{trigger}</Triggers>
   <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>

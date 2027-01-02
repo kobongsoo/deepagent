@@ -20,6 +20,7 @@ from .mpower_setup import is_internal_address
 from .policy import locked_mark
 from .recipes.store import APP_RECIPE_TOOL, Recipe
 from .schedule.runner import _try_lock, _unlock
+from .worklog_setup import WorkLog                       # [bong][2027-01-02] DA-052
 
 __all__ = ["run_app_recipe", "app_recipe_settings", "open_app_recipe", "app_recipe_lines", "check_app_recipe", "app_recipe_reason"]
 
@@ -226,12 +227,13 @@ def _print_error(text:str):
 # -in : config = 설정, recipe = find_recipe 결과, text = 하고 싶은 말, recorder = JsonlRecorder, notify = 진행 알림
 # -option : read_line · show · show_error = 묻고 보이는 길, can_ask = 사람에게 물을 수 있는지 (None 이면 터미널인지 봄)
 # [bong][2026-12-27] -option : confirm = 확인 카드의 줄들 → 시작할지 (None 이면 줄을 보이고 y/N 으로 물음), check_stop = 멈춤을 눌렀으면 KeyboardInterrupt, how_to_stop = 카드에 적을 멈추는 방법
+# [bong][2027-01-02] -option : note_work = 장부에 적는 함수 (DA-052)
 # -option : make_finder · make_eyes · make_screen · check_computer · read_bundle · lock_path = 시험에서 바꿔 넣음
 # -out: 종료 코드
 #----------------------------------------------------------------------
 def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_line=input, show=print, show_error=_print_error, can_ask:bool | None=None,
                    make_finder=_make_finder, make_eyes=_make_eyes, make_screen=_make_screen, check_computer=_check_computer, read_bundle=_read_bundle,
-                   lock_path:str=LOCK_PATH, confirm=None, check_stop=lambda: None, how_to_stop:str="이 터미널에서 Ctrl+C")->int:
+                   lock_path:str=LOCK_PATH, confirm=None, check_stop=lambda: None, how_to_stop:str="이 터미널에서 Ctrl+C", note_work=None)->int:
     settings = app_recipe_settings(config)
     if can_ask is None:
         can_ask = sys.stdin.isatty()
@@ -250,7 +252,7 @@ def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
             raise AppRecipeRefused("다른 프로그램 레시피가 돌고 있습니다. 끝난 뒤 다시 하세요")
         return _run_allowed(config=config, settings=settings, recipe=recipe, app_recipe=app_recipe, program=program, text=text, recorder=recorder,
                             read_line=read_line, show=show, show_error=show_error, make_finder=make_finder, make_eyes=make_eyes, make_screen=make_screen,
-                            confirm=confirm, check_stop=check_stop, how_to_stop=how_to_stop)
+                            confirm=confirm, check_stop=check_stop, how_to_stop=how_to_stop, note_work=note_work)
     except AppRecipeRefused as e:
         show_error(f'[error]{e}')
         return EXIT_NOT_DONE
@@ -264,7 +266,7 @@ def run_app_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
 
 # 값 정하기 → 승인 → 단계 하기 → 넘기기 → 기록
 def _run_allowed(config:dict, settings:dict, recipe:Recipe, app_recipe, program:Program, text:str, recorder, read_line, show, show_error,
-                 make_finder, make_eyes, make_screen, confirm, check_stop, how_to_stop:str)->int:
+                 make_finder, make_eyes, make_screen, confirm, check_stop, how_to_stop:str, note_work=None)->int:
     started = datetime.now().astimezone()
     run = AppRun(steps_total=len(app_recipe.steps) - 1)
     texts:dict = {}
@@ -331,6 +333,9 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, app_recipe, program:
     # 4) 결과와 기록
     if run.end == "error" or not run.approved:          # 나머지는 _hand_over 가 이미 알림
         show_error(run.message)
+    if run.approved:                                    # [bong][2027-01-02] 작업 장부 (DA-052) => 넣은 글은 넘기지 않음
+        note_screen = note_work if note_work is not None else WorkLog(config).note_screen
+        note_screen(request="", end=run.end, kind="메신저", recipe_name=recipe.name)          # 메신저에 보낼 말이 들어 있을 수 있어 부탁한 말도 적지 않음
     recorder.write_app_recipe(run_id=uuid.uuid4().hex, question=text, recipe={"name": recipe.name, "sha": app_recipe.sha}, program=program.name, run=run,
                               message=log_message, started=started, values=texts)
     return exit_code

@@ -319,6 +319,7 @@ function showAnswer(data, isError) {
     renderAnswerText(answer, data.answer || "");
   }
   turn.body.appendChild(answer);
+  if (data.mail) showMailButtons(turn.body, data.mail, data.answer || "");      // [bong][2027-01-02] 답장 초안의 [초안 복사] · [메일 열기] (DA-050, care.js)
   showSavedFiles(turn.body, data.saved_files || []);   // [bong][2027-01-01] 저장한 문서의 [열기] · [미리보기] (DA-010 FR-026)
   // [bong][2026-12-29] 근거로 쓴 도면 · 사진의 미리보기 (DA-024 FR-025)
   if (data.picture_docs && data.picture_docs.length > 0) {
@@ -744,6 +745,12 @@ function showRecipeHint(error) {
       questionBox.placeholder = PLAIN_PLACEHOLDER;
       return;
     }
+    if (recipe.is_research) {                           // [bong][2027-01-02] DA-051
+      recipeHint.textContent = recipe.description + " · 내용을 확인한 뒤 [예약] 에서 만듦";
+      recipeHint.title = recipeHint.textContent;
+      questionBox.placeholder = "언제 · 무엇을 찾을지 적고 Enter (예: 매일 아침 6시에 경제 뉴스)";
+      return;
+    }
     if (recipe.is_app_recipe) {                         // [bong][2026-12-27] DA-029
       recipeHint.textContent = recipe.description + " · 이 컴퓨터의 프로그램을 직접 움직임 · 보내기는 누르지 않음";
       recipeHint.title = recipeHint.textContent;
@@ -800,6 +807,7 @@ async function sendQuestion(isPlain) {
     setBusy(true);
     stopButton.disabled = true;                        // 아직 멈출 것이 없음 (카드의 [취소] 로 그만둠)
     let picked = NO_TEMPLATE;
+    if (isAuto && await checkRemind(question)) return;   // [bong][2027-01-02] '내일 3시에 알려줘' => 확인 카드 (remind.js, DA-052 US7)
     if (isAuto) {
       const routed = await routeQuestion(question);
       picked = routed.picked;
@@ -812,6 +820,16 @@ async function sendQuestion(isPlain) {
     if (picked === null) return;                       // 읽지 못했거나 그만둠 => 적은 글은 그대로
     template = picked.key;
     if (picked.name !== "") templateLine = "\n템플릿: " + picked.name;
+  }
+  // [bong][2027-01-02] 조사 보고는 에이전트가 아니라 [예약] 의 확인 카드로 (DA-051, schedule.js)
+  if (chosen !== undefined && chosen.is_research) {
+    setBusy(true);
+    currentTurn = newTurn("[레시피] " + recipe + (question === "" ? "" : "\n" + question));
+    questionBox.value = "";
+    chosenRecipe = "";
+    showRecipeChoice();
+    suggestPlan(recipe, question);
+    return;
   }
   uploadedTemplate = null;                             // [bong][2027-01-01] 올린 템플릿은 한 번으로 끝 (DA-010 FR-029)
   // [bong][2026-12-31] 붙인 파일의 내용은 × 로 뺄 때까지 이어 씀 (DA-010 US4)
@@ -901,6 +919,7 @@ async function start() {
     return;
   }
   sessionId = response.data.session;
+  document.getElementById("forget-this").disabled = false;      // [bong][2027-01-02] 새 대화는 다시 기억함 (DA-052)
   listen();
   loadRecipes();                                       // [bong][2026-12-24] DA-013
   loadRecording();                                     // [bong][2027-01-01] 회의 녹음 붙이기 (DA-047)

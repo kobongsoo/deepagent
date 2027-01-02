@@ -31,6 +31,8 @@ from da_agent.attachment import MAX_ATTACHMENTS         # [bong][2027-01-01] DA-
 from da_agent.cited_pieces import nearest_pieces        # [bong][2027-01-01] DA-010 FR-039
 
 from ..recipes import RecipeError                    # [bong][2026-12-24] DA-013 2단계
+from .care import care_routes                          # [bong][2027-01-02] DA-050
+from .schedule import REPORT_PREFIX, schedule_routes   # [bong][2027-01-02] DA-051
 from .compare import compare_routes                    # [bong][2026-12-25] DA-027
 from .attachments import attachment_routes, MAX_PICTURES        # [bong][2026-12-31] DA-010 US4
 from .uploads import UploadError
@@ -93,15 +95,19 @@ class GuardMiddleware:
         is_static = scope["path"].startswith("/static/")
         # [bong][2026-12-24] 재생 주소는 토큰 대신 파일 하나용 표로 엶 (<video> 에는 머리를 못 붙이고, 주소에 토큰을 적지 않으려고. DA-024 FR-012)
         is_play = scope["path"].startswith(PLAY_PREFIX) and scope["method"] == "GET"
-        if not is_static and not is_play and not self._has_token(request):
+        # [bong][2027-01-02] 보고서도 파일마다의 표로 엶. 그 표 없이는 404 (DA-051)
+        is_report = scope["path"].startswith(REPORT_PREFIX) and scope["method"] == "GET"
+        if not is_static and not is_play and not is_report and not self._has_token(request):
             await _forbidden(scope, receive, send, "토큰이 없거나 맞지 않습니다")
             return
         # 3) 응답마다 보안 머리 붙이기
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
+                own = {name.decode().lower() for name, _ in headers} if is_report else set()       # [bong][2027-01-02] 보고서는 더 좁은 제 규칙을 씀 (DA-051)
                 for name, value in SECURITY_HEADERS.items():
-                    headers.append((name.encode(), value.encode()))
+                    if name not in own:
+                        headers.append((name.encode(), value.encode()))
                 message["headers"] = headers
             await send(message)
         await self.app(scope, receive, send_with_headers)
@@ -141,7 +147,7 @@ async def _forbidden(scope, receive, send, text:str):
 # [bong][2027-01-01] -option : voice = Voice (말로 입력하기, DA-010 US5). None 이면 마이크 버튼을 숨김
 # -out: ASGI 앱 (GuardMiddleware 로 감싼 Starlette)
 #----------------------------------------------------------------------
-def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None, run_templates=None, attachments=None, voice=None):
+def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitable[dict]], desk=None, compare_desk=None, recipe_desk=None, run_templates=None, attachments=None, voice=None, care_desk=None, schedule_page=None):      # [bong][2027-01-02] care_desk = CareDesk (챙김 탭, DA-050), schedule_page = SchedulePage (예약 탭, DA-051). None 이면 탭을 숨김
 
     #------------------------------------------------------------------
     # GET / — 화면
@@ -397,6 +403,10 @@ def build_web_app(hub:WebHub, token:str, read_evidence:Callable[[dict], Awaitabl
         routes += media_routes(desk=desk, read_json=_read_json)
     if compare_desk is not None:                        # [bong][2026-12-25] DA-027
         routes += compare_routes(desk=compare_desk, read_json=_read_json)
+    if care_desk is not None:                           # [bong][2027-01-02] DA-050
+        routes += care_routes(desk=care_desk, read_json=_read_json)
+    if schedule_page is not None:                       # [bong][2027-01-02] DA-051
+        routes += schedule_routes(page=schedule_page, read_json=_read_json)
     if recipe_desk is not None:                         # [bong][2026-12-31] DA-044
         routes += recipe_routes(desk=recipe_desk, read_json=_read_json)
     if attachments is not None:                         # [bong][2026-12-31] DA-010 US4

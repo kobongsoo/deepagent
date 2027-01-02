@@ -18,7 +18,8 @@ import time
 from da_core import PortError
 
 from .index_file import update_index
-from .store import Recipe, list_recipes
+from ..care_flags import is_mail_ready, is_research_ready, is_work_ready                 # [bong][2027-01-02] DA-050
+from .store import Recipe, is_mail_recipe, is_work_recipe, list_recipes
 
 __all__ = ["QuickEmbedder", "RecipeMatcher"]
 
@@ -39,6 +40,22 @@ AUDIO_MAKER = "create_audio"                  # [bong][2027-01-02] 음성 만들
 # 음성을 만들어 달라는 말만 => '이 음성으로 회의록 만들어줘' 는 음성을 읽는 쪽 (DA-047)
 AUDIO_WORDS = re.compile(r"(?:음성|소리|목소리|오디오|녹음|mp3|m4a)\s*(?:파일|본|자료|버전)?\s*(?:으로|로)?\s*(?:좀\s*)?(?:\S+\s*분\S*\s*)?(?:만들|저장|바꿔|변환|읽어|들려|요약|뽑아|내\s?줘|해\s?줘|부탁)|읽어\s*(?:줘|주세요|줄래|달라)|낭독", re.IGNORECASE)
 AUDIO_SOURCE = re.compile(r"(?:이|그|저|붙인|첨부한?|올린|회의)\s*(?:음성|녹음|오디오)|(?:음성|녹음|오디오)\s*(?:파일)?\s*(?:을|를|에서|내용)|(?:회의록|보고서|문서|녹취록|글|텍스트)(?:을|를)?\s*(?:으로|로)?\s*(?:작성|만들|정리|써)", re.IGNORECASE)
+# [bong][2027-01-02] 메일 레시피를 부르는 말투 (DA-050 US6) => '메일 서버 규정' · '답장 쓰는 방법' 은 문서를 찾는 질문
+REPLY_TOOL = "read_mail"                      # 이 도구가 있으면 답장을 쓰는 레시피
+MAIL_ASK = re.compile(r"(?:메일|편지함)\S*\s*(?:[^.?!\n]{0,14}\s)?(?:왔|온\s*(?:거|것|게)|들어온|있(?:어|나|니|는지|습니까|어요)|없(?:어|나|니)|확인|보여|알려|뭐|읽)|(?:새|안\s*읽은|답할|답장할|회신할|받은)\s*메일|새로\s*온\s*메일", re.IGNORECASE)
+REPLY_ASK = re.compile(r"(?:답장|답메일|답신|회신)\S*\s*(?:[^.?!\n]{0,10}\s)?(?:써|쓰|적어|작성|초안|해\s*(?:줘|주세요)|만들|부탁)|(?:라고|다고|겠다고|된다고)\s*(?:답장|회신|답신)")
+NOT_MAIL = re.compile(r"규정|지침|서버|보안|방법|요령|기준|어떻게|문서|공문|보고서|양식|서식|템플릿|계정|비밀번호|설정|용량|주소록|정책|매뉴얼|예절|규칙")
+# [bong][2027-01-02] 작업 장부를 묻는 말투 (DA-052 US4) => 내가 한 일 · 안 끝난 일을 물을 때만. 사내 문서를 찾는 말에는 걸리지 않게
+WORK_ASK = re.compile(r"(?:안|못|덜)\s*(?:끝난|끝낸|마친|한)\s*(?:거|것|게|건|일|작업)|(?:마무리|저장)\s*(?:가|를|도)?\s*(?:안|못)\s*(?:된|한|했)\s*(?:거|것|게|건|일|작업|문서|초안)|하던\s*(?:거|것|게|일|작업)|(?:하|만들)다\s*(?:만|말았던|멈춘)\s*(?:거|것|게|일|작업|문서|초안)"
+                      r"|(?:어제|그제|오늘|아까|이번\s*주|지난\s*주|이번\s*달|지난\s*달|최근|요즘|[월화수목금토일]요일)\S*\s*(?:에|까지)?\s*(?:내가|나|내)?\s*(?:너랑|너한테)?\s*(?:뭐|뭘|무엇을|무슨\s*(?:일|작업)|어떤\s*(?:일|작업))\S*\s*(?:했|하고|만들|시켰|부탁)"
+                      r"|내가\s*(?:\S+\s*){0,3}(?:한|했던|시킨|부탁한|만든)\s*(?:일|작업|거|것)")
+WEEK_ASK = re.compile(r"(?:이번\s*주|지난\s*주|금주|한\s*주|일주일|주간)\s*(?:에|간|동안)?\s*(?:내가\s*)?(?:한\s*(?:일|작업|거|것)|작업|정리|뭐\s*했)\S*\s*(?:정리|요약|모아|해\s*줘|했|보여|알려)?")
+# 만들어 달라는 문서나 찾는 규정의 이름이면 장부가 아님
+NOT_WORK = re.compile(r"규정|지침|회의|일정|보고서?|계약|견적|매뉴얼|절차|방법|어떻게|기준|메일|뉴스|소식|공지|매출|실적|담당|인수인계|정책|법|조항|사내|회사|팀|부서|직원|예산")
+# [bong][2027-01-02] 인터넷에서 찾아 보고서로 만들어 달라는 말 (DA-051) => 밖에서 찾을 것(뉴스 · 소식 · 논문 · 시세)과 만들어 달라는 말이 함께 있고, 사내 문서 얘기가 아닐 때만
+RESEARCH_WHAT = re.compile(r"뉴스|소식|기사|논문|동향|시황|증시|헤드라인|인터넷|웹에서|경기\s*결과")
+RESEARCH_ORDER = re.compile(r"(?:보고|정리|요약|브리핑|조사|찾아|모아|알려|읽어|들려|만들|보내)\S*\s*(?:\S+\s*){0,3}(?:줘|주세요|줄래|달라|부탁|해)|(?:보고|정리|요약|브리핑|조사)\s*[.!]?$")
+NOT_RESEARCH = re.compile(r"사내|우리\s*회사|붙인|첨부|색인|규정|지침|이\s*(?:문서|파일|기사|논문|글)|회의록|소식지|보도자료|공지문|메일")
 IMAGE_MAKER = "create_image"                  # [bong][2027-01-01] 그림 만들기 도구 (DA-045)
 READ_TOOLS = {"search_docs", "get_document", "read_document", "find_media"}
 NAME_NOISE = re.compile(r"초안|작성|문서|보고서|확인|쓰기")            # 레시피 이름에 흔히 붙는 말 => 이것만 겹치면 같은 이름이 아님
@@ -160,7 +177,30 @@ class RecipeMatcher:
         sizes:dict = {}
         fitting:list = []
         savers:list = []
+        researchers:list = []                           # [bong][2027-01-02] 조사 보고 레시피 (DA-051)
+        workers:list = []                               # [bong][2027-01-02] 장부 레시피 (DA-052)
         for recipe in recipes:
+            if is_mail_recipe(recipe):                  # [bong][2027-01-02] 메일을 묻는 말일 때만 · 켜져 있을 때만 (DA-050)
+                asked = (REPLY_ASK if REPLY_TOOL in recipe.allowed_tools else MAIL_ASK).search(text)
+                is_reply_ask = REPLY_ASK.search(text) is not None and REPLY_TOOL not in recipe.allowed_tools       # '답장 써줘' 는 답장 쪽으로만
+                if recipe.error == "" and is_mail_ready(self.config) and asked is not None and not is_reply_ask and NOT_MAIL.search(text) is None:
+                    fitting.append(recipe)
+                    sizes[recipe.name] = len(asked[0])
+                continue
+            if is_work_recipe(recipe):                  # [bong][2027-01-02] 장부를 묻는 말일 때만 (DA-052)
+                asked = WORK_ASK.search(text) or WEEK_ASK.search(text)
+                if recipe.error == "" and is_work_ready(self.config) and asked is not None and NOT_WORK.search(text) is None:
+                    fitting.append(recipe)
+                    sizes[recipe.name] = 1 + max([_example_size(example=example, text=text) for example in recipe.examples], default=0) + 2 * ("정리" in recipe.name and "정리" in text)
+                    workers.append(recipe.name)
+                continue
+            if recipe.is_research:                      # [bong][2027-01-02] 밖의 소식을 찾아 달라는 말일 때만 (DA-051)
+                is_asked = RESEARCH_WHAT.search(text) is not None and RESEARCH_ORDER.search(text) is not None and NOT_RESEARCH.search(text) is None
+                if recipe.error == "" and is_research_ready(self.config) and is_asked:
+                    fitting.append(recipe)
+                    sizes[recipe.name] = 1 + max([_example_size(example=example, text=text) for example in recipe.examples], default=0)
+                    researchers.append(recipe.name)
+                continue
             is_outside = recipe.is_web_form or recipe.is_app_recipe
             is_reader = not is_outside and all(tool in READ_TOOLS for tool in recipe.allowed_tools)
             is_saver = not is_outside and not is_reader
@@ -190,6 +230,13 @@ class RecipeMatcher:
         scores = await self._scores(recipes=fitting, text=text)
         longest = max([sizes[name] for name in savers], default=0)
         found:list = []
+        if len(workers) > 0:                            # [bong][2027-01-02] 장부를 묻는 말이면 가장 잘 맞는 장부 레시피 하나만 (DA-052)
+            best = max(workers, key=lambda name: sizes[name])
+            return [recipe for recipe in fitting if recipe.name == best]
+        if len(researchers) > 0:                        # [bong][2027-01-02] 가장 잘 맞는 조사 보고 하나만. 같으면 주제를 적지 않은 쪽 (DA-051)
+            topics = {recipe.name: len(recipe.research["topics"]) for recipe in fitting if recipe.is_research}
+            best = max(researchers, key=lambda name: (sizes[name], -topics[name]))
+            return [recipe for recipe in fitting if recipe.name == best]
         for recipe in fitting:
             title_score, example_score = scores.get(recipe.name, (0.0, 0.0))
             is_close = title_score >= MIN_SCORE or example_score >= MIN_EXAMPLE_SCORE

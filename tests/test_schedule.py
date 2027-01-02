@@ -547,3 +547,20 @@ async def test_run_recipe(runner_setup, tmp_path):
         assert outcome.status == "error" and outcome.result.run_id != ""
         assert reason in open(outcome.file_path, encoding="utf-8").read()
     assert s.store.get("sch_01")["last"]["status"] == "error"
+
+
+#######################################################################################################
+# [bong][2027-01-02] 몇 분마다 (DA-050 T010)
+#######################################################################################################
+def test_every_minutes_on_three_systems(tmp_path):
+    from da_app.schedule import every_minutes
+    every = every_minutes(10)
+    assert every.text() == "10분마다"
+    launchd = LaunchdScheduler(agents_dir=str(tmp_path), run=lambda argv, text="": (0, "", ""))
+    plist = plistlib.loads(launchd.plist_bytes(schedule_id="care", every=every, argv=["x"], workdir="/", log_path="/l"))
+    assert plist["StartInterval"] == 600 and "StartCalendarInterval" not in plist
+    xml = SchtasksScheduler().task_xml(every=every, argv=["x"], workdir="/", log_path="/l")
+    assert "PT10M" in xml
+    for wrong in [0, 7, 1440]:
+        with pytest.raises(ValueError):
+            every_minutes(wrong)

@@ -54,7 +54,7 @@ function showAttachments() {
   attachedFiles.forEach(function (one) {
     one.chip.hidden = one.state === "moving";
     one.chip.classList.toggle("bad", one.state === "bad");
-    one.toTemplate.hidden = cannotUse || one.state === "bad" || one.isRecording;                // [bong][2027-01-01] 안 되는 형식도 단추는 둠 => 누르면 까닭을 팝업으로 (FR-037)
+    one.toTemplate.hidden = cannotUse || one.state === "bad" || one.isRecording || one.isOnServer === true;                // [bong][2027-01-01] 안 되는 형식도 단추는 둠 => 누르면 까닭을 팝업으로 (FR-037)
   });
   const bad = shown.find(function (one) { return one.state === "bad"; });
   if (bad !== undefined) {
@@ -96,6 +96,25 @@ function attachFile(file, staysSource) {
     showAttachments();
     return;
   }
+  const one = addAttachmentChip(file, name, staysSource);
+  showAttachments();
+  attachQueue = attachQueue.then(function () { return readAttachment(one); });
+}
+
+// [bong][2027-01-02] 서버가 이미 읽어 둔 파일 붙이기 (DA-052 [이어서 하기]) -in : ready = {key, name, chars}
+function addReadyAttachment(ready) {
+  if (attachedFiles.length >= MAX_ATTACHMENTS) {
+    leftOutNames.push(ready.name);
+    showAttachments();
+    return;
+  }
+  const one = addAttachmentChip(new File([], ready.name), ready.name, true);
+  Object.assign(one, { key: ready.key, chars: ready.chars, state: "ready", isOnServer: true });
+  showAttachments();
+}
+
+// 이름표 하나 만들어 줄에 더하기 [bong][2027-01-02] attachFile 에서 나눔 (DA-052)
+function addAttachmentChip(file, name, staysSource) {
   const one = { file: file, name: name, key: "", chars: 0, state: "reading", error: "", staysSource: staysSource === true, isRecording: isRecording(file), startedAt: Date.now(), status: make("span", "attach-status"), chip: make("span", "attach-chip"), toTemplate: make("button", "chip-button", "템플릿으로") };
   const label = make("span", "attach-name", name);
   label.title = name;
@@ -117,8 +136,7 @@ function attachFile(file, staysSource) {
   [label, one.status, one.toTemplate, drop].forEach(function (part) { one.chip.appendChild(part); });
   attachedFiles.push(one);
   attachChips.appendChild(one.chip);
-  showAttachments();
-  attachQueue = attachQueue.then(function () { return readAttachment(one); });
+  return one;
 }
 
 //----------------------------------------------------------------------

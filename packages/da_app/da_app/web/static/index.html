@@ -19,8 +19,13 @@
       <button type="button" class="tab" id="compare-tab" data-tab="compare" role="tab" aria-selected="false" hidden>비교</button>
       <!-- [bong][2026-12-31] 레시피 (DA-044) -->
       <button type="button" class="tab" id="recipe-tab" data-tab="recipe" role="tab" aria-selected="false" hidden>레시피</button>
+      <!-- [bong][2027-01-02] 챙김 (DA-050) -->
+      <!-- [bong][2027-01-02] 예약 (DA-051) -->
+      <button type="button" class="tab" id="schedule-tab" data-tab="schedule" role="tab" aria-selected="false" hidden>예약</button>
+      <button type="button" class="tab" id="care-tab" data-tab="care" role="tab" aria-selected="false" hidden>챙김<span id="care-badge" class="care-badge" hidden></span></button>
     </nav>
     <span class="hint">이 컴퓨터에서만 열립니다 · 서버를 끄면 대화는 사라집니다</span>
+    <button type="button" id="forget-this" class="link" title="이 대화에서 한 일을 [한 일] 목록에 적지 않고, 적은 것은 지웁니다" hidden>이번 대화는 기억 안 함</button>
     <button type="button" id="new-chat" class="new-chat" title="이 대화를 지우고 새로 시작합니다">새 대화</button>
     <span id="link-state" class="link-state">연결 중…</span>
   </header>
@@ -54,6 +59,8 @@
             <span id="run-template-hint" class="recipe-hint" aria-live="polite"></span>
           </div>
           <!-- [bong][2026-12-31] 붙인 파일 (DA-010 US4) -->
+          <!-- [bong][2027-01-02] [이어서 하기]로 넣은 글의 안내 (DA-052) -->
+          <p id="resume-note" class="recipe-hint" aria-live="polite" hidden></p>
           <div id="attach-row" class="recipe-row" hidden>
             <!-- [bong][2027-01-01] 파일마다 이름표 하나 (attach.js 가 만듦, DA-010 US6) -->
             <span class="row-label">자료</span>
@@ -294,6 +301,173 @@
       </div>
     </section>
 
+    <!-- [bong][2027-01-02] 챙김 (DA-050) — 답할 메일을 먼저 알림. 꺼져 있으면 탭이 안 보임 -->
+    <section class="work" id="view-care" hidden>
+      <div>
+        <div class="care-head">
+          <span id="care-practice-mark" class="care-tag" hidden>연습</span>
+          <b>살피기</b>
+          <span id="care-state" class="muted"></span>
+          <button type="button" id="care-power" class="secondary"></button>
+          <button type="button" id="care-tick">지금 살펴보기</button>
+        </div>
+        <p id="care-error" class="find-note" role="alert" hidden></p>
+        <p id="repeat-note" class="find-note" role="status" hidden></p>
+        <p id="care-mail-note" class="find-note" hidden></p>
+        <p id="care-tick-result" class="muted" aria-live="polite" hidden></p>
+
+        <div id="care-practice" class="maker-box" hidden>
+          <h3>연습 — 지어낸 메일로 해 봅니다</h3>
+          <div class="file-row">
+            <label for="practice-mail">올 메일</label>
+            <select id="practice-mail"></select>
+            <button type="button" id="practice-add" class="secondary">연습 메일 넣기</button>
+            <span id="practice-state" class="muted" aria-live="polite"></span>
+          </div>
+          <div class="file-row">
+            <span id="practice-clock"></span>
+            <button type="button" id="practice-evening" class="secondary">밤 9시로</button>
+            <button type="button" id="practice-morning" class="secondary">아침 모음 시각으로</button>
+            <button type="button" id="practice-monday" class="secondary" hidden>월요일 오후로</button>
+            <button type="button" id="practice-remind" class="secondary">미리 알림 시각으로</button>
+            <button type="button" id="practice-work" class="secondary" hidden>석 달치 한 일 넣기</button>
+            <button type="button" id="practice-friday" class="secondary" hidden>금요일 오후로</button>
+            <button type="button" id="practice-reset" class="secondary">처음부터</button>
+          </div>
+        </div>
+
+        <div id="care-pages" class="care-pages" role="group" aria-label="챙김에서 볼 것">
+          <button type="button" class="secondary" data-page="cards">카드</button>
+          <button type="button" id="work-page" class="secondary" data-page="work" hidden>한 일</button>
+          <button type="button" class="secondary" data-page="mutes">정한 것</button>
+          <button type="button" class="secondary" data-page="settings">설정</button>
+        </div>
+        <div id="care-cards"></div>
+        <!-- [bong][2027-01-02] 한 일 (DA-052) — worklog.js -->
+        <div id="care-work" hidden>
+          <div id="work-consent" class="maker-box" hidden>
+            <h3>한 일을 기억할까요?</h3>
+            <ul id="work-consent-lines"></ul>
+            <button type="button" id="work-on">기억하기 시작</button>
+          </div>
+          <form id="work-search" class="file-row" role="search">
+            <label for="work-words">찾을 말</label><input id="work-words" type="search" maxlength="100" autocomplete="off">
+            <select id="work-days" aria-label="기간"><option value="1">오늘</option><option value="7" selected>일주일</option><option value="30">한 달</option><option value="0">모두</option></select>
+            <select id="work-kind" aria-label="종류"><option value="">모든 종류</option></select>
+            <label><input id="work-open" type="checkbox"> 안 끝난 것만</label>
+            <button type="submit" class="secondary">찾기</button>
+          </form>
+          <p><button type="button" id="work-week" class="secondary" aria-expanded="false" hidden>이번 주 모음 보기</button></p>
+          <div id="work-week-box" class="maker-box" hidden></div>
+          <div id="work-repeats" class="maker-box" hidden>
+            <b>되풀이하는 일</b>
+            <ul id="work-repeat-list"></ul>
+          </div>
+          <p id="work-count" class="muted" aria-live="polite"></p>
+          <div id="work-list"></div>
+          <div class="file-row">
+            <button type="button" id="work-off" class="secondary" hidden>기억하기 끄기</button>
+            <button type="button" id="work-clear" class="secondary" hidden>모두 지우기</button>
+          </div>
+        </div>
+        <div id="care-mutes" hidden></div>
+        <div id="care-settings" hidden>
+          <h2>Gmail 연결</h2>
+          <p id="mail-state"></p>
+          <p id="mail-text" class="find-note" aria-live="polite" hidden></p>
+          <div class="file-row">
+            <button type="button" id="mail-connect">Gmail 연결</button>
+            <button type="button" id="mail-cancel" class="secondary" hidden>그만두기</button>
+            <button type="button" id="mail-disconnect" class="secondary" hidden>연결 끊기</button>
+          </div>
+          <!-- [bong][2027-01-02] 회사 메일 서버에 바로 연결 (DA-050 US4) -->
+          <div id="company-box" hidden>
+            <h2>회사 메일 연결</h2>
+            <p id="company-state"></p>
+            <form id="company-form" class="care-form" autocomplete="off">
+              <label for="company-user">회사 메일 주소</label><input id="company-user" type="text" autocomplete="off" spellcheck="false" placeholder="나@회사.co.kr" required>
+              <label for="company-password">비밀번호</label><input id="company-password" type="password" autocomplete="off" required>
+              <label for="company-host">받는 메일 서버</label><input id="company-host" type="text" autocomplete="off" spellcheck="false" placeholder="imap.회사.co.kr" required>
+              <label for="company-port">포트</label><input id="company-port" type="number" min="1" max="65535" required>
+              <span></span><span class="muted">메일을 읽기만 합니다. 비밀번호는 이 컴퓨터의 비밀 보관함(키체인)에만 둡니다</span>
+              <span></span><span><button type="submit" id="company-connect">회사 메일 연결</button> <span id="company-note" class="muted" role="status"></span></span>
+            </form>
+            <div class="file-row"><button type="button" id="company-disconnect" class="secondary" hidden>회사 메일 연결 끊기</button></div>
+          </div>
+          <h2>알림</h2>
+          <p id="set-locked" class="find-note" hidden></p>
+          <form id="care-settings-form" class="care-form">
+            <label for="set-every">살피는 간격</label><select id="set-every" data-key="care.every_min"></select>
+            <label for="set-daily">하루에 바로 알릴 수</label><input id="set-daily" type="number" min="0" max="50" required data-key="care.daily_alerts">
+            <label for="set-quiet-start">알리지 않을 밤 시간</label>
+            <span><input id="set-quiet-start" type="time" data-key="care.quiet"> 부터 <input id="set-quiet-end" type="time" aria-label="밤 시간 끝" data-key="care.quiet"> 까지</span>
+            <label for="set-digest">아침 모음 시각</label><input id="set-digest" type="time" required data-key="care.digest_at">
+            <label for="set-company">볼 회사 메일 주소</label><input id="set-company" type="text" autocomplete="off" placeholder="@회사.co.kr" aria-describedby="set-company-help" data-key="mail.company_addresses">
+            <span></span><span id="set-company-help" class="muted">Gmail 에서는 적은 곳으로 온 메일만 봅니다. 주소 하나(나@회사.co.kr), 참조 · 전체 메일까지 회사 전부(@회사.co.kr), Gmail 의 모든 메일(*.*)</span>
+            <label for="set-title">PC 알림에 제목 보이기</label><span><input id="set-title" type="checkbox" data-key="care.show_title"> <span class="muted">끄면 "새로 챙길 것 1건"만 보입니다</span></span>
+            <span></span><span><button type="submit">저장</button> <span id="set-state" class="muted" role="status"></span></span>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- [bong][2027-01-02] 예약 (DA-051) — 조사 보고를 말이나 칸으로 적고 확인한 뒤 예약. 꺼져 있으면 탭이 안 보임 -->
+    <section class="work" id="view-schedule" hidden>
+      <div>
+        <p id="plan-error" class="find-note" role="alert" hidden></p>
+        <div id="plan-practice" class="maker-box" hidden>
+          <h3>연습 — 지어낸 사이트로 해 봅니다</h3>
+          <div class="file-row"><span id="plan-clock"></span><label><input id="plan-real" type="checkbox"> 실제 인터넷으로</label></div>
+          <p class="muted">주제는 프로야구 · 경제 · 사회, 사이트는 econ.test 처럼 적으면 됩니다. 운영체제에는 예약을 등록하지 않습니다.</p>
+        </div>
+
+        <div id="plan-new">
+          <h2>새로 만들기</h2>
+          <form id="plan-words-form">
+            <textarea id="plan-words" rows="2" maxlength="1000" aria-label="무엇을 언제 보고할지" placeholder="매일 아침 6시에 프로야구랑 경제 뉴스를 찾아서 보고서랑 3분 음성으로 만들어줘" required></textarea>
+            <div class="file-row">
+              <button type="submit" id="plan-say">확인</button>
+              <button type="button" id="plan-by-form" class="secondary">칸에 직접 적기</button>
+              <label for="plan-recipe">레시피</label><select id="plan-recipe"></select>
+            </div>
+          </form>
+          <div id="plan-ask-note" class="find-note" aria-live="polite" hidden></div>
+          <form id="plan-form" class="maker-box" autocomplete="off" hidden>
+            <label class="plan-field"><span>보고서 이름</span><input id="plan-name" type="text" maxlength="30" placeholder="비우면 주제 이름으로"></label>
+            <div class="plan-field"><span>언제</span>
+              <span class="plan-when">
+                <select id="plan-every" aria-label="되풀이"><option value="">고르세요</option><option value="매일">매일</option><option value="매주">매주</option><option value="매월">매월</option><option value="now">지금 한 번만</option></select>
+                <select id="plan-weekday" aria-label="요일"></select>
+                <span id="plan-month-box"><input id="plan-monthday" type="number" min="1" max="28" value="1" aria-label="날짜"> 일</span>
+                <input id="plan-time" type="time" value="06:00" aria-label="시각">
+                <label id="plan-late-box">늦어도 <input id="plan-late" type="time" value="12:00"></label>
+              </span>
+            </div>
+            <div id="plan-topics"></div>
+            <div class="file-row"><button type="button" id="plan-add-topic" class="secondary">주제 더하기</button></div>
+            <label class="plan-field"><span>음성도 만들기</span><span><input id="plan-audio" type="checkbox" checked> 약 <input id="plan-minutes" type="number" min="1" max="10" value="3" aria-label="음성 길이(분)">분</span></label>
+            <div class="file-row"><button type="submit" id="plan-check">내용 확인</button></div>
+          </form>
+          <div id="plan-draft" class="maker-box" hidden></div>
+        </div>
+
+        <div id="plan-making" class="file-row" aria-live="polite" hidden></div>
+        <p id="plan-done" class="find-note" role="status" hidden></p>
+        <div id="plan-view" class="plan-view" hidden></div>
+        <div id="plan-list"></div>
+
+        <div id="plan-search-box">
+          <h2>검색 서비스</h2>
+          <p id="plan-search-state" class="muted"></p>
+          <form id="plan-key-form" class="file-row" autocomplete="off" hidden>
+            <label for="plan-key">열쇠(API key)</label><input id="plan-key" type="password" maxlength="300" autocomplete="off">
+            <button type="submit" class="secondary">넣기</button><button type="button" id="plan-key-drop" class="secondary">지우기</button>
+            <span class="muted">이 컴퓨터의 비밀 보관함에만 둡니다</span>
+          </form>
+        </div>
+      </div>
+    </section>
+
     <!-- 오른쪽: 근거 원문 -->
     <aside class="evidence" id="evidence">
       <div class="evidence-head">
@@ -324,6 +498,9 @@
     <div class="popup-buttons"><button type="button" id="notice-popup-close">확인</button></div>
   </dialog>
 
+  <!-- [bong][2027-01-02] 다른 탭을 보는 동안 새 카드가 생김 (DA-050) -->
+  <button type="button" id="care-toast" class="care-toast" role="status" hidden></button>
+
   <script src="/static/progress.js"></script>
   <script src="/static/form_look.js"></script>
   <script src="/static/run_template.js"></script>
@@ -338,5 +515,9 @@
   <script src="/static/find.js"></script>
   <script src="/static/compare.js"></script>
   <script src="/static/recipe.js"></script>
+  <script src="/static/care.js"></script>
+  <script src="/static/remind.js"></script>
+  <script src="/static/worklog.js"></script>
+  <script src="/static/schedule.js"></script>
 </body>
 </html>

@@ -444,7 +444,8 @@ async def test_default_on_without_model(tmp_path, apple, monkeypatch, machine, r
     config = load_config(path=write_config(tmp_path, f'[tools.image]\npython = "{sys.executable}"\nmodel_path = "{tmp_path / "없음"}"\n'), policy_path="")
     assert config["tools"]["image"]["enabled"] is True and "create_image" not in names_of(config)
     assert reason in await _check_image(App(config=config, notify=lambda text: None))
-    recipe = SimpleNamespace(name="이미지만들기", is_app_recipe=False, is_web_form=False, is_form_missing=False, allowed_tools=["create_image"])
+    recipe = SimpleNamespace(name="이미지만들기", is_app_recipe=False, is_web_form=False, is_research=False, is_form_missing=False, allowed_tools=["create_image"],
+                             optional_tools=[])                         # [bong][2027-01-02] 진짜 레시피에는 늘 있는 칸 (DA-050)
     with pytest.raises(RecipeError, match=reason):                      # 레시피도 진짜 까닭을 알림
         check_tools(config=config, recipe=recipe)
 

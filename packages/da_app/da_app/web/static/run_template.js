@@ -211,6 +211,7 @@ async function askWithWork(text, path, body) {
 // 맞는 레시피가 하나일 때 묻지 않고 해도 되는지 => 새 파일을 저장하는 일은 저장 앞에서 승인을 받으므로 됨
 // 화면 · 프로그램을 움직이는 레시피와, 그냥 답해도 되는 읽기 레시피는 예전처럼 물음 (US15)
 function canStartAtOnce(recipe) {
+  if (recipe.is_research) return true;                   // [bong][2027-01-02] 어차피 확인 카드가 먼저 나옴 (DA-051)
   return recipe.writes.length > 0 && !recipe.is_web_form && !recipe.is_app_recipe;
 }
 

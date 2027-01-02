@@ -729,6 +729,12 @@ def test_static_calls_no_external_address():
         assert re.search(r"""(src|href)=["']//""", text) is None, name    # '//cdn…' 도 없음
 
 
+# [bong][2027-01-02] 브라우저의 물음 창은 막는 화면이 있음 (누르면 저절로 '취소') => 화면 안에서 묻는 askFirst 를 씀
+def test_static_asks_inside_the_page():
+    for name, text in _static_texts().items():
+        assert re.search(r"(?<![\w.])(?:window\.)?(?:confirm|alert|prompt)\(", text) is None, name
+
+
 async def test_http_events_close_when_server_closes(setup):
     # 서버를 끄면(hub.close) 열린 화면 연결이 바로 끝남 => Ctrl+C 때 기다리지 않음
     hub = setup.hub()
@@ -821,7 +827,7 @@ async def test_http_recipes(setup, tmp_path):
         assert (await client.get(f'{server.base}/api/recipes', headers={"X-DA-Token": "틀림".encode()})).status_code == 403
         rows = (await client.get(f'{server.base}/api/recipes')).json()["recipes"]
         by_name = {row["name"]: row for row in rows}
-        assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": "",
+        assert by_name["확인"] == {"name": "확인", "description": "시험 레시피", "tools": ["search_docs"], "writes": [], "error": "", "is_research": False,
                                   "is_web_form": False, "is_shop": False, "has_login": False, "is_app_recipe": False,
                                   "can_template": False, "has_form": False}       # [bong][2026-12-31] DA-044 US8
         assert "머리말" in by_name["깨짐"]["error"] and "꺼져 있음" in by_name["꺼진도구"]["error"]

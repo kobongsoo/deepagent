@@ -582,3 +582,62 @@ text_head_chars = 400         # save_text 일 때 남길 글자 수
 dir = "logs"                # 실행 기록 runs-날짜.jsonl · 문서중앙화 열람 기록이 생기는 곳 => deepagent history 로 다시 봄 [bong][2026-12-21] DA-008
 save_text = false          # true 면 질문 · 답 · 도구 인자 값도 남김 (기본 끔: 도구 이름 · 인자 이름 · 승인 결정 · 근거 번호만)
 allow_external = false     # LangSmith 등 외부 전송
+
+#======================================================================
+# 챙김 (DA-050) — 살펴보고 먼저 알려 주기. 기본은 꺼짐
+# - enabled = true 면 웹에 [챙김] 탭이 보임. 실제로 살피는 것은 그 탭의 켜기나 deepagent care on 으로 따로 켬
+# - 아래 값은 웹 [챙김] → [설정] 에서도 바꿀 수 있음 (이 파일은 그대로 두고 챙김 파일에 저장). 관리자 정책으로 잠근 값은 못 바꿈
+#======================================================================
+[care]
+enabled = false
+file = "~/.deepagent/care.sqlite"      # 카드 · 그만 목록 · 웹에서 바꾼 설정 (본인만 읽음)
+every_min = 10                         # 몇 분마다 : 5 · 10 · 15 · 20 · 30 · 60 · 120
+daily_alerts = 8                       # 하루에 바로 띄우는 PC 알림 수 (0 ~ 50). 넘으면 카드만
+quiet = "20:00-08:00"                  # 이 시간에는 띄우지 않고 모음에 넣음 ("" 이면 쓰지 않음)
+digest_at = "08:30"                    # 모음을 보이는 시각
+show_title = true                      # false 면 PC 알림에 보낸 사람 · 제목 대신 건수만
+keep_days = 30                         # 카드를 두는 날수 (1 ~ 365)
+
+# 메일 (DA-050) — 읽기 권한으로만. 보내기 · 지우기 · 읽음 표시는 하지 않음
+[mail]
+enabled = false
+source = "gmail"                       # 지금은 gmail 만 (practice 는 연습 화면 전용)
+client_file = ""                       # 구글 콘솔에서 받은 '데스크톱 앱' 등록 파일(JSON)의 경로
+query = "in:inbox -category:promotions -category:social"      # 어떤 메일을 볼지 (Gmail 검색말)
+company_addresses = []                 # [bong][2027-01-02] 볼 메일의 범위. "me@company.co.kr" = 그 주소로 온 것, "@company.co.kr" = 참조 · 전체 메일까지 회사 전부, "*.*" = 모두. 비우면 query 그대로
+max_per_tick = 30                      # 한 번에 살피는 메일 수 (1 ~ 100). 나머지는 다음에
+practice_dir = ""                      # 연습용 메일함 폴더 (연습 화면 전용)
+# [bong][2027-01-02] 회사 메일 서버를 바로 읽기 (DA-050 US4) — IMAP · 암호화만 · 읽기만. Gmail 과 함께 써도 됨. 주소와 비밀번호는 여기 적지 않고 연결할 때 넣음
+imap_enabled = false
+imap_host = ""                         # 받는 메일 서버 (보내는 SMTP 서버가 아님). 예: "imap.company.co.kr"
+imap_port = 993
+imap_web = ""                          # 카드의 [메일 열기] 가 여는 웹메일 주소 (비우면 단추 없음). 예: "https://mail.company.co.kr/"
+
+# [bong][2027-01-02] 작업 장부 (DA-052) — deepagent 로 한 일을 본인만 읽는 파일에 적고, 안 끝난 일을 아침 모음에서 알림
+# 여기서 켠 뒤 [챙김] → [한 일] → [기억하기 시작] (또는 deepagent work on) 을 눌러야 적기 시작함. 알림은 [care] 도 켜야 나옴
+[worklog]
+enabled = false
+file = "~/.deepagent/worklog.sqlite"
+keep_days = 90                         # 이보다 오래된 일은 지움 (1 ~ 365)
+save_request = true                    # 부탁한 말을 개인정보를 가리고 200자까지 적음. false 면 종류 · 상태 · 파일만 (이어서 하기가 안 됨)
+check_at = "08:20"                     # 안 끝난 일을 살피는 시각 (아침 모음 바로 앞)
+max_unfinished = 3                     # 하루에 새로 알리는 안 끝난 일 수 (1 ~ 20)
+max_repeats = 1                        # 하루에 새로 권하는 되풀이하는 일 수 (0 ~ 5, 0 이면 권하지 않음)
+remind_at = "16:00"                    # [알려만 주기]를 고른 일을 제날에 아직 안 했으면 알리는 시각
+week_at = "16:30"                      # 금요일 이 시각 뒤에 한 주 동안 한 일을 한 장으로 보임. "" 이면 안 보임
+
+# [bong][2027-01-02] 예약 조사 보고 (DA-051) — 정한 시각에 인터넷에서 찾아 한국어 보고서(.html)와 음성을 저장하고 PC 알림을 띄움
+# 켜기 전에는 밖으로 접속하지 않음. 켜면 허락한 '찾는 말'과 글 주소만 밖으로 나감 (사내 문서 · 메일 · 대화는 쓰지 않음)
+[research]
+enabled = false
+file = "~/.deepagent/research.sqlite"   # 이미 보고한 글 · 이번 달 검색 횟수
+output_dir = ""                        # 비면 [schedule].output_dir 아래에 보고서 이름의 폴더를 만듦
+late_until = "12:00"                   # PC 가 꺼져 있었으면 늦어도 이때까지는 한 번 만듦
+timeout_sec = 900                      # 한 번에 이보다 오래 걸리면 멈춤 (60 ~ 3600)
+max_items = 400                        # 한 주제에서 볼 글 수
+seen_days = 90                         # 보고한 글을 다시 싣지 않는 날수
+search = ""                            # "brave" | "searxng". 비면 웹 전체에서 찾지 못하고, 고른 사이트의 새 글만 봄. 열쇠는 웹 [예약] → [검색 서비스] 에서 (파일에 적지 않음)
+search_url = ""                        # searxng 를 쓸 때 그 서버의 주소
+monthly_searches = 300                 # 한 달에 검색하는 횟수의 상한
+allowed_ranges = ["web", "web+sites", "sites"]   # 관리자가 ["sites"] 로 줄이면 고른 사이트만 봄
+sites = []                             # 관리자가 정한 사이트. 비면 사용자가 고름

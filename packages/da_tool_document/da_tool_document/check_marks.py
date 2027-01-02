@@ -13,13 +13,14 @@
 #----------------------------------------------------------------------
 import copy
 import io
+import os
 import re
 import zipfile
 
 from .office_parts import make_zip
 from .template_parts import TAG, TAG_NAME
 
-__all__ = ["CHECK_TEXT", "INK", "GROUND", "HwpxCheckChars", "has_check", "mark_docx_runs", "mark_hwpx_file", "mark_hwpx_runs",
+__all__ = ["CHECK_TEXT", "INK", "GROUND", "HwpxCheckChars", "count_checks", "has_check", "mark_docx_runs", "mark_hwpx_file", "mark_hwpx_runs",
            "mark_pptx_runs", "mark_xlsx_file", "marked_word_properties", "split_checks"]
 
 #----------------------------------------------------------------------
@@ -54,6 +55,32 @@ SLIDE_FILLS = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFi
 #######################################################################################################
 def has_check(text:str)->bool:
     return CHECK_TEXT.search(text) is not None
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 저장한 파일에 남은 표시의 수 (DA-052) => 하루 뒤 고쳤는지 볼 때 씀
+# -in : path = '출장계획서.docx' -out: 수 (모르는 형식 · 읽을 수 없는 파일은 0)
+#----------------------------------------------------------------------
+CHECK_PARTS = {".docx": r"word/document\.xml", ".hwpx": r"Contents/section\d+\.xml", ".pptx": r"ppt/slides/slide\d+\.xml", ".xlsx": r"xl/(?:sharedStrings|worksheets/sheet\d+)\.xml"}
+PARAGRAPH_END = re.compile(r"</(?:\w+:)?(?:p|si|is|c)>")
+MAX_CHECK_BYTES = 20_000_000                  # 풀었을 때 이보다 큰 조각은 읽지 않음
+
+
+def count_checks(path:str)->int:
+    extension = os.path.splitext(path)[1].lower()
+    texts:list = []
+    try:
+        if extension in CHECK_PARTS:
+            with zipfile.ZipFile(path) as package:
+                for part in package.infolist():
+                    if re.fullmatch(CHECK_PARTS[extension], part.filename) is not None and part.file_size <= MAX_CHECK_BYTES:
+                        texts.append(re.sub(r"<[^>]*>", "", PARAGRAPH_END.sub("\n", package.read(part).decode("utf-8", "replace"))))
+        elif extension in [".md", ".txt", ".html"] and os.path.getsize(path) <= MAX_CHECK_BYTES:
+            with open(path, encoding="utf-8", errors="replace") as file:
+                texts.append(re.sub(r"<[^>\n]*>", "", file.read()) if extension == ".html" else file.read())
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        return 0
+    return sum(len(CHECK_TEXT.findall(text)) for text in texts)
 
 
 #----------------------------------------------------------------------

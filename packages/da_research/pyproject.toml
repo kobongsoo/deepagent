@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_research — 주제를 인터넷에서 찾아 보고서 글과 음성 대본 만들기 (DA-051)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_research
+#----------------------------------------------------------------------
+[project]
+name = "da_research"
+version = "0.1.0"
+description = "deepagent 예약 조사 보고"
+requires-python = ">=3.12"
+dependencies = ["da_core", "da_tool_document", "httpx", "lxml"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_research"]

@@ -7,6 +7,7 @@
 # hub.recipes = WebRecipes(config=config, make_agent=lambda recipe: app.make_agent(recipe=recipe, …))
 # recipe, agent = hub.recipes.open('규정근거확인')         # 없거나 못 쓰면 RecipeError
 #----------------------------------------------------------------------
+from ..care_flags import is_research_ready           # [bong][2027-01-02] DA-051
 from ..app_recipe_cli import app_recipe_reason       # [bong][2026-12-27] 프로그램 레시피 (DA-029)
 from ..recipes import RecipeError, check_tools, find_recipe, list_recipes
 from ..recipes.index_file import update_index
@@ -37,6 +38,8 @@ class WebRecipes:
             writes:list = []
             if error == "" and recipe.is_web_form:      # [bong][2026-12-25] 에이전트가 아니라 따로 돎
                 error = check_web_recipe(config=self.config, recipe=recipe)
+            elif error == "" and recipe.is_research:    # [bong][2027-01-02] 화면의 [예약] 에서 돎 (DA-051)
+                error = "" if is_research_ready(self.config) else "조사 보고가 꺼져 있습니다 ([research].enabled)"
             elif error == "" and recipe.is_app_recipe:  # [bong][2026-12-27] DA-029
                 error = app_recipe_reason(config=self.config, recipe=recipe)
             elif error == "":
@@ -47,7 +50,7 @@ class WebRecipes:
                     error = str(e)
             rows.append({"name": recipe.name, "description": recipe.description, "tools": recipe.allowed_tools, "writes": writes, "error": error,
                          "is_web_form": recipe.is_web_form, "is_shop": recipe.is_web_form and is_shop_recipe(recipe), "has_login": recipe.has_login,
-                         "is_app_recipe": recipe.is_app_recipe,
+                         "is_app_recipe": recipe.is_app_recipe, "is_research": recipe.is_research,
                          "can_template": error == "" and can_use_template(recipe), "has_form": recipe.form_path != ""})      # [bong][2026-12-31] DA-044 US8
         return rows
 

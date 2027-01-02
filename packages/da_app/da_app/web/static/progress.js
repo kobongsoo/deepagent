@@ -26,6 +26,7 @@ const TOOL_WORK = {
   create_audio: "음성을 만드는 중", create_image: "그림을 그리는 중", find_media: "도면 · 사진 · 동영상을 찾는 중", find_similar: "비슷한 것을 찾는 중", look_video: "동영상 장면을 보는 중",
   find_by_fields: "조건에 맞는 문서를 찾는 중", extract_fields: "문서에서 항목을 뽑는 중", save_extracted: "뽑은 값을 저장하는 중",
   save_fields_to_index: "뽑은 값을 저장하는 중", index_documents: "문서를 색인하는 중", check_grade: "문서 등급을 확인하는 중", bash: "명령을 실행하는 중",
+  list_mail_cards: "메일 카드를 보는 중", read_mail: "메일을 읽는 중",      // [bong][2027-01-02] DA-050
   mpower_search: "문서중앙화에서 찾는 중", mpower_list: "문서중앙화 목록을 보는 중", mpower_read: "문서중앙화 문서를 읽는 중",
   mpower_save: "문서중앙화에 저장하는 중 (브라우저에서 확인해 주세요)",
 };

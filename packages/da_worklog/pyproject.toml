@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_worklog — deepagent 로 한 일을 본인만 보는 장부에 적고, 안 끝난 일을 찾기 (DA-052)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_worklog
+#----------------------------------------------------------------------
+[project]
+name = "da_worklog"
+version = "0.1.0"
+description = "deepagent 작업 장부 · 안 끝난 일 찾기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx", "langchain-core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_worklog"]

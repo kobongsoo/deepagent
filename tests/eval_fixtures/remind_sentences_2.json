@@ -1,0 +1,793 @@
+[
+ {
+  "text": "내일 3시에 계약서 검토하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-03 15:00",
+  "task_has": [
+   "계약서"
+  ],
+  "note": "bare 3시 = 오후"
+ },
+ {
+  "text": "월요일 오전 10시에 주간보고 올리라고 알림 부탁해요",
+  "kind": "add",
+  "at": "2027-01-04 10:00",
+  "task_has": [
+   "주간보고"
+  ],
+  "note": "next Monday"
+ },
+ {
+  "text": "30분 뒤에 회의실 예약 확인하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 10:50",
+  "task_has": [
+   "회의실"
+  ],
+  "note": "relative minutes"
+ },
+ {
+  "text": "2시간 후에 빨래 찾으러 가라고 깨워줘",
+  "kind": "add",
+  "at": "2027-01-02 12:20",
+  "task_has": [
+   "빨래"
+  ],
+  "note": "relative hours"
+ },
+ {
+  "text": "알려줘 내일모레 11시에 거래처 전화",
+  "kind": "add",
+  "at": "2027-01-04 11:00",
+  "task_has": [
+   "거래처",
+   "전화"
+  ],
+  "note": "내일모레 = +2, order inverted"
+ },
+ {
+  "text": "담주 화욜 2시 팀장님 면담 잊지않게 알려주삼",
+  "kind": "add",
+  "at": "2027-01-05 14:00",
+  "task_has": [
+   "면담"
+  ],
+  "note": "abbrev, next week Tuesday"
+ },
+ {
+  "text": "1월 15일 오전9시에 부가세 신고 자료 챙기라고 리마인드 해줘",
+  "kind": "add",
+  "at": "2027-01-15 09:00",
+  "task_has": [
+   "부가세"
+  ],
+  "note": "explicit date"
+ },
+ {
+  "text": "오늘 17:30에 일일업무일지 쓰라고 알림",
+  "kind": "add",
+  "at": "2027-01-02 17:30",
+  "task_has": [
+   "업무일지"
+  ],
+  "note": "24h time"
+ },
+ {
+  "text": "이따 4시에 택배 보내야 하니까 말해줘",
+  "kind": "add",
+  "at": "2027-01-02 16:00",
+  "task_has": [
+   "택배"
+  ],
+  "note": "이따 + bare 4 = 16"
+ },
+ {
+  "text": "금요일까지 제출해야 되는 지출결의서, 수요일 오후 2시에 쓰라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-06 14:00",
+  "task_has": [
+   "지출결의서"
+  ],
+  "note": "deadline inside task"
+ },
+ {
+  "text": "내일 오후 반차니까 11시 반에 인수인계 메모 남기라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-03 11:30",
+  "task_has": [
+   "인수인계"
+  ],
+  "note": "반; 내일 context"
+ },
+ {
+  "text": "다음주 목요일 15시 임원보고 리허설 알람 맞춰줘",
+  "kind": "add",
+  "at": "2027-01-07 15:00",
+  "task_has": [
+   "리허설"
+  ],
+  "note": "24h, alarm"
+ },
+ {
+  "text": "12시에 도시락 주문 마감이니까 그때 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 12:00",
+  "task_has": [
+   "도시락"
+  ],
+  "note": "12시 = noon today"
+ },
+ {
+  "text": "1/20 오후 1시 건강검진 예약 알림 등록해줘",
+  "kind": "add",
+  "at": "2027-01-20 13:00",
+  "task_has": [
+   "건강검진"
+  ],
+  "note": "slash date"
+ },
+ {
+  "text": "모레 아침 9시에 서버 점검 결과 확인하게 알려 주세요",
+  "kind": "add",
+  "at": "2027-01-04 09:00",
+  "task_has": [
+   "서버 점검"
+  ],
+  "note": "spaced verb"
+ },
+ {
+  "text": "내일오전10시에법인카드영수증정리알려줘",
+  "kind": "add",
+  "at": "2027-01-03 10:00",
+  "task_has": [
+   "영수증"
+  ],
+  "note": "no spacing"
+ },
+ {
+  "text": "3일 뒤 오후 5시에 견적서 회신 왔는지 보라고 알려줄래?",
+  "kind": "add",
+  "at": "2027-01-05 17:00",
+  "task_has": [
+   "견적서"
+  ],
+  "note": "relative days"
+ },
+ {
+  "text": "일주일 후 10시에 화분 물주기 알려줘",
+  "kind": "add",
+  "at": "2027-01-09 10:00",
+  "task_has": [
+   "화분"
+  ],
+  "note": "+7 days, bare 10 = am"
+ },
+ {
+  "text": "내일 저녁 7시에 부모님께 전화드리라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-03 19:00",
+  "task_has": [
+   "전화"
+  ],
+  "note": "저녁 disambiguates 7"
+ },
+ {
+  "text": "수요일 아침 8시에 주차 등록 하라고 깨워줘요",
+  "kind": "add",
+  "at": "2027-01-06 08:00",
+  "task_has": [
+   "주차"
+  ],
+  "note": "아침 disambiguates 8"
+ },
+ {
+  "text": "5분만 있다가 커피 내려놓은 거 가져가라고 해줘",
+  "kind": "add",
+  "at": "2027-01-02 10:25",
+  "task_has": [
+   "커피"
+  ],
+  "note": "relative, informal verb"
+ },
+ {
+  "text": "회의자료 출력, 월욜 9시 반에 리마인더",
+  "kind": "add",
+  "at": "2027-01-04 09:30",
+  "task_has": [
+   "회의자료"
+  ],
+  "note": "noun-style reminder request"
+ },
+ {
+  "text": "오후 2시에 3시 회의 준비하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 14:00",
+  "task_has": [
+   "회의 준비"
+  ],
+  "note": "second time inside task"
+ },
+ {
+  "text": "10시 50분에 김대리한테 파일 보내야 되는데 알려줄 수 있어?",
+  "kind": "add",
+  "at": "2027-01-02 10:50",
+  "task_has": [
+   "파일"
+  ],
+  "note": "later today, am"
+ },
+ {
+  "text": "월요일 13시에 1월 8일 워크숍 참석 여부 회신하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-04 13:00",
+  "task_has": [
+   "워크숍"
+  ],
+  "note": "another date inside task"
+ },
+ {
+  "text": "다다음주 월요일 11시에 연차 계획 제출 알림 줘",
+  "kind": "add",
+  "at": "2027-01-11 11:00",
+  "task_has": [
+   "연차"
+  ],
+  "note": "week after next (정답을 고침: 다다음 주는 1/11 ~ 1/17)"
+ },
+ {
+  "text": "이번주 일요일 6시에 여권 챙기라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-03 18:00",
+  "task_has": [
+   "여권"
+  ],
+  "note": "this week Sunday, 6 = pm"
+ },
+ {
+  "text": "내일 두시에 보안교육 수강하라고 좀 알려줘",
+  "kind": "add",
+  "at": "2027-01-03 14:00",
+  "task_has": [
+   "보안교육"
+  ],
+  "note": "Korean numeral hour"
+ },
+ {
+  "text": "오늘 밤 11시에 배치 작업 로그 확인 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 23:00",
+  "task_has": [
+   "배치"
+  ],
+  "note": "밤 11시"
+ },
+ {
+  "text": "퇴근 전에 말고 5시 40분에 소등 점검하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 17:40",
+  "task_has": [
+   "소등"
+  ],
+  "note": "negated vague time, explicit given"
+ },
+ {
+  "text": "2월 1일 10시에 임대료 납부 확인 알려주세요",
+  "kind": "add",
+  "at": "2027-02-01 10:00",
+  "task_has": [
+   "임대료"
+  ],
+  "note": "next month"
+ },
+ {
+  "text": "1시간 반 뒤에 약 먹으라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 11:50",
+  "task_has": [
+   "약"
+  ],
+  "note": "hour and half"
+ },
+ {
+  "text": "화요일날 오후세시 반에 노무사 상담 있다고 알려줘",
+  "kind": "add",
+  "at": "2027-01-05 15:30",
+  "task_has": [
+   "노무사"
+  ],
+  "note": "Korean numeral, 반"
+ },
+ {
+  "text": "팀장님이 품의서 올리라 하셨는데 내가 까먹을까봐, 월요일 오전 11시에 알려줘",
+  "kind": "add",
+  "at": "2027-01-04 11:00",
+  "task_has": [
+   "품의서"
+  ],
+  "note": "context sentence"
+ },
+ {
+  "text": "내일 14시 20분 공항 픽업 출발하라고 알람",
+  "kind": "add",
+  "at": "2027-01-03 14:20",
+  "task_has": [
+   "픽업"
+  ],
+  "note": "24h minutes"
+ },
+ {
+  "text": "열두시에 우체국 다녀오라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 12:00",
+  "task_has": [
+   "우체국"
+  ],
+  "note": "열두시 = noon"
+ },
+ {
+  "text": "다음 주 금요일 4시에 비품 신청 마감이라고 알려주세요",
+  "kind": "add",
+  "at": "2027-01-08 16:00",
+  "task_has": [
+   "비품"
+  ],
+  "note": "next week Friday"
+ },
+ {
+  "text": "10일 9시에 급여대장 검토 알려줘",
+  "kind": "add",
+  "at": "2027-01-10 09:00",
+  "task_has": [
+   "급여대장"
+  ],
+  "note": "day-of-month only, current month"
+ },
+ {
+  "text": "알림 설정: 1월 4일 오후 6시 30분, 백업 디스크 교체",
+  "kind": "add",
+  "at": "2027-01-04 18:30",
+  "task_has": [
+   "백업"
+  ],
+  "note": "command style"
+ },
+ {
+  "text": "내일 점심 12시반에 은행 들르라고 말해줘",
+  "kind": "add",
+  "at": "2027-01-03 12:30",
+  "task_has": [
+   "은행"
+  ],
+  "note": "noon half"
+ },
+ {
+  "text": "45분 후에 화상회의 링크 공유하라고 알려줄래",
+  "kind": "add",
+  "at": "2027-01-02 11:05",
+  "task_has": [
+   "링크"
+  ],
+  "note": "relative minutes crossing hour"
+ },
+ {
+  "text": "월욜 아침 10시에 '4분기 실적 정리' 하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-04 10:00",
+  "task_has": [
+   "실적"
+  ],
+  "note": "quoted task"
+ },
+ {
+  "text": "내일 새벽 6시에 출장 가방 챙기라고 깨워줘",
+  "kind": "add",
+  "at": "2027-01-03 06:00",
+  "task_has": [
+   "가방"
+  ],
+  "note": "새벽 disambiguates 6"
+ },
+ {
+  "text": "3월 2일 오전 11시에 소방점검 일정 잡으라고 리마인드 부탁드립니다",
+  "kind": "add",
+  "at": "2027-03-02 11:00",
+  "task_has": [
+   "소방점검"
+  ],
+  "note": "far date"
+ },
+ {
+  "text": "나한테 오늘 오후 1시에 박과장 결재 건 재촉하라고 알려줘",
+  "kind": "add",
+  "at": "2027-01-02 13:00",
+  "task_has": [
+   "결재"
+  ],
+  "note": "self reminder, involves other person"
+ },
+ {
+  "text": "내일 계약서 보내라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "time missing"
+ },
+ {
+  "text": "3시에 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "task missing"
+ },
+ {
+  "text": "나중에 보고서 마저 쓰라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "vague time"
+ },
+ {
+  "text": "내일 7시에 운동 가라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "bare 7 on another day ambiguous"
+ },
+ {
+  "text": "월요일 8시에 당직일지 확인 알림 줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "bare 8 ambiguous"
+ },
+ {
+  "text": "매주 월요일 10시에 주간회의 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "recurring"
+ },
+ {
+  "text": "매일 5시에 일지 쓰라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "recurring"
+ },
+ {
+  "text": "오늘 9시에 메일 확인하라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "already past (9am today, now 10:20)"
+ },
+ {
+  "text": "어제 3시에 전화하라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "past day"
+ },
+ {
+  "text": "회의 끝나면 회의록 올리라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "unknown event"
+ },
+ {
+  "text": "팀장님 들어오시면 결재 받으라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "unknown event"
+ },
+ {
+  "text": "다음주에 치과 예약하라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "week only, no day/time"
+ },
+ {
+  "text": "월말에 경비 정산하라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "vague date, no time"
+ },
+ {
+  "text": "금요일 오전에 세금계산서 발행 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "오전 without hour"
+ },
+ {
+  "text": "내일 3시나 4시쯤 거래처에 전화하라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "two alternatives"
+ },
+ {
+  "text": "퇴근하기 전에 문 잠갔는지 확인하라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "leave time unknown"
+ },
+ {
+  "text": "2월 30일 10시에 점검표 내라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "nonexistent date"
+ },
+ {
+  "text": "설 연휴 전날 2시에 선물 챙기라고 알려줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "holiday date must not be guessed"
+ },
+ {
+  "text": "마감 하루 전에 알려줘, 제안서 말이야",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "deadline unknown"
+ },
+ {
+  "text": "좀 있다가 프린터 토너 갈라고 말해줘",
+  "kind": "ask",
+  "at": "",
+  "task_has": [],
+  "note": "vague relative time"
+ },
+ {
+  "text": "내일 3시 회의 자료 어디 있는지 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "document search"
+ },
+ {
+  "text": "다음주 월요일 교육 일정 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "schedule question"
+ },
+ {
+  "text": "연차 신청은 며칠 전까지 해야 하는지 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "policy question"
+ },
+ {
+  "text": "김대리한테 내일 2시에 회의 있다고 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "tell another person"
+ },
+ {
+  "text": "마케팅팀에 금요일 5시까지 자료 달라고 전해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "tell a team"
+ },
+ {
+  "text": "팀원들에게 월요일 10시 워크숍 안내 메일 써줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "document writing"
+ },
+ {
+  "text": "알림 기능은 어떻게 써?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "feature question"
+ },
+ {
+  "text": "알림이 안 울렸는데 왜 그런 거야?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "feature troubleshooting"
+ },
+ {
+  "text": "내가 설정한 알림 목록 보여줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "listing, not creating"
+ },
+ {
+  "text": "내일 9시 알림 취소해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "cancel, not creating"
+ },
+ {
+  "text": "2027년 1월 4일 시무식 몇 시야?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "question"
+ },
+ {
+  "text": "어제 3시에 올라온 공지 요약해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "summarize"
+ },
+ {
+  "text": "'1월 5일 14시까지 견적서 회신 부탁드립니다. 잊지 말고 알려주세요.' 이 메일에 답장 초안 써줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "pasted mail with reply request"
+ },
+ {
+  "text": "아래 메일 번역해줘: 내일 오전 10시에 알려 주시기 바랍니다.",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "pasted text translation"
+ },
+ {
+  "text": "공지사항에 '점검은 토요일 22시에 시작하니 알려드립니다' 문구 넣어줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "editing document"
+ },
+ {
+  "text": "취업규칙에서 야간근로가 밤 10시부터인지 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "policy question with time"
+ },
+ {
+  "text": "회의실 예약 알림 메일 템플릿 만들어줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "template writing"
+ },
+ {
+  "text": "SMS로 고객한테 내일 11시 방문 예정이라고 보낼 문구 만들어줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "message to customer"
+ },
+ {
+  "text": "부가세 신고 기한이 언제인지 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "deadline question"
+ },
+ {
+  "text": "지난주 금요일 2시 회의에서 뭐 결정됐어?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "question"
+ },
+ {
+  "text": "월요일 10시 회의 안건 정리해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "document task"
+ },
+ {
+  "text": "출장비 정산은 귀사 후 3일 이내라던데 맞는지 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "policy check"
+ },
+ {
+  "text": "30분 안에 끝낼 수 있는 보고서 개요 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "time as duration"
+ },
+ {
+  "text": "내일 3시까지 제출할 보고서 초안 작성해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "writing with deadline"
+ },
+ {
+  "text": "알림장 양식 하나 만들어줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "알림 as document name"
+ },
+ {
+  "text": "민방위 훈련 알림 공문 찾아줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "알림 as document title"
+ },
+ {
+  "text": "박부장님께 수요일 3시 면담 가능하신지 여쭤보는 메일 써줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "mail writing"
+ },
+ {
+  "text": "점심시간이 12시부터 1시까지인지 확인해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "fact check"
+ },
+ {
+  "text": "내일 오후 2시 면접",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "bare time+noun, no request"
+ },
+ {
+  "text": "나 월요일 9시에 병원 가",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "statement, no request"
+ },
+ {
+  "text": "보안교육 이수 알림은 누구한테 가?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "notification policy question"
+ },
+ {
+  "text": "서버에서 새벽 2시에 백업 실패하면 관리자에게 알림 가도록 하는 설정 방법 문서 있어?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "system notification document question"
+ },
+ {
+  "text": "총무팀에 내일 10시에 비품 들어온다고 공지해줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "announce to team"
+ },
+ {
+  "text": "1월 8일 행사 식순 알려줘",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "document question"
+ },
+ {
+  "text": "규정상 휴가 촉구 알림은 몇 월에 보내야 해?",
+  "kind": "none",
+  "at": "",
+  "task_has": [],
+  "note": "regulation question"
+ }
+]

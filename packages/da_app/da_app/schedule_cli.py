@@ -18,7 +18,7 @@ from .recipe_cli import recipe_line                        # [bong][2026-12-24] 
 from .recipes import RecipeError, open_read_only_recipe
 from .schedule import (MPOWER_BLOCKS, ScheduleStore, SchedulerError, parse_every, pick_scheduler)
 
-__all__ = ["schedule_add", "schedule_list", "schedule_rm", "make_store", "schedule_settings", "schedule_argv",
+__all__ = ["schedule_add", "schedule_list", "schedule_rm", "make_store", "schedule_settings", "schedule_argv", "program_argv",
            "protected_paths", "DEFAULT_STORE_PATH", "DEFAULT_RESULT_DIR", "MAC_PROTECTED_DIRS"]
 
 EXIT_OK = 0
@@ -104,6 +104,11 @@ def make_store(config:dict)->ScheduleStore:
 # -in : schedule_id = 'sch_01', config_path = --config 로 준 설정 파일 (없으면 '')
 #----------------------------------------------------------------------
 def schedule_argv(schedule_id:str, config_path:str="")->list[str]:
+    return program_argv(["schedule", "run", schedule_id, "--scheduled", "--quiet"], config_path=config_path)
+
+
+# [bong][2027-01-02] 이 프로그램을 백그라운드에서 부를 명령 (DA-050 의 care tick 도 씀) -in : arguments = ['care', 'tick', '--quiet']
+def program_argv(arguments:list[str], config_path:str="")->list[str]:
     program = os.path.abspath(sys.argv[0])
     # [bong][2026-12-23] 윈도우는 창이 뜨지 않는 파이썬으로 (없으면 아래처럼)
     windowless = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "pythonw.exe")
@@ -114,7 +119,7 @@ def schedule_argv(schedule_id:str, config_path:str="")->list[str]:
         argv = [program]                                  # .venv/bin/deepagent
     else:
         argv = [os.path.abspath(sys.executable), "-m", "da_app"]           # python -m da_app 으로 실행했을 때
-    argv += ["schedule", "run", schedule_id, "--scheduled", "--quiet"]
+    argv += arguments
     if config_path:
         argv += ["--config", os.path.abspath(config_path)]
     return argv
@@ -149,6 +154,9 @@ def schedule_add(config:dict, args, read_yes, scheduler=None, is_terminal=None)-
 
     recipe = None
     if args.recipe != "":
+        from .research_cli import add_research, is_research_recipe      # [bong][2027-01-02] 조사 보고 (DA-051)
+        if is_research_recipe(config=config, name=args.recipe):
+            return add_research(config=config, args=args, every=every.text(), words=question, read_yes=read_yes, scheduler=scheduler)
         try:
             recipe = open_read_only_recipe(config=config, name=args.recipe)
         except RecipeError as e:
@@ -213,6 +221,8 @@ def schedule_list(config:dict, args, scheduler=None)->int:
         print(f'예약이 없습니다 ({store.path})')
         return EXIT_OK
     for row in rows:
+        if "order" in row and row["every"] == "":       # [bong][2027-01-02] '지금 한 번' 으로 만든 것은 예약이 아님 (DA-051)
+            row["os_installed"] = True
         question = row["question"].replace("\n", " ")
         if row.get("recipe") is not None:                   # [bong][2026-12-24] DA-013
             question = f'[레시피 {row["recipe"]["name"]}] {question}'.rstrip()
@@ -228,7 +238,9 @@ def schedule_list(config:dict, args, scheduler=None)->int:
             os_text = " · OS 등록 없음"
         elif row["os_installed"] is None:
             os_text = " · OS 등록 확인 불가"
-        print(f'{row["id"]}  {row["every"]:<14} {question}  ({last_text}{os_text})')
+        if row.get("is_on") is False:                   # [bong][2027-01-02] DA-051
+            os_text = f' · 꺼짐 {row.get("paused", "")}'.rstrip()
+        print(f'{row["id"]}  {row["every"] or "한 번":<14} {question}  ({last_text}{os_text})')
     return EXIT_OK
 
 
@@ -248,5 +260,8 @@ def schedule_rm(config:dict, args, scheduler=None)->int:
         print(f'[error]OS 등록을 지우지 못했습니다: {item["id"]} — 예약은 그대로 둡니다', file=sys.stderr)
         return EXIT_ERROR
     store.remove(item["id"])
+    if "order" in item:                                 # [bong][2027-01-02] 보고한 글의 기록도 (DA-051)
+        from .research_setup import research_store
+        research_store(config).forget_job(item["id"])
     print(f'지움: {item["id"]} (결과 파일은 남김: {item["output_dir"]})')
     return EXIT_OK

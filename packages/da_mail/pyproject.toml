@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_mail — 메일을 읽기 권한으로만 읽고, 알릴 것을 고르기 (DA-050)
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_mail
+#----------------------------------------------------------------------
+[project]
+name = "da_mail"
+version = "0.1.0"
+description = "deepagent 메일 읽기 · 고르기"
+requires-python = ">=3.12"
+dependencies = ["da_core", "httpx", "keyring", "langchain-core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_mail"]

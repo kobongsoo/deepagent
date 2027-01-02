@@ -698,6 +698,13 @@ def load_config(path:str | None=None, policy_path:str | None=None)->dict:
         config[POLICY_KEY] = apply_policy(config=config, policy=policy, known=known_values(_read_toml(DEFAULT_CONFIG_PATH)))
         _check_eval_address(config)
 
+    from .care_setup import care_settings               # [bong][2027-01-02] 챙김 값 검사 (DA-050) => 꺼져 있어도 틀린 값은 시작할 때 알림
+    care_settings(config)
+    from .worklog_setup import worklog_settings         # [bong][2027-01-02] 작업 장부 값 검사 (DA-052)
+    worklog_settings(config)
+    from .research_setup import research_settings       # [bong][2027-01-02] 조사 보고 값 검사 (DA-051)
+    research_settings(config)
+
     _prepare_grade_tool(config)
     _prepare_media_tool(config)                         # [bong][2026-12-24] UI-001 2단계
     _prepare_extract_tool(config)                       # [bong][2026-12-28] DA-031

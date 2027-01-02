@@ -27,6 +27,8 @@ let previewUrls = [];                   // 만든 그림 주소 (다음 결과 �
 const $ = function (id) { return document.getElementById(id); };
 const tabButtons = Array.from(document.querySelectorAll(".tab"));
 const views = { chat: $("view-chat"), find: $("view-find"), index: $("view-index"), compare: $("view-compare"),      // [bong][2026-12-25] 비교 (DA-027)
+                care: $("view-care"),                             // [bong][2027-01-02] 챙김 (DA-050)
+                schedule: $("view-schedule"),                     // [bong][2027-01-02] 예약 (DA-051)
                 recipe: $("view-recipe") };                       // [bong][2026-12-31] 레시피 (DA-044)
 
 
@@ -79,14 +81,18 @@ function showTab(name) {
   });
   Object.keys(views).forEach(function (key) { views[key].hidden = key !== name; });
   $("new-chat").hidden = name !== "chat";
+  $("forget-this").classList.toggle("off-chat", name !== "chat");       // [bong][2027-01-02] 대화를 볼 때만 (DA-052)
   stopPlayer();
   closeEvidence();
-  $("evidence").hidden = name === "compare";              // [bong][2026-12-25] 비교는 근거 칸을 쓰지 않아 넓게 (DA-027)
-  document.querySelector(".layout").classList.toggle("wide", name === "compare");
+  const isWide = name === "compare" || name === "care" || name === "schedule";    // [bong][2027-01-02] 챙김 · 예약도 (DA-050 · 051)
+  $("evidence").hidden = isWide;                          // [bong][2026-12-25] 비교는 근거 칸을 쓰지 않아 넓게 (DA-027)
+  document.querySelector(".layout").classList.toggle("wide", isWide);
   $("evidence-title").textContent = name === "recipe" ? "결과물" : "근거";       // [bong][2026-12-31] DA-044
   if (name === "chat") return;
   if (name === "recipe") { openRecipeTab(); return; }    // [bong][2026-12-31] DA-044
   if (name === "compare") { loadCompare(); return; }
+  if (name === "care") { loadCare(); return; }           // [bong][2027-01-02] DA-050
+  if (name === "schedule") { loadPlans(); return; }      // [bong][2027-01-02] DA-051
   evidenceBody.replaceChildren(make("p", "muted", "결과를 누르면 여기에 원문 조각이나 재생 화면이 보입니다."));
   loadStatus();
   if (name === "find") $("find-query").focus();
@@ -1101,3 +1107,26 @@ function filterDocuments() {
 }
 
 $("document-filter").addEventListener("input", filterDocuments);
+
+//----------------------------------------------------------------------
+// [bong][2027-01-02] 누른 단추 바로 아래에서 한 번 더 물음 => 브라우저의 물음 창(confirm)을 막는 화면에서도 되게
+// -in : near = 누른 단추, question = '모두 지울까요?', yes = '모두 지우기'
+// -out: true = 그렇게 함, false = 취소 (같은 단추를 다시 누르면 앞의 물음은 취소)
+//----------------------------------------------------------------------
+let openAsk = null;
+function askFirst(near, question, yes) {
+  if (openAsk !== null) openAsk(false);
+  return new Promise(function (resolve) {
+    const row = make("div", "file-row ask-first");
+    function finish(answer) {
+      openAsk = null;
+      row.remove();
+      resolve(answer);
+    }
+    openAsk = finish;
+    const no = button("취소", "secondary", function () { finish(false); near.focus(); });
+    row.append(make("span", "", question), button(yes, "", function () { finish(true); }), no);
+    near.insertAdjacentElement("afterend", row);
+    no.focus();                                    // 바로 Enter 를 눌러도 지워지지 않게
+  });
+}

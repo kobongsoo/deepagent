@@ -18,6 +18,7 @@ from .memory_file import find_secret_lines
 from .policy import locked_mark
 from .recipes.store import WEB_FORM_TOOL, Recipe
 from .schedule.runner import _try_lock, _unlock
+from .worklog_setup import WorkLog                       # [bong][2027-01-02] DA-052
 from .shop_choice import ShopChooser, shop_model_reason      # [bong][2026-12-25] 쇼핑 레시피 (DA-028)
 
 __all__ = ["run_web_recipe", "web_form_settings", "open_web_recipe", "check_web_recipe", "web_recipe_lines", "check_web_form"]
@@ -236,10 +237,11 @@ def _make_browser(settings:dict, web_recipe)->PlaywrightBrowser:
 # -option : read_line · show · show_error = 묻고 보이는 길 (웹 화면은 자기 것을 넣음), can_ask = 사람에게 물을 수 있는지 (None 이면 터미널인지 봄)
 # -option : confirm = 확인 카드의 줄들 → bool, on_handed = 사람에게 넘긴 바로 뒤에 부름, check_stop = 멈춰야 하면 KeyboardInterrupt 를 냄 (웹 화면)
 # -option : today · make_finder · make_browser · lock_path · make_chooser = 시험에서 바꿔 넣음
+# [bong][2027-01-02] -option : note_work = 장부에 적는 함수 (웹은 대화마다 모아 두려고 자기 것을 넣음, DA-052)
 # -out: 종료 코드
 #----------------------------------------------------------------------
 def run_web_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_line=input, show=print, can_ask:bool | None=None, today:date | None=None,
-                   show_error=None, confirm=None, on_handed=None, check_stop=None, make_finder=_make_finder, make_browser=_make_browser, lock_path:str=LOCK_PATH, make_chooser=ShopChooser)->int:
+                   show_error=None, confirm=None, on_handed=None, check_stop=None, make_finder=_make_finder, make_browser=_make_browser, lock_path:str=LOCK_PATH, make_chooser=ShopChooser, note_work=None)->int:
     settings = web_form_settings(config)
     if can_ask is None:
         can_ask = sys.stdin.isatty()
@@ -259,7 +261,7 @@ def run_web_recipe(config:dict, recipe:Recipe, text:str, recorder, notify, read_
             raise WebFormRefused("다른 화면 레시피가 돌고 있습니다. 그 브라우저 창을 닫은 뒤 다시 하세요")
         return _run_allowed(config=config, settings=settings, recipe=recipe, web_recipe=web_recipe, text=text, recorder=recorder, notify=notify,
                             read_line=read_line, show=show, today=today or date.today(), make_finder=make_finder, make_browser=make_browser,
-                            show_error=show_error, confirm=confirm, on_handed=on_handed, check_stop=check_stop, make_chooser=make_chooser)
+                            show_error=show_error, confirm=confirm, on_handed=on_handed, check_stop=check_stop, make_chooser=make_chooser, note_work=note_work)
     except WebFormRefused as e:
         show_error(f'[error]{e}')
         return EXIT_NOT_DONE
@@ -277,7 +279,7 @@ def _print_error(text:str):
 
 # 값 정하기 → 승인 → 채우기 → 넘기기 → 기록
 def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str, recorder, notify, read_line, show, today:date, make_finder, make_browser,
-                 show_error, confirm, on_handed, check_stop, make_chooser)->int:
+                 show_error, confirm, on_handed, check_stop, make_chooser, note_work=None)->int:
     started = datetime.now().astimezone()
     run = WebFormRun(steps_total=len(web_recipe.steps) - 1)
     values:dict = {}
@@ -351,6 +353,9 @@ def _run_allowed(config:dict, settings:dict, recipe:Recipe, web_recipe, text:str
     # 4) 결과와 기록
     if run.end == "error" or not run.approved:          # 나머지는 _hand_over 가 이미 알림
         show_error(run.message)
+    if run.approved:                                    # [bong][2027-01-02] 작업 장부 (DA-052) => 화면에 넣은 값은 넘기지 않음
+        note_screen = note_work if note_work is not None else WorkLog(config).note_screen
+        note_screen(request=text, end=run.end, kind="쇼핑" if _is_shop(web_recipe) else "화면 채우기", recipe_name=recipe.name)
     recorder.write_web_form(run_id=uuid.uuid4().hex, question=text, recipe={"name": recipe.name, "sha": web_recipe.sha}, run=run, started=started,
                             values={name: value.text for name, value in values.items()})
     return exit_code

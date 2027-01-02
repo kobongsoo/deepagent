@@ -11,7 +11,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-__all__ = ["Every", "parse_every", "latest_due", "WEEKDAY_NAMES"]
+__all__ = ["Every", "every_minutes", "parse_every", "latest_due", "MINUTE_STEPS", "WEEKDAY_NAMES"]
+
+MINUTE_STEPS = [5, 10, 15, 20, 30, 60, 120]      # [bong][2027-01-02] '몇 분마다' 로 고를 수 있는 값 => cron 이 고르게 나눌 수 있는 것만 (DA-050)
 
 WEEKDAY_NAMES = "월화수목금토일"              # datetime.weekday() 순서 (월=0)
 MAX_MONTH_DAY = 28                           # 모든 달에 있는 날까지만 (29~31일은 달마다 없음)
@@ -20,20 +22,33 @@ TIME_PATTERN = r'([01]?\d|2[0-3]):([0-5]\d)'
 
 @dataclass(frozen=True)
 class Every:
-    kind:str                                  # 'daily' | 'weekly' | 'monthly'
+    kind:str                                  # 'daily' | 'weekly' | 'monthly' | 'minutes'
     hour:int
     minute:int
     weekday:int = 0                           # weekly 일 때 (월=0 … 일=6)
     day:int = 0                               # monthly 일 때 (1~28)
+    step_min:int = 0                          # [bong][2027-01-02] minutes 일 때 (MINUTE_STEPS, DA-050 챙김 살피기만 씀)
 
     # 사람이 읽는 글 (등록 확인 · 목록에 보임)
     def text(self)->str:
+        if self.kind == "minutes":                # [bong][2027-01-02] DA-050
+            return f'{self.step_min}분마다'
         clock = f'{self.hour:02d}:{self.minute:02d}'
         if self.kind == "daily":
             return f'매일 {clock}'
         if self.kind == "weekly":
             return f'매주 {WEEKDAY_NAMES[self.weekday]} {clock}'
         return f'매월 {self.day}일 {clock}'
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 몇 분마다 (DA-050) => 챙김 살피기만 씀. 질문 예약(schedule add)의 주기 글로는 받지 않음
+# -in : step_min = 10 (MINUTE_STEPS 가운데 하나) -out: Every
+#----------------------------------------------------------------------
+def every_minutes(step_min:int)->Every:
+    if step_min not in MINUTE_STEPS:
+        raise ValueError(f'간격은 {" · ".join(str(step) for step in MINUTE_STEPS)}분 가운데 하나여야 합니다: {step_min!r}')
+    return Every(kind="minutes", hour=0, minute=0, step_min=step_min)
 
 
 #----------------------------------------------------------------------

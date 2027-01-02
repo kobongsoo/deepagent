@@ -51,6 +51,7 @@ class WebFormTurn:
         self.lock = threading.Lock()                    # question_id 를 두 스레드가 봄
         self.is_reported = False
         self.thread:threading.Thread | None = None
+        self.note_work = None                           # [bong][2027-01-02] 장부에 적는 함수 (DA-052). WebHub 가 넣음
 
     #------------------------------------------------------------------
     # 서버 쪽 (asyncio 스레드에서 부름)
@@ -179,6 +180,8 @@ class WebFormTurn:
             options.update(show=self._show, how_to_stop="이 화면의 [멈춤]")
         else:
             options.update(show=self._notify, on_handed=self._on_handed)
+        if self.note_work is not None:                  # [bong][2027-01-02] DA-052
+            options["note_work"] = self.note_work
         try:
             self.run(**options)
             if self.is_reported and not self.stopping.is_set():     # 넘긴 뒤 사용자가 크롬 창을 닫음

@@ -15,15 +15,19 @@ from dataclasses import dataclass, field, replace
 import yaml                                             # pip install pyyaml
 
 from da_app_recipe import has_app_steps_file             # [bong][2026-12-25] DA-029
-from da_core import remove_hidden_characters
+from da_core import ConfigError, remove_hidden_characters
+from da_mail.block import MAIL_TOOLS                   # [bong][2027-01-02] DA-050
+from da_worklog.block import WORK_TOOLS                # [bong][2027-01-02] DA-052
+from da_research import topic_from_dict             # [bong][2027-01-02] DA-051
 from da_web_form import has_login_file, has_steps_file
 
+from ..care_flags import is_mail_ready, is_research_ready, is_work_ready                 # [bong][2027-01-02] DA-050
 from ..memory_file import find_secret_lines
 from ..policy import is_tool_blocked
 from ..registry import block_infos
 from .recipe_files import find_form, is_made_recipe, needs_form, read_test_state              # [bong][2026-12-31] DA-044
 
-__all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "list_recipes", "open_read_only_recipe",
+__all__ = ["Recipe", "RecipeError", "RECIPE_FILE_NAME", "check_recipe_name", "check_tools", "find_recipe", "is_mail_recipe", "is_work_recipe", "list_recipes", "open_read_only_recipe",
            "parse_examples", "parse_recipe",
            "recipe_question", "maker_settings", "recipe_settings", "write_tools", "WEB_FORM_TOOL", "APP_RECIPE_TOOL"]
 
@@ -76,6 +80,8 @@ class Recipe:
     examples:list[str] = field(default_factory=list)               # [bong][2026-12-31] 머리말 examples: 부르는 말 ('카톡', '연차 내줘') => 채팅에서 권할 때 씀 (DA-044 US12)
     template_name:str = ""              # [bong][2026-12-31] 이번 실행에만 붙인 템플릿 이름 ('' 이면 없음, DA-044 US8)
     is_form_missing:bool = False        # 양식을 쓰는 레시피인데 양식 파일이 없어짐
+    is_research:bool = False            # [bong][2027-01-02] 머리말 kind: research => 인터넷에서 찾아 보고서로 (DA-051). 도구 없이 정해진 차례로 돎
+    research:dict = field(default_factory=dict)                    # [bong][2027-01-02] 적어 둔 주제 · 형식 · 음성 길이 {'topics', 'outputs', 'minutes'}
     is_app_recipe:bool = False          # [bong][2026-12-25] 프로그램단계.yaml 이 있거나 run_app_steps 를 적음 (DA-029)
 
 
@@ -166,6 +172,27 @@ def parse_examples(value)->tuple[list[str], bool]:
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-02] 조사 보고 레시피의 머리말 (DA-051) -out: {'topics': [...], 'outputs': ['html', 'audio'], 'minutes': 3} (틀리면 RecipeError)
+#----------------------------------------------------------------------
+def _parse_research(head:dict)->dict:
+    topics = head.get("topics") or []
+    outputs = _parse_tools(head.get("outputs", "html, audio"))
+    minutes = head.get("audio-minutes", 3)
+    if not isinstance(topics, list):
+        raise RecipeError("topics 는 목록이어야 함")
+    try:
+        for topic in topics:
+            topic_from_dict(topic)
+    except ConfigError as e:
+        raise RecipeError(f'topics: {e}') from None
+    if "html" not in outputs or any(name not in ["html", "audio"] for name in outputs):
+        raise RecipeError("outputs 는 html 이나 html, audio 여야 함")
+    if type(minutes) is not int or not 1 <= minutes <= 10:
+        raise RecipeError("audio-minutes 는 1 ~ 10 이어야 함")
+    return {"topics": topics, "outputs": outputs, "minutes": minutes}
+
+
+#----------------------------------------------------------------------
 # 파일 내용 → 레시피
 # -in : name = 폴더 이름, data = 파일 내용, path = 파일 경로
 # -out: Recipe (모양이 틀리면 RecipeError)
@@ -194,7 +221,13 @@ def parse_recipe(name:str, data:bytes, path:str)->Recipe:
     if description == "":
         raise RecipeError("description 이 없음")
     allowed_tools = _parse_tools(head.get("allowed-tools"))
-    if len(allowed_tools) == 0:
+    is_research = head.get("kind") == "research"        # [bong][2027-01-02] DA-051
+    if head.get("kind") not in [None, "research"]:
+        raise RecipeError(f'모르는 kind: {head.get("kind")!r} (research 만 됨)')
+    if is_research and ("allowed-tools" in head or "optional-tools" in head):
+        raise RecipeError("조사 보고 레시피(kind: research)는 도구를 쓰지 않으므로 allowed-tools 를 적지 않습니다")
+    research = _parse_research(head) if is_research else {}
+    if len(allowed_tools) == 0 and not is_research:
         raise RecipeError("allowed-tools 가 없거나 비어 있음 (쓸 도구를 적어야 함)")
     optional_tools = [name for name in _parse_tools(head.get("optional-tools")) if name not in allowed_tools]      # [bong][2027-01-01] DA-045 US6
     steps = remove_hidden_characters(matched.group(2)).strip()
@@ -215,7 +248,7 @@ def parse_recipe(name:str, data:bytes, path:str)->Recipe:
                   strips_citations=head.get("strip-citations") is True,
                   needs_source=head.get("needs-source") is True,
                   cover_picture=head.get("cover-picture") is True,
-                  fills_blanks=head.get("fill-blanks") is True, examples=examples,
+                  fills_blanks=head.get("fill-blanks") is True, examples=examples, is_research=is_research, research=research,
                   sha=hashlib.sha256(data).hexdigest()[:12], notices=notices)
 
 
@@ -284,6 +317,11 @@ def find_recipe(config:dict, name:str)->Recipe:
 # 레시피의 도구가 모두 켜져 있는지 (아니면 RecipeError) => 도구 하나가 빠진 채 반만 하지 않게 시작 전에 봄
 #----------------------------------------------------------------------
 def check_tools(config:dict, recipe:Recipe):
+    # [bong][2027-01-02] 조사 보고는 에이전트가 돌리지 않음 => 모델에 도구를 주는 길은 모두 여기서 막힘 (DA-051 FR-011)
+    if recipe.is_research:
+        if not is_research_ready(config):
+            raise RecipeError(f'{recipe.name} 은(는) 조사 보고를 켜야 쓸 수 있습니다 — config 의 [research].enabled 확인')
+        raise RecipeError(f'{recipe.name} 은(는) 조사 보고 레시피라 웹 화면의 [예약] 이나 터미널의 예약으로만 됩니다: deepagent schedule add --recipe {recipe.name} --every "매일 06:00" "찾을 주제"')
     # [bong][2026-12-25] 프로그램 레시피도 에이전트 · 예약으로 가는 길은 여기서 막힘 (DA-029 FR-020). 웹 화면은 web/web_form.py 로 따로
     if recipe.is_app_recipe:
         raise RecipeError(f'{recipe.name} 은(는) 프로그램 레시피라 사람이 직접 시작할 때만 됩니다 (웹 화면이나 터미널): deepagent recipe run {recipe.name} "하고 싶은 말"')
@@ -292,6 +330,20 @@ def check_tools(config:dict, recipe:Recipe):
         raise RecipeError(f'{recipe.name} 은(는) 화면 레시피라 사람이 직접 시작할 때만 됩니다 (웹 화면이나 터미널): deepagent recipe run {recipe.name} "하고 싶은 말"')
     if recipe.is_form_missing:                          # [bong][2026-12-31] 양식 없이 비슷한 문서를 만들지 않게 (DA-044)
         raise RecipeError(f'{recipe.name} 레시피의 양식 파일(양식.hwpx · 양식.docx)이 없습니다: {os.path.dirname(recipe.path)}')
+    # [bong][2027-01-02] 메일을 읽는 레시피 (DA-050 FR-025) => 남이 쓴 글을 읽은 에이전트가 저장 · 명령 · 문서 찾기를 할 수 없게 섞지 못함
+    if is_mail_recipe(recipe):
+        others = [name for name in recipe.allowed_tools + recipe.optional_tools if name not in MAIL_TOOLS]
+        if len(others) > 0:
+            raise RecipeError(f'메일 도구는 다른 도구와 함께 쓸 수 없습니다: {", ".join(others)}')
+        if not is_mail_ready(config):
+            raise RecipeError(f'{recipe.name} 은(는) 메일 챙김을 켜야 쓸 수 있습니다 — config 의 [care].enabled 와 [mail].enabled 확인')
+    # [bong][2027-01-02] 작업 장부를 읽는 레시피 (DA-052 FR-022) => 저장 · 명령 · 문서 찾기와 섞지 못함
+    if is_work_recipe(recipe):
+        others = [name for name in recipe.allowed_tools + recipe.optional_tools if name not in WORK_TOOLS]
+        if len(others) > 0:
+            raise RecipeError(f'작업 장부 도구는 다른 도구와 함께 쓸 수 없습니다: {", ".join(others)}')
+        if not is_work_ready(config):
+            raise RecipeError(f'{recipe.name} 은(는) 작업 장부를 켜야 쓸 수 있습니다 — config 의 [worklog].enabled 확인')
     known = _tool_effects(config)
     for name in recipe.allowed_tools:
         if name in known:
@@ -342,7 +394,25 @@ def _tool_effects(config:dict)->dict[str, str]:
         effects[LOAD_TOOL] = "read"
     if config.get("agent", {}).get("branches", {}).get("enabled", False) is True:        # [bong][2026-12-31] 자료원별 비교 (DA-043)
         effects[COMPARE_TOOL] = "read"
+    if is_mail_ready(config):                           # [bong][2027-01-02] [tools].enabled 에는 없는 도구 => 메일 레시피에서만 생김 (DA-050)
+        for name in MAIL_TOOLS:
+            if not is_tool_blocked(config=config, name=name):
+                effects[name] = "read"
+    if is_work_ready(config):                           # [bong][2027-01-02] 위와 같음 (DA-052)
+        for name in WORK_TOOLS:
+            if not is_tool_blocked(config=config, name=name):
+                effects[name] = "read"
     return effects
+
+
+# [bong][2027-01-02] 메일을 읽는 레시피인지 (DA-050) => 대화를 따로 두고, 기록에 글을 남기지 않음
+def is_mail_recipe(recipe:Recipe)->bool:
+    return any(name in MAIL_TOOLS for name in recipe.allowed_tools + recipe.optional_tools)
+
+
+# [bong][2027-01-02] 작업 장부를 읽는 레시피인지 (DA-052) => 메일과 같이 대화를 따로 둠
+def is_work_recipe(recipe:Recipe)->bool:
+    return any(name in WORK_TOOLS for name in recipe.allowed_tools + recipe.optional_tools)
 
 
 # 레시피의 도구 가운데 저장하는 것 (목록에 보일 것)
@@ -362,6 +432,10 @@ def open_read_only_recipe(config:dict, name:str)->Recipe:
     writes = write_tools(config=config, recipe=recipe)
     if len(writes) > 0:
         raise RecipeError(f'예약에는 읽기만 하는 레시피만 쓸 수 있습니다. {recipe.name} 의 저장 도구: {", ".join(writes)}')
+    if is_mail_recipe(recipe):                          # [bong][2027-01-02] 결과 파일에 메일 내용이 남지 않게 (DA-050 FR-025)
+        raise RecipeError(f'예약에서는 메일을 읽을 수 없습니다. {recipe.name} 대신 [챙김] 의 아침 모음을 쓰세요')
+    if is_work_recipe(recipe):                          # [bong][2027-01-02] 예약 실행은 장부를 읽지 못함 (DA-052 FR-019)
+        raise RecipeError(f'예약에서는 작업 장부를 읽을 수 없습니다: {recipe.name}')
     if "look_video" in recipe.allowed_tools:            # [bong][2026-12-27] 예약에는 주지 않는 도구 (DA-030 FR-014)
         raise RecipeError(f'예약에서는 동영상 장면을 볼 수 없습니다. {recipe.name} 의 도구: look_video')
     # 문서중앙화는 브라우저에서 허용해야 붙으므로 예약에서는 못 씀 (DA-011 FR-003)

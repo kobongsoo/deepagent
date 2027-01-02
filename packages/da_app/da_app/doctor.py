@@ -13,13 +13,18 @@ from datetime import date
 import httpx
 
 from da_adapters import VllmEmbedder, VolumeStore, find_missing_file
-from da_core import PortError
+from da_core import ConfigError, PortError
 
 from .app import App
+from .care_setup import care_store, effective_settings, is_company_allowed, is_practice, make_judge      # [bong][2027-01-02] DA-050
 from .config import AUDIO_TOOL, EVAL_BASE_URL_ENV, EVAL_MODEL_ENV, IMAGE_TOOL, av_settings, hooks_settings, media_settings, scan_settings, store_backend, volume_settings
 from .grade_setup import check_grade_server
 from .memory_file import load_memory, memory_path, memory_settings
-from .mpower_setup import check_text_stays_inside
+from .mpower_setup import check_text_stays_inside, is_internal_address
+from .research_setup import audio_reason, research_settings, search_state            # [bong][2027-01-02] DA-051
+from .schedule import ScheduleStore
+from .schedule_cli import schedule_settings
+from .worklog_setup import work_now, work_store, worklog_settings       # [bong][2027-01-02] DA-052
 from .policy import constraint_lines, policy_report
 
 __all__ = ["run_doctor", "check_search_servers"]
@@ -307,6 +312,86 @@ def _hooks_row(app:App)->dict:
 
 
 #----------------------------------------------------------------------
+# [bong][2027-01-02] 챙김 · 메일 한 줄 (DA-050) => 켜짐 · 간격 · 마지막 살핌 · 메일 연결. 보관함은 열지 않음
+#----------------------------------------------------------------------
+def _care_row(app:App)->dict:
+    row:dict = {"name": "챙김 · 메일", "ok": True, "detail": ""}
+    try:
+        store = care_store(app.config)
+        settings = effective_settings(config=app.config, store=store)
+        is_on = store.memo("on", False)
+        last = str((store.memo("last_tick") or {}).get("at", ""))[:16].replace("T", " ")
+        is_connected = store.memo("mail_connected", False)
+        is_lost = store.memo("mail.login_lost", False)
+        has_company = is_company_allowed(app.config) and store.memo("mail_imap_connected", False)           # [bong][2027-01-02] 회사 메일 (US4)
+        is_company_lost = has_company and store.memo("mail_imap.login_lost", False)
+        make_judge(app.config)                              # 모델 주소가 이 컴퓨터 · 사내인지 (접속하지 않음)
+    except (ConfigError, PortError, sqlite3.Error, OSError) as e:
+        row["ok"] = False
+        row["detail"] = getattr(e, "message", "") or str(e)
+        return row
+    power_text = f'켜짐 · {settings["care"]["every_min"]}분마다' if is_on else "꺼짐 (deepagent care on)"
+    mail_text = "메일 연결됨" if is_connected else "메일 연결 안 됨"
+    if is_practice(app.config):
+        mail_text = "연습 메일함"
+    if is_lost:
+        row["ok"] = False
+        mail_text = "메일 연결이 풀림 — deepagent mail connect"
+    if has_company:
+        mail_text += " · 회사 메일 연결됨"
+    if is_company_lost:
+        row["ok"] = False
+        mail_text += " · 회사 메일 연결이 풀림 — deepagent mail connect --company"
+    row["detail"] = f'{power_text} · 마지막 살핌 {last or "없음"} · {mail_text}'
+    return row
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 작업 장부 한 줄 (DA-052) => 허락했는지 · 몇 건인지만. 부탁한 말은 보이지 않음
+#----------------------------------------------------------------------
+def _work_row(app:App)->dict:
+    row:dict = {"name": "작업 장부", "ok": True, "detail": ""}
+    try:
+        settings = worklog_settings(app.config)
+        store = work_store(app.config)
+        is_on = store.is_on()
+        count = len(store.find(now=work_now(app.config), days=0)) if is_on or os.path.exists(store.path) else 0
+    except (ConfigError, PortError, sqlite3.Error, OSError) as e:
+        row["ok"] = False
+        row["detail"] = getattr(e, "message", "") or str(e)
+        return row
+    power_text = "기억함" if is_on else "기억하지 않음 (deepagent work on)"
+    request_text = "부탁한 말도 적음(가린 뒤)" if settings["save_request"] else "부탁한 말은 안 적음"
+    row["detail"] = f'{power_text} · {count}건 · {request_text} · {settings["keep_days"]}일 보관'
+    return row
+
+
+#----------------------------------------------------------------------
+# [bong][2027-01-02] 조사 보고 한 줄 (DA-051) => 검색 서비스 · 예약 수 · 이번 달 검색 수. 밖으로 접속하지는 않음
+#----------------------------------------------------------------------
+def _research_row(app:App)->dict:
+    row:dict = {"name": "조사 보고", "ok": True, "detail": ""}
+    try:
+        settings = research_settings(app.config)
+        search = search_state(app.config)
+        items = [item for item in ScheduleStore(schedule_settings(app.config)["file"]).items() if "order" in item and item.get("every") != ""]
+        is_inside = is_internal_address(url=app.config["llm"]["base_url"], internal_hosts=app.config.get("mpower", {}).get("internal_hosts", []))
+    except (ConfigError, PortError, sqlite3.Error, OSError) as e:
+        row["ok"] = False
+        row["detail"] = getattr(e, "message", "") or str(e)
+        return row
+    if not is_inside:
+        row["ok"] = False
+        row["detail"] = "생성 모델이 이 컴퓨터나 사내에 있지 않아 만들지 않음 ([mpower].internal_hosts)"
+        return row
+    stopped = sum(1 for item in items if not item.get("is_on", True))
+    search_text = f'검색 서비스 {search["kind"]}' if search["reason"] == "" else "검색 서비스 없음(고른 사이트만)"
+    audio = "음성도 만듦" if audio_reason(app.config) == "" else "음성은 꺼짐"
+    row["detail"] = f'예약 {len(items)}개(쉬는 것 {stopped}개) · {search_text} · {audio} · 한 번에 최대 {settings["timeout_sec"] // 60}분'
+    return row
+
+
+#----------------------------------------------------------------------
 # [bong][2026-12-29] 대량 열람 확인 한 줄 (DA-036 FR-011) => 문턱 · 근무 시간 · 오늘 수 · 세기 시작한 때 · 잠김
 #----------------------------------------------------------------------
 def _volume_row(app:App)->dict:
@@ -473,6 +558,12 @@ async def run_doctor(app:App, tracing_before:list[str])->list[dict]:
 
     rows.append(await _scan_row(app))                   # [bong][2026-12-30] DA-039
     rows.append(_hooks_row(app))                        # [bong][2026-12-30] DA-037
+    if app.config.get("care", {}).get("enabled") is True:       # [bong][2027-01-02] DA-050 => 쓰지 않는 사람에게는 보이지 않음
+        rows.append(await asyncio.to_thread(_care_row, app))
+    if app.config.get("worklog", {}).get("enabled") is True:       # [bong][2027-01-02] DA-052
+        rows.append(await asyncio.to_thread(_work_row, app))
+    if app.config.get("research", {}).get("enabled") is True:      # [bong][2027-01-02] DA-051
+        rows.append(await asyncio.to_thread(_research_row, app))
     rows.append(_volume_row(app))                       # [bong][2026-12-29] DA-036
     rows.append(_policy_row(app.config))                # [bong][2026-12-23] DA-014 FR-011
 

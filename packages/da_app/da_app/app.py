@@ -18,6 +18,8 @@ from da_core import ConfigError, MpowerError, PortError, name_key
 from da_index import Indexer, MpowerIndexer, MpowerIndexPlan
 from da_retrieve import MpowerRetriever, Retriever
 
+from .worklog_setup import WorkDesk                     # [bong][2027-01-02] DA-052
+from .care_setup import MailDesk                       # [bong][2027-01-02] DA-050
 from .audio_desk import AppAudioDesk              # [bong][2027-01-02] DA-049
 from .image_desk import AppImageDesk              # [bong][2027-01-01] DA-045
 from .config import EVAL_MEMORY_ENV, av_settings, check_db_name, check_provenance_settings, hooks_settings, media_settings, scan_settings, store_backend, uni_store_settings, volume_settings
@@ -325,7 +327,7 @@ class App:
     # 켜진 도구 블록 불러오기
     # [bong][2026-12-21] -option : without = 빼고 불러올 블록 이름 (예약 실행에서 문서중앙화 빼기, DA-011)
     # [bong][2026-12-31] -option : tools_config = 바꿔 쓸 [tools] 사본 (레시피의 양식을 더한 것, DA-044)
-    def load_blocks(self, without:list[str] | None=None, read_only:bool=False, tools_config:dict | None=None)->list:
+    def load_blocks(self, without:list[str] | None=None, read_only:bool=False, tools_config:dict | None=None, mail_desk=None, work_desk=None)->list:      # [bong][2027-01-02] mail_desk = 메일 레시피일 때만 (DA-050)
         if tools_config is None:
             tools_config = self.config["tools"]
         if without:
@@ -347,6 +349,10 @@ class App:
                  "image_desk": AppImageDesk(), "image_checker": self.make_image_checker(),      # [bong][2027-01-01] DA-045
                  "grade_checker": self.document_grade_checker,
                  "file_scanner": self.scanner_for("read") if self.scan_settings["check_read"] else None}      # [bong][2026-12-30] DA-039
+        if mail_desk is not None:
+            ports["mail_desk"] = mail_desk
+        if work_desk is not None:                           # [bong][2027-01-02] DA-052
+            ports["work_desk"] = work_desk
         if self.is_uni:                                     # [bong][2026-12-24] 도면 · 사진 찾기 (UI-001 2단계)
             ports["media_search"] = self.retriever
             ports["scene_reader"] = self.make_scene_reader()        # [bong][2026-12-27] DA-030
@@ -383,7 +389,7 @@ class App:
             settings["collect_tool_texts"] = True              # [bong][2026-12-31] 레시피 시험 때만 : 읽기 도구가 돌려준 글을 결과에 담음 (DA-044)
         settings["shows_pictures"] = shows_pictures             # [bong][2026-12-29] 답 아래에 미리보기 그림을 붙이는 화면인지 (DA-024 FR-025)
         if recipe is not None:
-            from .recipes.store import fit_optional_tools
+            from .recipes.store import fit_optional_tools, is_mail_recipe, is_work_recipe
             recipe = fit_optional_tools(config=self.config, recipe=recipe, is_usable=not read_only)      # [bong][2027-01-01] DA-045 US6
             settings["recipe"] = {"name": recipe.name, "steps": recipe.steps, "allowed_tools": recipe.allowed_tools,
                                   "needs_source": recipe.needs_source, "cover_picture": recipe.cover_picture}              # [bong][2027-01-01] DA-009 US15 · US16
@@ -397,7 +403,14 @@ class App:
             for name, info in block_infos(self.config["tools"]).items():
                 if not any(spec.name in recipe.allowed_tools for spec in info.tools):
                     without.append(name)
-        blocks = self.load_blocks(without=without, read_only=read_only, tools_config=tools_config)
+        # [bong][2027-01-02] 메일을 읽는 레시피 (DA-050) => 메일 도구 둘만 있는 에이전트. 보통 설정의 [tools].enabled 에는 넣지 않음
+        mail_desk = None
+        if recipe is not None and is_mail_recipe(recipe):
+            mail_desk, without, tools_config = MailDesk(self.config), [], {"enabled": ["mail"], "mail": {"block": "da_mail.block:MailToolBlock"}}
+        work_desk = None                                    # [bong][2027-01-02] 장부를 읽는 레시피 (DA-052) => 장부 도구 하나만
+        if recipe is not None and is_work_recipe(recipe):
+            work_desk, without, tools_config = WorkDesk(self.config), [], {"enabled": ["worklog"], "worklog": {"block": "da_worklog.block:WorkToolBlock"}}
+        blocks = self.load_blocks(without=without, read_only=read_only, tools_config=tools_config, mail_desk=mail_desk, work_desk=work_desk)
         return DocAgent(model=make_chat_model(llm), blocks=blocks, settings=settings,
                         notify=self.notify, approver=approver, concurrency=llm.get("concurrency", 2),
                         checkpointer=checkpointer, grade_checker=self.grade_checker,

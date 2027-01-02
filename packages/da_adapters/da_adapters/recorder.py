@@ -38,7 +38,7 @@ class JsonlRecorder:
     # [bong][2026-12-23] -option : source = 'mcp' 면 다른 AI 클라이언트가 부른 것, client = 그 클라이언트가 알린 이름 (DA-017, 없으면 칸 없음)
     # [bong][2026-12-23] -option : recipe = {'name', 'sha'} (DA-013, 레시피로 돌렸을 때만 칸이 생김)
     def write(self, question:str, result:AgentResult, schedule_id:str="", source:str="", client:str="",
-              recipe:dict | None=None):
+              recipe:dict | None=None, is_private:bool=False):      # [bong][2027-01-02] is_private = 글을 남기는 설정이어도 남기지 않음 (메일 레시피, DA-050 FR-022)
         now = datetime.now().astimezone()
         row = {"schema": RUN_SCHEMA_VERSION}                       # [bong][2026-12-21] 판 번호를 맨 앞에 (DA-008 FR-002)
         # [bong][2026-12-21] 답 고쳐 쓰기 칸(DA-001 T020b)은 남기지 않음
@@ -64,7 +64,7 @@ class JsonlRecorder:
             for name in NEVER_SAVED_ARGS.get(tool_call["name"], []):
                 if name in tool_call["args"]:
                     tool_call["args"][name] = "(남기지 않음)"
-        if self.save_text:
+        if self.save_text and not is_private:
             row["question"] = question
         else:
             del row["answer"]
@@ -76,6 +76,41 @@ class JsonlRecorder:
                 for hook in tool_call.get("hooks", []):              # [bong][2026-12-30] 훅이 준 까닭에도 문서 글 조각이 섞일 수 있음 (DA-037)
                     hook.pop("reason", None)
                 tool_call.pop("grade_keywords", None)               # [bong][2026-12-23] 근거 낱말도 문서의 글 (DA-015)
+        self._append(row=row, now=now)
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 챙김 하나 적기 (DA-050 FR-022) => 수와 시간만. 글을 남기는 설정(save_text)이어도 메일의 글은 남기지 않음
+    # -in : event = 'tick'(살피기) | 'press'(단추), report = TickReport 의 수들 -option : button = 'open' | 'later' | … (누른 단추 종류)
+    #------------------------------------------------------------------
+    def write_care(self, event:str, report:dict | None=None, button:str="", is_practice:bool=False):
+        now = datetime.now().astimezone()
+        counts = report or {}
+        status = "ok" if counts.get("status", "ok") in ["ok", "off", "running"] else "degraded"
+        care = {"event": event, "practice": is_practice}
+        if button != "":
+            care["button"] = button
+        for name in ["status", "looked", "filtered", "quiet", "cards", "alerts", "left"]:          # 이 수들만 골라 적음
+            if name in counts:
+                care[name] = counts[name]
+        row = {"schema": RUN_SCHEMA_VERSION, "run_id": f'care-{now:%Y%m%d%H%M%S%f}', "source": "care", "status": status, "time": now.isoformat(timespec="seconds"),
+               "elapsed_sec": counts.get("elapsed_sec", 0.0), "question_chars": 0, "tool_calls": [], "model_calls": counts.get("model_calls", 0), "care": care}
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
+        self._append(row=row, now=now)
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 조사 보고 한 번 (DA-051 FR-022) => 접속한 서버 이름 · 글 수 · 시간 · 저장한 종류만. 주제 · 찾는 말 · 제목은 남기지 않음
+    # -in : run_id, schedule_id = 'sch_03', status = 'ok' | 'error' | 'stopped' | 'timeout' | 'refused', started = 시작한 때
+    # -option : sites = {'daily.test': 4}, items = 실은 글, saved = ['html', 'audio'], find_sec = 보고서까지 걸린 시간
+    #------------------------------------------------------------------
+    def write_research(self, run_id:str, schedule_id:str, status:str, started:datetime, sites:dict | None=None, items:int=0, saved:list | None=None, find_sec:float=0.0, is_practice:bool=False):
+        now = datetime.now().astimezone()
+        row = {"schema": RUN_SCHEMA_VERSION, "run_id": run_id, "source": "research", "schedule_id": schedule_id, "status": {"ok": "ok", "timeout": "limit", "stopped": "ok"}.get(status, "error"),
+               "time": now.isoformat(timespec="seconds"), "started": started.isoformat(timespec="seconds"), "elapsed_sec": round((now - started).total_seconds(), 1), "question_chars": 0,
+               "tool_calls": [], "model_calls": 0,
+               "research": {"end": status, "sites": sites or {}, "items": items, "saved": saved or [], "find_sec": round(find_sec, 1), "practice": is_practice}}
+        if self.policy_sha != "":
+            row["policy_sha"] = self.policy_sha
         self._append(row=row, now=now)
 
     #------------------------------------------------------------------

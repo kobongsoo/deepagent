@@ -97,6 +97,7 @@ class MediaDesk:
         self._stop = threading.Event()
         self._file_search = asyncio.Lock()                          # 파일로 찾기는 한 번에 하나 (처리기 · 모델이 무거움)
         self.parser = parser                                        # [bong][2026-12-28] DA-032
+        self.worklog = None                                         # [bong][2027-01-02] WorkLog (DA-052). None 이면 적지 않음
         self.issue_book = ParseIssueBook(config)
         self._parse_lock = asyncio.Lock()                           # 파싱 보기도 한 번에 하나
         self._parsed:tuple | None = None                            # 마지막으로 읽은 문서 (열쇠, ParsedDoc, 파일 지문) => [더 보기]마다 다시 읽지 않게
@@ -729,6 +730,8 @@ class MediaDesk:
             is_ok = job["error"] == "" and job["report"]["stopped"] == "" and len(job["report"]["failed"]) == 0
             name = "web_index" if job["kind"] == "folder" else "web_upload_index"
             self.record(name=name, args={"path": params["path"], "label": job["label"]}, ok=is_ok, start_time=start_time)
+            if self.worklog is not None:                            # [bong][2027-01-02] 작업 장부에는 색인했다는 것만 (DA-052)
+                self.worklog.note_index(is_done=is_ok)
             job["elapsed_sec"] = round(time.monotonic() - start_time, 1)
             job["state"] = "done"
 

@@ -22,7 +22,7 @@ from ..recipes import RecipeError, recipe_question
 from .store import ScheduleStore
 from .timing import latest_due, parse_every
 
-__all__ = ["run_schedule", "RunOutcome", "format_result_md", "MPOWER_BLOCKS", "READ_ONLY_NOTE"]
+__all__ = ["run_schedule", "RunOutcome", "format_result_md", "schedule_lock", "MPOWER_BLOCKS", "READ_ONLY_NOTE"]
 
 MPOWER_BLOCKS = ["mpower", "mpower_save"]    # 브라우저 허용이 필요한 연결이라 예약 실행에서는 뺌 (FR-003, 1단계)
 READ_ONLY_NOTE = "예약 실행은 읽기만 합니다 (파일 저장 · 문서중앙화 저장 도구 없음)"
@@ -65,6 +65,17 @@ def _unlock(handle):
             import fcntl
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     handle.close()
+
+
+# [bong][2027-01-02] 예약 하나의 잠금 (DA-051 도 함께 씀) => with schedule_lock(store, 'sch_01') as is_mine: (다른 곳에서 도는 중이면 False)
+@contextlib.contextmanager
+def schedule_lock(store:ScheduleStore, schedule_id:str):
+    handle = _try_lock(os.path.join(os.path.dirname(store.path), "locks", f'{schedule_id}.lock'))
+    try:
+        yield handle is not None
+    finally:
+        if handle is not None:
+            _unlock(handle)
 
 
 #----------------------------------------------------------------------
@@ -159,6 +170,7 @@ async def _ask(make_agent, item:dict, open_recipe)->tuple:
 async def run_schedule(make_agent, item:dict, store:ScheduleStore, recorder, now:datetime, scheduled:bool=False,
                        skip_if_late_min:int=15, notify=print, open_recipe=None)->RunOutcome:
     assert item, f'item is empty'
+    assert "order" not in item, f'item is wrong'         # [bong][2027-01-02] 조사 보고는 research_run 이 돌림 (DA-051)
     schedule_id = item["id"]
 
     # 1) 늦게 깨어난 OS 실행은 건너뜀 (사람이 바로 돌린 것은 언제든 실행)

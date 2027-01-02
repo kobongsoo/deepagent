@@ -5,6 +5,7 @@
 from .block import *
 from .check import *
 from .join import *
+from .make import *                # [bong][2027-01-02] 프로그램이 바로 만들 때 (DA-051)
 from .reading import *
 from .script import *
 from .speaker import *

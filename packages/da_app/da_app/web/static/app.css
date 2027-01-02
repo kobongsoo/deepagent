@@ -590,3 +590,70 @@ button.picture-frame { display: block; width: 100%; max-width: 480px; margin-top
 .popup p { margin: 0 0 8px; line-height: 1.5; overflow-wrap: anywhere; }
 .popup .refusal-file { font-weight: 600; }
 .popup-buttons { display: flex; justify-content: flex-end; margin-top: 16px; }
+
+/* [bong][2027-01-02] 챙김 탭 (DA-050) */
+.care-badge { display: inline-block; min-width: 18px; margin-left: 5px; padding: 0 5px; font-size: 12px; line-height: 18px; text-align: center; color: #fff; background: var(--bad); border-radius: 9px; }
+.care-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+#care-tick { margin-left: auto; }
+.care-pages { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0 4px; }
+.work .care-pages button.active:not(.hit):not(.look) { background: var(--accent-soft); font-weight: 600; }
+.care-card { margin-bottom: 10px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+.care-card.is-new { border-color: var(--accent); }
+.care-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.care-card .muted { font-size: 13px; }
+.care-summary { margin: 6px 0; }
+/* [bong][2027-01-02] 한 주 모음 (DA-052 US5) */
+.week-sheet h3 { margin: 12px 0 4px; font-size: 14px; }
+.week-sheet ul { margin: 0; padding-left: 20px; }
+.week-sheet li { margin: 3px 0; }
+.work .week-sheet button.week-button:not(.hit):not(.look) { padding: 2px 8px; font-size: 13px; }
+.care-tag { flex: none; padding: 0 7px; font-size: 12px; line-height: 20px; color: var(--accent); background: var(--accent-soft); border-radius: 6px; }
+.care-due { flex: none; font-size: 13px; color: var(--warn); }
+.care-due.is-late { color: var(--bad); font-weight: 600; }
+.care-rule { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.care-rule-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.care-form { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: center; gap: 12px; font-size: 13.5px; }
+.care-form input:not([type="checkbox"]), .care-form select, #practice-mail { padding: 6px 9px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.care-form > input[type="number"], .care-form > input[type="time"], .care-form > select { justify-self: start; }
+.care-toast { position: fixed; right: 20px; bottom: 20px; z-index: 10; padding: 10px 16px; font: inherit; color: #fff; background: var(--text); border: none; border-radius: 8px; cursor: pointer; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
+.mail-buttons { align-items: center; margin-top: 8px; }
+.mail-buttons button { padding: 5px 12px; font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+@media (max-width: 600px) { .care-form { grid-template-columns: 1fr; gap: 4px; } .care-form > label { margin-top: 8px; } }
+
+/* [bong][2027-01-02] 한 일 (DA-052) */
+#work-search { align-items: center; gap: 8px; margin: 12px 0 8px; }
+#work-search input[type="search"], #work-search select { padding: 6px 9px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+#work-search label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 5px; }
+#work-consent ul { margin: 6px 0 12px; padding-left: 20px; line-height: 1.7; }
+#forget-this { margin-right: 10px; font-size: 13px; }
+#forget-this:disabled { opacity: 0.5; cursor: default; }
+#forget-this.off-chat { display: none; }
+
+/* [bong][2027-01-02] 예약 (DA-051) */
+#view-schedule input:not([type="checkbox"]), #view-schedule select, #plan-words { padding: 6px 9px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+#plan-words { box-sizing: border-box; width: 100%; margin-bottom: 8px; resize: vertical; }
+.plan-field { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 12px; margin: 8px 0; }
+.plan-field > input[type="number"], .plan-field > select { justify-self: start; }
+.plan-field[hidden] { display: none; }
+.plan-when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-topic { margin: 12px 0; padding: 4px 14px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.topic-note { margin-top: 6px; line-height: 1.6; }
+.topic-note .bad { color: var(--bad); }
+.plan-card { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; margin: 8px 0 12px; overflow-wrap: anywhere; }
+.plan-card dt { color: var(--muted); }
+.plan-card dd { margin: 0; }
+.plan-older { margin-top: 8px; }
+.plan-view { margin: 16px 0; }
+.plan-articles, .plan-choices { margin-top: 8px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.plan-articles summary, .plan-choices summary { cursor: pointer; }
+.plan-article { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.plan-article:first-of-type { margin-top: 8px; }
+.work .plan-article button.secondary[aria-pressed="true"]:not(.hit):not(.look) { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.plan-frame { display: block; width: 100%; height: 70vh; margin-top: 8px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
+@media (max-width: 600px) { .plan-field, .plan-card { grid-template-columns: 1fr; gap: 4px; } }
+
+/* [bong][2027-01-02] 미리 알림 확인 카드 (DA-052 US7) */
+.remind-fields { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.remind-fields input { padding: 7px 10px; border: 1px solid #d5d9e0; border-radius: 8px; font: inherit; }
+.remind-fields input[type="text"] { flex: 1 1 260px; min-width: 0; }
+.remind-when { font-weight: 600; margin: 4px 0 8px; }

@@ -26,6 +26,9 @@ from typing import Callable
 
 from da_core import PRIVATE_LABELS, AgentResult, PortError, counts_text, current_scope, degraded_text, grade_change_lines, grade_lines, is_degraded_line, is_grade_line, is_hook_line, is_policy_line, is_provenance_line, provenance_lines
 
+from langgraph.checkpoint.memory import InMemorySaver      # [bong][2027-01-02] DA-050
+
+from da_worklog import wants_forget                 # [bong][2027-01-02] DA-052
 from da_agent import AnswerStream                   # [bong][2026-12-23] 답변 스트리밍 (DA-019)
 from da_agent.attachment import missed_notices, pick_hits          # [bong][2027-01-01] DA-010 FR-039
 from da_agent.used_files import missing_file_lines                # [bong][2027-01-01] DA-010 US7
@@ -35,6 +38,7 @@ from ..app import is_mpower_connection_changed, next_read_connection
 from ..recipe_cli import recipe_line                # [bong][2026-12-24] 레시피 고르기 (DA-013 2단계)
 from da_tool_document.pptx_extras import TURN_PICTURES      # [bong][2026-12-31] DA-009 US8
 from ..recipes import RecipeError, recipe_question
+from ..recipes.store import is_mail_recipe, is_work_recipe        # [bong][2027-01-02] DA-050 · DA-052
 from .saved_files import SavedFiles               # [bong][2027-01-01] DA-010 FR-026
 from .web_form import WebFormTurn                  # [bong][2026-12-25] 화면 레시피 (DA-026 3단계)
 
@@ -173,7 +177,10 @@ class WebTab:
     # -in : tab_id = 's_…' (화면이 주소에 넣어 부르는 값)
     def __init__(self, tab_id:str):
         self.tab_id = tab_id
+        self.mail_session_id:str = ""                   # [bong][2027-01-02] 메일 레시피의 대화 id (DA-050)
+        self.work_session_id:str = ""                   # [bong][2027-01-02] 장부 레시피의 대화 id (DA-052)
         self.agent_session_id:str = ""                  # 에이전트 대화 id (첫 답에서 정해짐)
+        self.mail_card_id = None                        # [bong][2027-01-02] 이 대화에서 마지막으로 읽은 메일의 카드 번호
         self.read_connection:str = ""                   # 이 대화에서 문서중앙화 글을 읽은 연결 ('' 이면 안 읽음)
         self.events:asyncio.Queue = asyncio.Queue()     # 화면으로 보낼 이벤트 줄
         self.run_task:asyncio.Task | None = None        # 지금 답하는 중인 질문
@@ -186,6 +193,8 @@ class WebTab:
         self.last_docs:list[str] = []                   # [bong][2026-12-29] 바로 앞 답이 근거로 쓴 색인 문서들 (DA-024 FR-025)
         self.form:WebFormTurn | None = None             # [bong][2026-12-25] 지금 묻거나 채우는 화면 레시피 (DA-026)
         self.event_number = 0                           # 이벤트 번호 (화면에서 차례 확인용)
+        self.work_ids:list[int] = []                    # [bong][2027-01-02] 이 대화에서 장부에 적은 일들 => '이번 대화는 기억하지 마' 때 지움 (DA-052)
+        self.is_forgotten = False                       # 이 대화는 장부에 적지 않음
 
     # 이벤트 하나 쌓기 -in : kind = 'tool_start' 등, data = 보낼 값
     def push(self, kind:str, data:dict):
@@ -219,6 +228,10 @@ class WebHub:
         self.find_named = None                          # [bong][2026-12-29] 답 글 → 이름이 적힌 도면 · 동영상들 (MediaDesk.named_in, DA-024 FR-027). None 이면 안 찾음
         self.note_desk = None                           # [bong][2027-01-01] NoteDesk — 긴 녹음을 끝까지 읽기 (DA-047). 꺼져 있으면 None
         self.recipes = None                             # [bong][2026-12-24] WebRecipes — agent 를 만든 뒤 넣는다 (None 이면 레시피 없음, DA-013)
+        self.mail_memory = InMemorySaver()              # [bong][2027-01-02] 메일 레시피의 대화 => 보통 대화와 섞지 않고 메모리에만 (DA-050 FR-013)
+        self.worklog = None                             # [bong][2027-01-02] WorkLog — 한 일을 본인만 보는 장부에 (DA-052). None 이면 적지 않음
+        self.on_busy = None                             # [bong][2027-01-02] 답하는 중인지 알릴 함수 (bool) — 살피기가 비켜 줌
+        self.find_mail = None                           # [bong][2027-01-02] 카드 번호 → 메일을 여는 주소
         self.saved_files = SavedFiles()                 # [bong][2027-01-01] 저장한 문서 열기 · 미리보기 (FR-026). 파서는 만든 뒤 넣는다
         self.tabs:dict[str, WebTab] = {}
         self.approvals:dict[str, Approval] = {}         # 승인 id → 요청 (끝난 것은 지움)
@@ -241,6 +254,10 @@ class WebHub:
             await asyncio.gather(tab.run_task, return_exceptions=True)      # 다 멈춘 뒤에 지워야 기록이 다시 생기지 않음
         if tab.agent_session_id != "":
             self.agent.forget(tab.agent_session_id)
+        if tab.mail_session_id != "":                   # [bong][2027-01-02] DA-050
+            self.mail_memory.delete_thread(tab.mail_session_id)
+        if tab.work_session_id != "":
+            self.mail_memory.delete_thread(tab.work_session_id)
 
     #------------------------------------------------------------------
     # 질문 시작 (답을 기다리지 않고 바로 돌아옴 => 결과는 이벤트로)
@@ -273,11 +290,19 @@ class WebHub:
         is_agentless = recipe is not None and (recipe.is_web_form or recipe.is_app_recipe)
         if (files or pictures) and is_agentless:     # [bong][2026-12-31] 모델에 묻는 길이 아님 (DA-010 US4)
             return "", "이 레시피에는 파일을 붙일 수 없습니다"
+        is_mail = recipe is not None and is_mail_recipe(recipe)           # [bong][2027-01-02] DA-050
+        if is_mail and (files or pictures or template is not None):
+            return "", "메일 레시피에는 파일이나 템플릿을 붙일 수 없습니다. 첨부를 뺀 뒤 다시 보내 주세요"
+        if recipe is not None and is_work_recipe(recipe) and (files or pictures or template is not None):         # [bong][2027-01-02] DA-052
+            return "", "한 일을 찾는 레시피에는 파일이나 템플릿을 붙일 수 없습니다. 첨부를 뺀 뒤 다시 보내 주세요"
         run_id = "r_" + secrets.token_hex(6)
         if recipe is not None and (recipe.is_web_form or recipe.is_app_recipe):   # [bong][2026-12-25] 에이전트 · 대화 저장소를 거치지 않음 (DA-026)
             tab.run_task = asyncio.create_task(self._run_web_form(tab=tab, text=question, run_id=run_id, recipe=recipe))
             return run_id, ""
         tab.run_task = asyncio.create_task(self._run(tab=tab, question=question, run_id=run_id, agent=agent, recipe=recipe, files=files, pictures=pictures, full_question=full_question))
+        if self.on_busy is not None:                    # [bong][2027-01-02] DA-050
+            self.on_busy(True)
+            tab.run_task.add_done_callback(lambda _: self.on_busy(any(other.is_busy() for other in self.tabs.values())))
         if template is not None:
             tab.run_task.add_done_callback(lambda _: shutil.rmtree(template[1], ignore_errors=True))        # 멈춰도 지워지게
         return run_id, ""
@@ -299,6 +324,12 @@ class WebHub:
             tab.drafts.clear()
             tab.last_docs = []
             tab.push(kind="progress", data={"text": "문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다."})
+
+        is_mail = recipe is not None and is_mail_recipe(recipe)           # [bong][2027-01-02] DA-050
+        if wants_forget(question):                      # [bong][2027-01-02] '이번 대화는 기억하지 마' (DA-052 T014)
+            self.forget_work(tab)
+        is_work = recipe is not None and is_work_recipe(recipe)           # [bong][2027-01-02] 장부의 글도 보통 대화에 섞지 않음 (DA-052)
+        own_session_id = tab.mail_session_id if is_mail else tab.work_session_id if is_work else tab.agent_session_id
 
         # 2) 묻기
         start:dict = {"run": run_id, "question": question}
@@ -341,15 +372,24 @@ class WebHub:
             if unread != "":                            # 반쪽만 읽고 온전한 회의록처럼 쓰지 않게 여기서 그만둠
                 result = AgentResult(session_id=tab.agent_session_id, run_id=run_id, status="error", error=unread)
             else:
-                result = await agent.ask(session_id=tab.agent_session_id, **options)
+                result = await agent.ask(session_id=own_session_id, **options)
         except asyncio.CancelledError:                  # [멈춤] => 이 질문만 멈춤 (CLI Ctrl+C 와 같음)
             tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                        tool_names=[], stopped=True)
+            self._note_work(tab, lambda worklog: worklog.note_stopped(request=question, recipe=recipe))         # [bong][2027-01-02] DA-052
             tab.push(kind="stopped", data={"run": run_id, "text": "이 질문을 멈췄습니다"})
             return
 
         # 3) 결과 반영 · 기록 · 화면으로
-        tab.agent_session_id = result.session_id
+        # [bong][2027-01-02] 장부 (DA-052) => 저장한 파일을 열어 [확인 필요]를 세므로 다른 스레드에서. 적지 못해도 답은 그대로 보임
+        await asyncio.to_thread(self._note_work, tab, lambda worklog: worklog.note_result(request=question, result=result, recipe=recipe))
+        if is_mail:                                     # [bong][2027-01-02] 메일 대화는 여기서 끝 : 근거 · 그림 · 문서중앙화와 상관없음 (DA-050)
+            self._finish_mail(tab=tab, result=result, run_id=run_id, used_recipe=used_recipe)
+            return
+        if is_work:
+            tab.work_session_id = result.session_id
+        else:
+            tab.agent_session_id = result.session_id
         tool_names = [tool_call.name for tool_call in result.tool_calls]      # 이번에 부른 도구 이름들
         tab.read_connection = next_read_connection(read_connection=tab.read_connection, connection=connection,
                                                    tool_names=tool_names)
@@ -390,11 +430,55 @@ class WebHub:
             tab.push(kind="answer", data=data)
 
     #------------------------------------------------------------------
+    # [bong][2027-01-02] 장부에 적기 (DA-052) -in : note = 장부(WorkLog)를 받아 적고 번호를 돌려주는 함수
+    #------------------------------------------------------------------
+    def _note_work(self, tab:WebTab, note):
+        if self.worklog is None or tab.is_forgotten:
+            return
+        work_id = note(self.worklog)
+        if work_id is not None:
+            tab.work_ids.append(work_id)
+        if tab.is_forgotten:                            # 적는 사이에 [기억 안 함]을 누름
+            self.forget_work(tab)
+
+    # 이번 대화는 기억하지 않기 => 이미 적은 것도 지움 -out: 장부를 쓰는 중이었는지
+    def forget_work(self, tab:WebTab)->bool:
+        if self.worklog is None or not self.worklog.is_on():
+            return False
+        is_first = not tab.is_forgotten
+        tab.is_forgotten = True
+        self.worklog.forget(tab.work_ids)
+        tab.work_ids.clear()
+        if is_first:
+            tab.push(kind="progress", data={"text": "이 대화에서 한 일은 [한 일] 목록에 적지 않습니다. 이미 적은 것은 지웠습니다."})
+        return True
+
+    #------------------------------------------------------------------
+    # [bong][2027-01-02] 메일 레시피의 답 (DA-050) => 글을 남기는 설정이어도 기록에는 수와 시간만
+    #------------------------------------------------------------------
+    def _finish_mail(self, tab:WebTab, result:AgentResult, run_id:str, used_recipe:dict):
+        tab.mail_session_id = result.session_id
+        try:
+            self.recorder.write(question="", result=result, is_private=True, **used_recipe)
+        except OSError as e:
+            tab.push(kind="progress", data={"text": f'[주의] 실행 기록을 남기지 못했습니다: {e}'})
+        read_ids = [tool_call.args.get("card_id") for tool_call in result.tool_calls if tool_call.name == "read_mail" and tool_call.ok]
+        link = ""
+        if len(read_ids) > 0 and self.find_mail is not None:
+            tab.mail_card_id = read_ids[-1]
+        if self.find_mail is not None and tab.mail_card_id is not None:
+            link = self.find_mail(tab.mail_card_id)
+        data = {**answer_data(result), "run": run_id, "saved_files": [], "picture_docs": [], "picture_times": {},
+                "mail": {"recipe": used_recipe["recipe"]["name"], "link": link, "is_draft": tab.mail_card_id is not None and result.status != "error"}}
+        tab.push(kind="failed" if result.status == "error" else "answer", data=data)
+
+    #------------------------------------------------------------------
     # [bong][2026-12-27] 프로그램 레시피도 이 길로 돎 (DA-029) => 단계를 마치면 바로 끝남
     # [bong][2026-12-25] 화면 레시피 하나 돌리기 (DA-026 3단계) => 넘기면 이 차례는 끝나고, 크롬 창은 사용자가 닫을 때까지 남음
     #------------------------------------------------------------------
     async def _run_web_form(self, tab:WebTab, text:str, run_id:str, recipe):
         form = WebFormTurn(tab=tab, config=self.recipes.config, recipe=recipe, recorder=self.recorder, timeout_sec=self.approval_timeout_sec)
+        form.note_work = lambda **values: self._note_work(tab, lambda worklog: worklog.note_screen(**values, source="web"))        # [bong][2027-01-02] DA-052
         self.forms = [old for old in self.forms if old.is_alive()] + [form]
         tab.form = form
         tab.push(kind="start", data={"run": run_id, "question": text, "recipe": recipe.name, "is_web_form": recipe.is_web_form, "is_app_recipe": recipe.is_app_recipe})

@@ -44,6 +44,9 @@ from .output import prepare_output, run_with_log
 from .policy import STANDARD_BLOCKS, check_output_dir, constraint_lines, is_tool_blocked, locked_mark, policy_notices, policy_report, refuse_locked_argument
 from .recipe_cli import EXIT_RECIPE, format_recipes, recipe_line, run_recipe_files, save_last_as_recipe      # [bong][2026-12-23] DA-013
 from .recipes import RecipeError, check_tools, find_recipe, open_read_only_recipe, recipe_question
+from .recipes.store import is_mail_recipe, is_work_recipe              # [bong][2027-01-02] DA-050 · DA-052
+from .worklog_setup import WorkLog, worklog_settings                    # [bong][2027-01-02] DA-052
+from da_worklog import wants_forget
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -152,7 +155,7 @@ def _make_parser()->argparse.ArgumentParser:
     history_parser.add_argument("--hook", action="store_true", help="관리자가 정한 검사(훅)가 거부 · 물어봄 · 실패를 낸 실행만")      # [bong][2026-12-30] DA-037
     history_parser.add_argument("--limit", type=int, default=20, help="몇 개까지 (0 이면 모두, 기본 20)")
     history_parser.add_argument("--source", default="", choices=["", "mcp", "guide", "web_form", "compare", "app_recipe", "parse", "acl_check",
-                                                                  "recipe_make", "recipe_test"],         # [bong][2026-12-31] DA-044
+                                                                  "recipe_make", "recipe_test", "care", "research"],         # [bong][2026-12-31] DA-044
                                 help="mcp 면 다른 AI 클라이언트가 부른 것만 (DA-017), guide 면 화면 안내만 (DA-025), web_form 이면 화면 레시피만 (DA-026), compare 면 상품 비교만 (DA-027), app_recipe 면 프로그램 레시피만 (DA-029), parse 면 파싱 보기만 (DA-032), acl_check 면 권한 진단만 (DA-033)")
     history_parser.add_argument("--schedule", default="", help="이 예약의 실행만 (예: sch_01, DA-011)")
 
@@ -171,6 +174,41 @@ def _make_parser()->argparse.ArgumentParser:
     run_parser.add_argument("--log-file", default="", help=argparse.SUPPRESS)        # [bong][2026-12-23] 윈도우 작업 스케줄러용 : 화면 대신 이 파일에
     run_parser.add_argument("--scheduled", action="store_true", help="OS 스케줄러가 부름 (예정보다 많이 늦으면 건너뜀)")
     # [bong][2026-12-22] 모델 평가 (DA-012) => 측정 스크립트가 기본 설정 파일을 읽으므로 --config · --db · --groups 는 받지 않음
+    # [bong][2027-01-02] 챙김 · 메일 (DA-050)
+    care_parser = commands.add_parser("care", help="챙김 켜기 · 끄기 · 상태 · 지금 살펴보기")
+    care_commands = care_parser.add_subparsers(dest="care_command", required=True)
+    care_commands.add_parser("on", parents=[common], help="몇 분마다 새 메일을 살피게 함 (운영체제 스케줄러에 등록)")
+    care_commands.add_parser("off", parents=[common], help="살피기를 끄고 등록을 지움")
+    care_commands.add_parser("status", parents=[common], help="켜짐 · 마지막으로 살핀 때 · 알린 것 가운데 누른 비율")
+    tick_parser = care_commands.add_parser("tick", parents=[common], help="지금 한 번 살핌")
+    tick_parser.add_argument("--dry-run", action="store_true", help="알리거나 남기지 않고 무엇을 알릴지만 보임")
+    tick_parser.add_argument("--scheduled", action="store_true", help="OS 스케줄러가 부름")
+    tick_parser.add_argument("--log-file", default="", help=argparse.SUPPRESS)
+    # [bong][2027-01-02] 작업 장부 (DA-052)
+    work_parser = commands.add_parser("work", help="deepagent 로 한 일을 본인만 보는 장부에 적기 · 보기 · 지우기")
+    work_commands = work_parser.add_subparsers(dest="work_command", required=True)
+    work_commands.add_parser("on", parents=[common], help="무엇을 적는지 보이고, 허락하면 지금부터 적음")
+    work_commands.add_parser("off", parents=[common], help="더 적지 않음 (적은 것은 남음)")
+    work_list = work_commands.add_parser("list", parents=[common], help="한 일 보기")
+    work_list.add_argument("--days", type=int, default=7, help="지난 며칠 (0 = 모두, 기본 7)")
+    work_list.add_argument("--open", action="store_true", help="안 끝난 것만")
+    work_list.add_argument("--find", default="", help="이 말이 든 것만")
+    work_commands.add_parser("week", parents=[common], help="이번 주에 만든 것 · 남은 일 · 다음 주에 되풀이할 일")       # [bong][2027-01-02] US5
+    work_done = work_commands.add_parser("done", parents=[common], help="끝난 일로 표시")
+    work_done.add_argument("work_id", type=int, help="list 에 보이는 번호")
+    work_drop = work_commands.add_parser("drop", parents=[common], help="하나 지우기")
+    work_drop.add_argument("work_id", type=int, help="list 에 보이는 번호")
+    work_commands.add_parser("clear", parents=[common], help="모두 지우기 (한 번 더 물음)")
+    mail_parser = commands.add_parser("mail", help="Gmail · 회사 메일을 읽기 권한으로 연결 · 끊기 · 상태")
+    mail_commands = mail_parser.add_subparsers(dest="mail_command", required=True)
+    # [bong][2027-01-02] --company = 회사 메일 서버(IMAP). 비밀번호는 인자로 받지 않음 (명령 기록에 남으므로)
+    connect_parser = mail_commands.add_parser("connect", parents=[common], help="브라우저에서 허락하고 연결 (읽기만)")
+    connect_parser.add_argument("--company", action="store_true", help="Gmail 대신 회사 메일 서버(IMAP)에 연결 — 주소와 비밀번호를 물어봄")
+    connect_parser.add_argument("--host", default="", help="회사 메일 서버 (기본: 설정 [mail].imap_host)")
+    connect_parser.add_argument("--port", type=int, default=0, help="포트 (기본: 설정 [mail].imap_port)")
+    disconnect_parser = mail_commands.add_parser("disconnect", parents=[common], help="연결을 끊고 열쇠를 지움")
+    disconnect_parser.add_argument("--company", action="store_true", help="회사 메일 연결을 끊음")
+    mail_commands.add_parser("status", parents=[common], help="연결되어 있는지")
     eval_parser = commands.add_parser("eval", help="모델 평가 묶음 재기 · 두 결과 견주기 (저장소 폴더에서만)")
     eval_parser.add_argument("action", nargs="?", default="run", choices=["run", "compare", "list", "gen"], help="run(기본) · compare · list · gen(내 문서로 문항 만들기)")
     eval_parser.add_argument("names", nargs="*", default=[], help="compare 할 결과 이름 두 개 (앞부분만 써도 됨)")
@@ -420,6 +458,7 @@ class Commands:
         else:
             print(format_report(report))
         is_complete = report.stopped == "" and len(report.failed) == 0
+        WorkLog(self.config).note_index(is_done=is_complete, source="cli")          # [bong][2027-01-02] DA-052
         return EXIT_OK if is_complete else EXIT_ERROR
 
     #------------------------------------------------------------------
@@ -553,6 +592,8 @@ class Commands:
             if store is not None:
                 self._run(store.close())
         self._make_recorder().write(question=self.args.question, result=result)
+        if not wants_forget(self.args.question):        # [bong][2027-01-02] 작업 장부 (DA-052)
+            WorkLog(self.config).note_result(request=self.args.question, result=result, source="cli")
         _print_answer(result=result, as_json=self.args.json, printer=printer)
         return _exit_code(result)
 
@@ -565,7 +606,9 @@ class Commands:
             return EXIT_CONNECTION
         agent = self._make_agent(recipe=recipe)
         result, printer = self._ask_agent(agent, question=recipe_question(recipe=recipe, extra=self.args.extra), topic=self.args.extra)
-        self._make_recorder().write(question=self.args.extra, result=result, recipe={"name": recipe.name, "sha": recipe.sha})
+        self._make_recorder().write(question=self.args.extra, result=result, recipe={"name": recipe.name, "sha": recipe.sha},
+                                    is_private=is_mail_recipe(recipe))           # [bong][2027-01-02] DA-050
+        WorkLog(self.config).note_result(request=self.args.extra, result=result, recipe=recipe, source="cli")       # [bong][2027-01-02] DA-052
         _print_answer(result=result, as_json=self.args.json, printer=printer)
         return _exit_code(result)
 
@@ -600,6 +643,12 @@ class Commands:
                 if recipe.is_web_form:                  # [bong][2026-12-25] 말과 값은 대화에 남기지 않음 (DA-026)
                     from .web_form_cli import run_web_recipe
                     run_web_recipe(config=self.config, recipe=recipe, text=extra, recorder=self._make_recorder(), notify=self.notify)
+                    return None, ""
+                if is_mail_recipe(recipe):              # [bong][2027-01-02] 이름 붙인 대화는 파일에 남으므로 메일을 섞지 않음 (DA-050)
+                    print(f'메일 레시피는 대화에 남지 않게 따로 실행합니다: deepagent recipe run {recipe.name} "하고 싶은 말"', file=sys.stderr)
+                    return None, ""
+                if is_work_recipe(recipe):              # [bong][2027-01-02] 장부의 글도 대화 파일에 남기지 않음 (DA-052)
+                    print(f'한 일을 찾는 레시피는 대화에 남지 않게 따로 실행합니다: deepagent recipe run {recipe.name} "하고 싶은 말"', file=sys.stderr)
                     return None, ""
                 return self._open_recipe(name), extra
             elif action == "make" and name != "":       # [bong][2026-12-31] DA-044
@@ -654,6 +703,9 @@ class Commands:
         session_id:str = ""
         if store is not None:
             session_id = self._resume_named_session(agent=agent, store=store, name=name)
+        worklog = WorkLog(self.config)                  # [bong][2027-01-02] 작업 장부 (DA-052)
+        work_ids:list = []                              # 이 대화에서 적은 일들
+        is_forgotten = False                            # '이번 대화는 기억하지 마' 라고 했는지
         last:tuple | None = None                        # [bong][2026-12-23] 방금 질문 (질문, 도구 호출들) => /recipe save 에 씀 (DA-013)
         read_connection:str = ""                        # 이 대화에서 문서중앙화 글을 읽은 연결 (없으면 '')
         print("대화를 시작합니다. 끝내려면 '종료' 또는 Ctrl+D", file=sys.stderr)
@@ -695,6 +747,10 @@ class Commands:
                     session_id = ""
                 read_connection = ""
                 print("문서중앙화 연결이 바뀌어, 읽은 글이 남지 않게 대화를 새로 시작합니다.", file=sys.stderr)
+            if worklog.is_on() and not is_forgotten and wants_forget(question):       # [bong][2027-01-02] DA-052 T014
+                is_forgotten = True
+                worklog.forget(work_ids)
+                print("이 대화에서 한 일은 작업 장부에 적지 않습니다. 이미 적은 것은 지웠습니다.", file=sys.stderr)
             try:
                 if recipe is not None:
                     recipe_agent = self._make_agent(checkpointer=agent.memory, recipe=recipe)
@@ -705,6 +761,8 @@ class Commands:
                     result, printer = self._ask_agent(agent, question=question, session_id=session_id)
             except KeyboardInterrupt:                   # 답하는 중의 Ctrl+C 는 이 질문만 멈춤
                 print("\n[중단] 이 질문을 멈췄습니다", file=sys.stderr)
+                if not is_forgotten:                    # [bong][2027-01-02] DA-052
+                    work_ids.append(worklog.note_stopped(request=question if recipe is None else extra, recipe=recipe, source="cli"))
                 last = None                             # 앞 질문이 '방금 질문' 으로 저장되지 않게
                 # 멈추기 전에 글을 읽었을 수 있음
                 read_connection = next_read_connection(read_connection=read_connection, connection=connection,
@@ -726,6 +784,8 @@ class Commands:
             else:
                 recorder.write(question=question, result=result)
                 last = (question, result.tool_calls)
+            if not is_forgotten:                        # [bong][2027-01-02] DA-052
+                work_ids.append(worklog.note_result(request=question if recipe is None else extra, result=result, recipe=recipe, source="cli"))
             _print_answer(result=result, as_json=self.args.json, printer=printer)
 
     # 지금 문서중앙화 연결을 가리키는 값 (연결이 없으면 '')
@@ -1049,6 +1109,22 @@ class Commands:
         return EXIT_OK
 
     #------------------------------------------------------------------
+    # [bong][2027-01-02] 화면의 [예약] 에서 질문 예약 하나를 지금 돌림 (DA-051) => 터미널의 schedule run 과 똑같이 따로 돎
+    # -in : item = 예약. 결과는 예약의 지난 결과에 적힘
+    #------------------------------------------------------------------
+    async def _run_question_schedule(self, item:dict):
+        from .schedule_cli import program_argv
+
+        argv = program_argv(["schedule", "run", item["id"], "--quiet"], config_path=self.args.config or "")
+        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            await process.wait()
+        except asyncio.CancelledError:                  # [멈추기]
+            process.terminate()
+            await process.wait()
+            raise
+
+    #------------------------------------------------------------------
     # [bong][2026-12-21] web (DA-010) — 브라우저 화면 서버를 띄우고 Ctrl+C 까지 기다림
     # - 에이전트는 모든 탭이 함께 쓰고(대화는 탭마다 따로), 승인은 화면 버튼으로 받음
     # - 진행 알림은 main 이 탭으로 보내는 함수(make_routed_notify)로 바꿔 App 에 넘김
@@ -1064,7 +1140,7 @@ class Commands:
         from .recipes.store import maker_settings
         from .recording_setup import make_note_desk, recording_settings
         from da_recording import Listener
-        from .web import Attachments, CompareDesk, MediaDesk, RecipeDesk, Recordings, RunTemplates, Voice, WebHub, WebRecipes, build_web_app, find_free_port, make_evidence_reader, voice_settings, web_settings
+        from .web import Attachments, CareDesk, CompareDesk, MediaDesk, RecipeDesk, Recordings, RunTemplates, SchedulePage, Voice, WebHub, WebRecipes, WorkPage, build_web_app, find_free_port, make_evidence_reader, voice_settings, web_settings
 
         # 1) 설정 · 포트 · 토큰
         settings = web_settings(self.config)
@@ -1091,6 +1167,9 @@ class Commands:
             hub.find_named = desk.named_in              # [bong][2026-12-29] 답에 이름만 적힌 도면 · 동영상 (FR-027)
             # [bong][2026-12-24] 레시피 에이전트 => 대화 · 근거 · 모델 호출 자리를 보통 에이전트와 함께 씀 (DA-013 2단계)
             def make_recipe_agent(recipe):
+                if is_mail_recipe(recipe) or is_work_recipe(recipe):              # [bong][2027-01-02] 메일 · 장부의 글이 보통 대화에 섞이지 않게 기억을 따로 둠 (DA-050 FR-013 · DA-052)
+                    return self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, recipe=recipe,
+                                               checkpointer=hub.mail_memory, model_slots=hub.agent.model_slots)
                 agent = self.app.make_agent(approver=hub.approve, use_memory=not self.args.no_memory, recipe=recipe,
                                             checkpointer=hub.agent.memory, model_slots=hub.agent.model_slots)
                 agent.share_evidence(hub.agent)
@@ -1105,7 +1184,14 @@ class Commands:
             if recording is not None:                   # [bong][2027-01-01] DA-047
                 recordings = Recordings(settings=recording, attachments=attachments, listener=Listener(recording), scanner=self.app.scanner_for("web"))
                 hub.note_desk = make_note_desk(config=self.config, settings=recording, slots=hub.agent.model_slots)
-            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk,
+            care_desk = CareDesk(config=self.config, recorder=hub.recorder, config_path=self.args.config or "")      # [bong][2027-01-02] 챙김 탭 (DA-050)
+            hub.on_busy = care_desk.mark_chat           # 채팅 중이면 살피기가 잠깐 기다림
+            hub.find_mail = care_desk.mail_link
+            if care_desk.is_enabled and worklog_settings(self.config)["enabled"]:        # [bong][2027-01-02] [한 일] 칸 (DA-052)
+                care_desk.work = WorkPage(config=self.config, hub=hub, attachments=attachments, cards=care_desk.store, config_path=self.args.config or "")
+            hub.worklog = desk.worklog = WorkLog(self.config)                    # [bong][2027-01-02] 한 일을 장부에 (DA-052). 켜고 허락한 뒤에만 적음
+            schedule_page = SchedulePage(config=self.config, recorder=hub.recorder, config_path=self.args.config or "", run_question=self._run_question_schedule, attachments=attachments)         # [bong][2027-01-02] 예약 탭 (DA-051)
+            web_app = build_web_app(hub=hub, token=token, read_evidence=read_evidence, desk=desk, compare_desk=compare_desk, care_desk=care_desk, schedule_page=schedule_page,
                                     recipe_desk=recipe_desk, run_templates=run_templates, attachments=attachments, voice=None if voice is None else Voice(voice))
             server_config = uvicorn.Config(web_app, host=host, port=port, log_level="warning", access_log=False,
                                            lifespan="off", timeout_graceful_shutdown=2)
@@ -1131,6 +1217,8 @@ class Commands:
             if settings["open_browser"] and not self.args.no_browser:
                 webbrowser.open(url)
             await task
+            await care_desk.aclose()                    # [bong][2027-01-02] DA-050
+            await schedule_page.aclose()                # [bong][2027-01-02] 만들던 보고서를 멈춤 (DA-051)
             await compare_desk.aclose()
             if recordings is not None:                  # [bong][2027-01-01] 받아쓰던 녹음을 멈추고 지움 (DA-047)
                 await recordings.aclose()
@@ -1318,9 +1406,22 @@ def _main(args)->int:
         if args.command == "parse":                      # [bong][2026-12-28] 파서만 엶 (DA-032)
             from .parse_cli import run_parse
             return run_parse(config=config, args=args, recorder=_make_recorder(config))
+        if args.command == "care":                       # [bong][2027-01-02] 챙김 파일 · 메일 · 모델만 씀 (문서 DB 없이, DA-050)
+            from .care_cli import run_care
+            return run_care(config=config, args=args, recorder=_make_recorder(config))
+        if args.command == "work":                       # [bong][2027-01-02] 작업 장부만 봄 (DA-052)
+            from .worklog_cli import run_work
+            return run_work(config=config, args=args, read_yes=_read_yes)
+        if args.command == "mail":                       # [bong][2027-01-02] DA-050
+            from .mail_cli import run_mail
+            return run_mail(config=config, args=args)
         is_schedule_admin = args.command == "schedule" and args.schedule_command != "run"
         if is_schedule_admin:                           # [bong][2026-12-21] 등록 · 목록 · 지우기는 서버 · DB 가 필요 없음 (DA-011)
             return _schedule_admin(config=config, args=args)
+        if args.command == "schedule":                  # [bong][2027-01-02] 조사 보고는 문서 DB · 에이전트 없이 돎 (DA-051)
+            from .research_cli import is_research_item, run_research_item
+            if is_research_item(config=config, schedule_id=args.schedule_id):
+                return run_research_item(config=config, schedule_id=args.schedule_id, recorder=_make_recorder(config), is_scheduled=args.scheduled, notify=notify)
         tracing_before = _disable_tracing(config)
         if args.command == "recipe" and args.recipe_command == "make":     # [bong][2026-12-31] DA-044
             from .recipe_make_cli import run_make

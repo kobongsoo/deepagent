@@ -1,0 +1,17 @@
+#----------------------------------------------------------------------
+# da_care — 챙김 카드의 바탕 (DA-050). 메일을 모른다 => DA-051 · DA-052 도 함께 씀
+# - 설치 : uv pip install --python .venv/bin/python -e packages/da_care
+#----------------------------------------------------------------------
+[project]
+name = "da_care"
+version = "0.1.0"
+description = "deepagent 챙김 카드 · 알림"
+requires-python = ">=3.12"
+dependencies = ["da_core"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["da_care"]

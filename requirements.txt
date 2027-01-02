@@ -22,6 +22,7 @@ pillow==13.0.0          # [bong][2026-12-25] 화면 안내의 그림 다루기 (
 comtypes==1.5.0; sys_platform == "win32"      # [bong][2026-12-25] 화면 안내의 단추 이름 읽기 (DA-025, MIT)
 playwright==1.66.0      # [bong][2026-12-25] 화면 레시피의 브라우저 다루기 (DA-026, Apache-2.0). 브라우저는 내려받지 않고 설치된 Edge · 크롬을 씀
 olefile==0.47           # [bong][2026-12-30] 옛 Office 파일의 구조 보기 (DA-039, BSD-2)
+keyring==25.7.0         # [bong][2027-01-02] 메일 연결 열쇠를 운영체제 비밀 보관함에 (DA-050, MIT. 딸린 jaraco · more-itertools 도 MIT)
 pytest==9.2.0
 pytest-asyncio==1.5.0
 
@@ -33,6 +34,10 @@ pytest-asyncio==1.5.0
 -e packages/da_index
 -e packages/da_scan
 -e packages/da_recording
+-e packages/da_care
+-e packages/da_mail
+-e packages/da_research        # [bong][2027-01-02] 예약 조사 보고 (DA-051)
+-e packages/da_worklog
 -e packages/da_retrieve
 -e packages/da_tool_rag
 -e packages/da_tool_index
